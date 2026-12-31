@@ -2963,7 +2963,7 @@ impl DigitalHost {
                         tick,
                         absolute_seconds: Instant::from_tick(tick, self.resolution).seconds(),
                     });
-                properties.changed(&self.plan, clock, drained)?;
+                properties.changed(&self.plan, clock, drained, &self.store)?;
             }
             let observed = self.effects.observes_changes();
             if observed {

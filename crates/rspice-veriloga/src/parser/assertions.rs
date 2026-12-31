@@ -55,6 +55,38 @@ impl Parser<'_> {
         Err(self.property_error("expected a finite decimal delay in 0..=4096"))
     }
 
+    /// A macro can parenthesize the entire property. Strip only pairs
+    /// enclosing an implication, leaving a parenthesized antecedent or an
+    /// ordinary expression for the expression parser. One lookahead pass.
+    fn implication_groups(&self) -> usize {
+        let tokens = &self.tokens[self.pos..];
+        let mut groups = tokens
+            .iter()
+            .take_while(|token| token.kind == TokenKind::LParen)
+            .count();
+        let mut depth = groups;
+        for token in &tokens[groups..] {
+            if groups == 0 {
+                break;
+            }
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    groups = groups.min(depth);
+                }
+                TokenKind::OverlappedImplication | TokenKind::NonoverlappedImplication
+                    if depth == groups =>
+                {
+                    return groups;
+                }
+                TokenKind::Semicolon => break,
+                _ => (),
+            }
+        }
+        0
+    }
+
     pub(super) fn parse_concurrent_assertion(
         &mut self,
         module: &mut Module,
@@ -105,6 +137,10 @@ impl Parser<'_> {
         } else {
             None
         };
+        let groups = self.implication_groups();
+        for _ in 0..groups {
+            self.advance();
+        }
         let first = self.parse_expression()?;
         let (antecedent, window, consequent) = if matches!(
             self.current().kind,
@@ -138,7 +174,9 @@ impl Parser<'_> {
         } else {
             (None, (0, 0), first)
         };
-        self.expect(TokenKind::RParen)?;
+        for _ in 0..=groups {
+            self.expect(TokenKind::RParen)?;
+        }
         let failure = if self.match_token(TokenKind::Else) {
             Some(self.parse_digital_statement()?)
         } else if self.match_token(TokenKind::Semicolon) {

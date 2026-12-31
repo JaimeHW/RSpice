@@ -161,6 +161,35 @@ fn elaboration_tasks_reject_nonconstant_values_without_running_side_effects() {
 }
 
 #[test]
+fn property_grouping_preserves_expression_precedence_and_rejects_invalid_actions() {
+    let files = Sources::new();
+    let module = |body: &str| format!("module m; logic c,a,b,d;\n{body}\nendmodule");
+    files.write(
+        "good.sv",
+        &module(
+            r#"
+      x: assert property (@(posedge c) ((a) && b) |-> d);
+      y: assert property (@(posedge c) (((a) && b) |=> ##[1:2] (d)));
+      z: assert property (@(posedge c) disable iff ((a || b) !== '0) (((d |-> b))))
+          else begin $error("at %m: %s %0d","d",4); end
+    "#,
+        ),
+    );
+    files.compiles(&["good.sv"], "m");
+    for body in [
+        "assert property (@(posedge c) (a |-> b);",
+        "assert property (@(posedge c) (a |-> b) && d);",
+        "assert property (@(posedge c) (a |-> b |=> d));",
+        "assert property (@(posedge c) disable iff ($past(a)) d);",
+        "assert property (@(posedge c) d) else begin $error(); a=1; end",
+        "assert property (@(posedge c) d) else begin $error(\"%d\",a++); end",
+    ] {
+        files.write("bad.sv", &module(body));
+        assert_eq!(files.refusal(&["bad.sv"], "m").line, Some(2), "{body}");
+    }
+}
+
+#[test]
 fn selected_guard_precedes_the_oversize_width_that_it_diagnoses() {
     let files = Sources::new();
     let leaf = r#"module count #(parameter int unsigned N=8)(input logic [N-1:0] data);

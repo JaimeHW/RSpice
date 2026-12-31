@@ -669,7 +669,8 @@ use super::*;
 // Version 260 checks stateful detector placement before lowering.
 // Version 261 refines crossings before sampling live enable and direction controls.
 // Version 262 binds mixed timer and detector controls to incoming digital samples.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 262;
+// Version 263 evaluates live four-state disable expressions on wrapped properties.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 263;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

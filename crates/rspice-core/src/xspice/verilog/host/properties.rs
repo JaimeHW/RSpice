@@ -107,7 +107,7 @@ impl<V> Image<V> {
 struct Watched {
     clocks: Vec<usize>,
     blocks: Vec<usize>,
-    resets: Vec<(usize, Bit)>,
+    resets: Vec<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -209,13 +209,13 @@ impl Properties {
                 .or_default()
                 .clocks
                 .push(n);
-            if let Some((id, high)) = property.disable {
-                index
-                    .watched
-                    .entry(id)
-                    .or_default()
-                    .resets
-                    .push((n, binary(high)));
+            for &op in &property.disable {
+                if let Op::Read(id, _) = op {
+                    let watchers = &mut index.watched.entry(id).or_default().resets;
+                    if watchers.last() != Some(&n) {
+                        watchers.push(n);
+                    }
+                }
             }
             let mut depths = BTreeMap::<_, usize>::new();
             for op in property.antecedent.iter().chain(&property.consequent) {
@@ -276,9 +276,10 @@ impl Properties {
         plan: &CanonicalDigitalPlan,
         clock: DigitalClock,
         changes: &[SignalTransition],
+        store: &DigitalSignalStore,
     ) -> Result<(), DigitalRunError> {
         let slot = Slot::from(clock);
-        for change in changes {
+        for (position, change) in changes.iter().enumerate() {
             let Some(watch) = self.index.watched.get(&change.signal) else {
                 continue;
             };
@@ -310,9 +311,28 @@ impl Properties {
             self.image.previous.entry(change.signal).or_insert(before);
             // A reset between clock edges cancels all outstanding obligations
             // even if it deasserts before the next Observed region.
-            for &(index, level) in &watch.resets {
-                if after == level {
-                    self.image.states[index].pending.clear()
+            for &index in &watch.resets {
+                let state = &mut self.image.states[index];
+                if state.pending.is_empty() {
+                    continue;
+                }
+                let live = |id, _| {
+                    if id == change.signal {
+                        return after;
+                    }
+                    // The store holds the end of this batch. For compound
+                    // resets, undo any later write to another operand.
+                    for later in &changes[position + 1..] {
+                        if later.signal == id
+                            && let TransitionValues::FourState { previous, .. } = &later.values
+                        {
+                            return previous.bit(0);
+                        }
+                    }
+                    read(store, id)
+                };
+                if evaluate(&plan.properties[index].disable, &live) == Bit::One {
+                    state.pending.clear();
                 }
             }
             let Some(edge) = classify_edge(before, after) else {
@@ -418,9 +438,8 @@ impl Properties {
                     Sample::Fell => binary(current == Bit::Zero && old != Bit::Zero),
                 }
             };
-            let disabled = property
-                .disable
-                .is_some_and(|(id, high)| read(store, id) == binary(high));
+            let disabled = !property.disable.is_empty()
+                && evaluate(&property.disable, &|id, _| read(store, id)) == Bit::One;
             if disabled {
                 state.pending.clear();
             } else {

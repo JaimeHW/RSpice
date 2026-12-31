@@ -1,5 +1,6 @@
 //! Map bounded concurrent assertions into their declaring instance. The
 //! observer accepts only pure expressions over static single-bit signals.
+use super::super::digital::DigitalScope;
 use super::*;
 use crate::ast::{ConcurrentAssertion, DigitalExpr, Identifier};
 use crate::canonical_ir::digital_properties::{
@@ -10,6 +11,9 @@ type Error = DigitalLoweringDiagnostic;
 struct Context<'a> {
     scope: &'a HashMap<&'a str, DigitalSignalId>,
     signals: &'a [DigitalSignal],
+    owner: &'a DigitalScope,
+    constants: &'a ResolvedConstants,
+    precision: i8,
 }
 
 fn refuse(span: Span, reason: &str) -> Error {
@@ -17,12 +21,14 @@ fn refuse(span: Span, reason: &str) -> Error {
 }
 
 fn bit(expr: &Expression) -> Option<bool> {
-    let Expression::Number(n) = expr else {
-        return None;
+    let raw = match expr {
+        Expression::Number(n) => &n.raw,
+        Expression::Digital(DigitalExpr::FourState(n)) => &n.value.raw,
+        _ => return None,
     };
-    match n.raw.to_ascii_lowercase().as_str() {
-        "0" | "1'b0" | "1'd0" | "1'h0" | "1'o0" => Some(false),
-        "1" | "1'b1" | "1'd1" | "1'h1" | "1'o1" => Some(true),
+    match raw.to_ascii_lowercase().as_str() {
+        "'0" | "0" | "1'b0" | "1'd0" | "1'h0" | "1'o0" => Some(false),
+        "'1" | "1" | "1'b1" | "1'd1" | "1'h1" | "1'o1" => Some(true),
         _ => None,
     }
 }
@@ -191,6 +197,9 @@ impl Context<'_> {
                 })?));
                 if matches!(expr, Expression::Number(n) if matches!(n.raw.as_str(),"0"|"1")) {
                     Shape::Decimal
+                } else if matches!(expr, Expression::Digital(DigitalExpr::FourState(n)) if n.value.is_unbased_fill())
+                {
+                    Shape::ContextSized
                 } else {
                     Shape::Bit
                 }
@@ -202,43 +211,36 @@ impl Context<'_> {
         Ok(shape)
     }
 
-    fn disable(&self, expr: &Expression) -> Result<(DigitalSignalId, bool), Error> {
-        match expr {
-            Expression::Identifier(id) => Ok((self.signal(id)?, true)),
-            Expression::Unary(u) if matches!(u.op, UnaryOp::Not | UnaryOp::BitNot) => {
-                if let Expression::Identifier(id) = &*u.operand {
-                    return Ok((self.signal(id)?, false));
-                }
-                Err(refuse(
-                    expr.span(),
-                    "disable iff requires a signal or its inverse",
-                ))
-            }
-            _ => Err(refuse(
-                expr.span(),
-                "disable iff requires a signal or its inverse",
-            )),
-        }
-    }
-
     fn failure(&self, stmt: &DigitalStatement) -> Result<PropertyFailure, Error> {
-        match stmt {
+        // An unnamed wrapper with one failure report does not create a
+        // scope or require a procedural activation.
+        let mut action = stmt;
+        while let DigitalStatement::Block(block) = action
+            && block.name.is_none()
+            && block.variables.is_empty()
+            && block.digital_variables.is_empty()
+            && let [inner] = block.statements.as_slice()
+        {
+            action = inner;
+        }
+        match action {
             DigitalStatement::Null(_) => Ok(PropertyFailure::Silent),
             DigitalStatement::SystemTask(task) if task.name == "$error" => {
-                let text = match task.args.as_slice() {
-                    [] => "".into(),
-                    [Expression::StringLit(lit)] if !lit.value.contains('%') => lit.value.clone(),
-                    _ => {
-                        return Err(refuse(
-                            task.span,
-                            "$error requires a plain message without format specifiers",
-                        ));
-                    }
-                };
-                Ok(PropertyFailure::Error(text))
+                let text = elaboration_tasks::format_message(
+                    task,
+                    self.constants,
+                    &self.owner.path,
+                    &self.owner.module,
+                    self.owner.time_scale,
+                    self.precision,
+                )
+                .map_err(|_| refuse(task.span, "$error action requires constant arguments"))?;
+                Ok(PropertyFailure::Error(text.into()))
             }
             DigitalStatement::BlockingAssign(assign)
-                if assign.timing.is_none() && !assign.read_modify_write =>
+                if matches!(stmt, DigitalStatement::BlockingAssign(_))
+                    && assign.timing.is_none()
+                    && !assign.read_modify_write =>
             {
                 if let DigitalLValue::Identifier { name, span } = &assign.target
                     && let Some(value) = bit(&assign.value)
@@ -268,11 +270,19 @@ impl Context<'_> {
 
 pub(super) fn lower(
     decl: &ConcurrentAssertion,
-    owner: DigitalScopeId,
+    owner: &DigitalScope,
     scope: &HashMap<&str, DigitalSignalId>,
     signals: &[DigitalSignal],
+    constants: &ResolvedConstants,
+    precision: i8,
 ) -> Result<DigitalProperty, Error> {
-    let context = Context { scope, signals };
+    let context = Context {
+        scope,
+        signals,
+        owner,
+        constants,
+        precision,
+    };
     let clock = context.signal(&decl.clock)?;
     let mut antecedent = Vec::new();
     if let Some(expr) = &decl.antecedent {
@@ -280,11 +290,19 @@ pub(super) fn lower(
     }
     let mut consequent = Vec::new();
     context.logic(&decl.consequent, &mut consequent, 0)?;
-    let disable = decl
-        .disable
-        .as_ref()
-        .map(|expr| context.disable(expr))
-        .transpose()?;
+    let mut disable = Vec::new();
+    if let Some(expr) = &decl.disable {
+        context.logic(expr, &mut disable, 0)?;
+        if disable
+            .iter()
+            .any(|op| matches!(op,Op::Read(_,sample) if *sample!=Sample::Current))
+        {
+            return Err(refuse(
+                expr.span(),
+                "disable iff requires live, unsampled operands",
+            ));
+        }
+    }
     let failure = decl
         .failure
         .as_ref()
@@ -292,7 +310,7 @@ pub(super) fn lower(
         .transpose()?
         .unwrap_or_else(|| PropertyFailure::Error("".into()));
     Ok(DigitalProperty {
-        scope: owner,
+        scope: owner.id,
         label: decl.label.clone(),
         clock,
         edge: match decl.edge {

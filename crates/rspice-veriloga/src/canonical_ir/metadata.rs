@@ -388,7 +388,8 @@ use smol_str::SmolStr;
 /// Version 274 checks stateful detector placement before lowering.
 /// Version 275 refines crossings before sampling live enable and direction controls.
 /// Version 276 binds mixed timer and detector controls to incoming digital samples.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 276;
+/// Version 277 evaluates live four-state disable expressions on wrapped properties.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 277;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

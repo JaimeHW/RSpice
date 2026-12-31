@@ -937,7 +937,6 @@ fn lower_with_analog_variables(
     // its own scope and constants.
     let mut paths = Vec::new();
     let mut timing_checks = Vec::new();
-    let mut properties = Vec::new();
     let mut clocking = Vec::new();
     let mut clock_targets = std::collections::BTreeSet::new();
     let mut timing_sites = Vec::new();
@@ -989,17 +988,6 @@ fn lower_with_analog_variables(
                     &mut clock_targets,
                 )
                 .map_err(|error| vec![error])?,
-            );
-        }
-        let declarations = if frame == 0 {
-            &digital.properties
-        } else {
-            &digital.instances[frame - 1].properties
-        };
-        for declaration in declarations {
-            properties.push(
-                properties::lower(declaration, owner, scope, &signals)
-                    .map_err(|diagnostic| vec![diagnostic])?,
             );
         }
         if frame != 0 {
@@ -1232,15 +1220,41 @@ fn lower_with_analog_variables(
         .collect();
     // During lowering these use instance ordinals. Generate scopes can
     // interleave with the module scopes in the final hierarchy.
-    for owner in timing_sites
-        .iter_mut()
-        .map(|site| &mut site.scope)
-        .chain(properties.iter_mut().map(|property| &mut property.scope))
-    {
+    for owner in timing_sites.iter_mut().map(|site| &mut site.scope) {
         *owner = match owner.index() {
             0 => root_scope.id,
             frame => frame_scope_frames[frame - 1].id,
         };
+    }
+    // Failure actions can name their actual instance with %m. Compile the
+    // constant arguments only after the final scope paths are available.
+    let mut properties = Vec::new();
+    for (index, frame) in std::iter::once(&root_scope)
+        .chain(&frame_scope_frames)
+        .enumerate()
+    {
+        let (declarations, scope, constants) = if index == 0 {
+            (&digital.properties, &module_scope, &module_constants)
+        } else {
+            (
+                &digital.instances[index - 1].properties,
+                &frame_scopes[index - 1],
+                &instance_constants[index - 1],
+            )
+        };
+        for declaration in declarations {
+            properties.push(
+                properties::lower(
+                    declaration,
+                    &calls.scopes[frame.id.index()],
+                    scope,
+                    &signals,
+                    constants,
+                    timing.precision_exponent,
+                )
+                .map_err(|diagnostic| vec![diagnostic])?,
+            );
+        }
     }
     calls.scope_references = std::sync::Arc::new(scope_references(
         digital,

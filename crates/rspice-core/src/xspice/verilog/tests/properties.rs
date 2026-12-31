@@ -16,6 +16,48 @@ fn exercise(body: &str, check: impl Fn(&HdlTestbenchReport)) {
 }
 
 #[test]
+fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
+    exercise(
+        r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
+module top;
+ logic clk,req,ack,rst_n,clr;
+ `CHECK(current, req |-> ack)
+ `CHECK(delayed, (req) |=> (ack))
+ initial begin
+   clk=0; req=1;ack=0;rst_n='x;clr=0;
+   #1 clk=1;
+   #1 clk=0;rst_n=1;
+   #1 clk=1;
+   #1 clk=0;clr=1;clr=0;req=0;
+   #1 clk=1;
+   #1 clk=0;req=1;
+   #1 clk=1;
+   #1 clk=0;req=0;
+   #1 clk=1;
+   #1 $finish;
+ end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 3, "{r:?}");
+            let failures: Vec<_> = diagnostics(r)
+                .map(|f| {
+                    assert!(f.origin.file.ends_with("prop.sv"));
+                    (f.tick, f.origin.line, f.text.rsplit_once(" - ").unwrap().1)
+                })
+                .collect();
+            assert_eq!(
+                failures,
+                [
+                    (3, 5, "top: current at 5"),
+                    (7, 5, "top: current at 5"),
+                    (9, 6, "top: delayed at 6")
+                ]
+            );
+        },
+    );
+}
+
+#[test]
 fn preponed_operands_and_live_disable_see_opposite_sides_of_the_nba() {
     exercise(
         r#"module top;

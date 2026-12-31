@@ -76,8 +76,8 @@ pub struct DigitalProperty {
     pub label: Option<SmolStr>,
     pub clock: DigitalSignalId,
     pub edge: DigitalEdge,
-    /// A live one-bit signal and the value that disables the property.
-    pub disable: Option<(DigitalSignalId, bool)>,
+    /// A live (unsampled) expression which cancels pending attempts.
+    pub disable: Vec<PropertyOp>,
     /// Empty for a direct assertion with no implication.
     pub antecedent: Vec<PropertyOp>,
     pub consequent: Vec<PropertyOp>,
@@ -91,10 +91,12 @@ impl DigitalProperty {
     pub(crate) fn remap(&mut self, signals: &[DigitalSignalId]) {
         let update = |id: &mut DigitalSignalId| *id = signals[usize::from(*id)];
         update(&mut self.clock);
-        if let Some((id, _)) = &mut self.disable {
-            update(id)
-        }
-        for op in self.antecedent.iter_mut().chain(&mut self.consequent) {
+        for op in self
+            .disable
+            .iter_mut()
+            .chain(&mut self.antecedent)
+            .chain(&mut self.consequent)
+        {
             if let PropertyOp::Read(id, _) = op {
                 update(id)
             }
@@ -117,8 +119,12 @@ impl DigitalProperty {
                 .ok_or("assertion requires a single-bit integral signal")
         };
         signal(self.clock)?;
-        if let Some((id, _)) = self.disable {
-            signal(id)?;
+        if self
+            .disable
+            .iter()
+            .any(|op| matches!(op,PropertyOp::Read(_,sample) if *sample!=Sample::Current))
+        {
+            return Err("disable iff requires live, unsampled operands");
         }
         if let PropertyFailure::Assign(id, _) = self.failure {
             let s = signal(id)?;
@@ -140,7 +146,7 @@ impl DigitalProperty {
         if self.consequent.is_empty() {
             return Err("assertion requires a consequent");
         }
-        for ops in [&self.antecedent, &self.consequent] {
+        for ops in [&self.disable, &self.antecedent, &self.consequent] {
             if ops.is_empty() {
                 continue;
             }
