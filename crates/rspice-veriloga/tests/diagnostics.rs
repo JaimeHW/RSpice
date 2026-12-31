@@ -52,8 +52,8 @@ fn mistakes_that_would_compile_into_a_wrong_model_are_refused() {
             "\"frobnicate\" names no analysis; analysis() accepts",
         ),
         (
-            module("", "@(cross(V(p, n) - 0.5, 5)) x = 1;"),
-            "the direction of cross must be -1, 0 or +1, not 5",
+            module("", "@(cross(V(p, n) - 0.5, 0.5)) x = 1;"),
+            "cross direction must evaluate to an integer",
         ),
         (
             module("", "@(cross(V(p, n) - 0.5)) V(p, n) <+ 1;"),

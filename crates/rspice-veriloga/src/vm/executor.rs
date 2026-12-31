@@ -2014,8 +2014,12 @@ impl<'a> Vm<'a> {
                 let expr_tol = self.pop()?;
                 let time_tol = self.pop()?;
                 let value = self.pop()?;
+                if !enable.is_finite() {
+                    return Err(VmError::InvalidNumericResult(
+                        "above enable must be finite".into(),
+                    ));
+                }
                 if !self.context.evaluation_mode.dynamic_operators_enabled() {
-                    event_integer_operand("above enable", enable)?;
                     let result = super::CrossDetector::observe_event(
                         value,
                         self.context.time,
@@ -2035,7 +2039,7 @@ impl<'a> Vm<'a> {
                 }
                 let is_static = self.context.analysis_query_mask() & (1 << 5) != 0;
                 let detector = &mut self.context.cross_detectors[*detector_id];
-                let enabled = event_integer_operand("above enable", enable)? != 0;
+                let enabled = enable != 0.0;
                 let result = if is_static {
                     detector.eval_above_static(
                         value,
@@ -2085,7 +2089,7 @@ impl<'a> Vm<'a> {
                     self.context.time,
                     self.context.timestep(),
                     self.context.timer_accepted_time,
-                );
+                )?;
                 if let Some(next_event) = next_event {
                     self.context.request_timer_event(next_event);
                 }

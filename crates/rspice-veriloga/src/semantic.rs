@@ -858,6 +858,8 @@ pub struct SemanticAnalyzer {
     digital_scopes: Vec<Vec<digital::AnalyzedProcessLocal>>,
     /// Traditional mathematical function names are intrinsic to Verilog-AMS only.
     module_language: SourceLanguage,
+    /// Explicit per-module opt-in to the 2023 live tolerance operands.
+    live_event_tolerances: bool,
     /// The module's tasks and functions by name, while its digital content
     /// is analyzed (IEEE 1364-2005 section 10).
     digital_routines: HashMap<SmolStr, digital_routines::RoutineSignature>,
@@ -982,6 +984,7 @@ impl SemanticAnalyzer {
             modport_inputs: None,
             sv_word_layouts: Default::default(),
             module_language: SourceLanguage::default(),
+            live_event_tolerances: false,
             digital_function_names: HashSet::new(),
             digital_scope_names: HashSet::new(),
             digital_has_sdf: false,
@@ -1766,6 +1769,9 @@ impl SemanticAnalyzer {
         self.function_arrays.clear();
         self.function_array_dependencies.clear();
         self.module_language = module.language;
+        self.live_event_tolerances = module.attributes.iter().any(|attribute| {
+            attribute.name == "rspice_vams_2023_event_tolerances" && attribute.value.is_none()
+        });
         self.input_variables.clear();
         for port in &module.port_declarations {
             if port.direction == PortDirection::Input
@@ -4357,6 +4363,19 @@ impl SemanticAnalyzer {
                 self.analyze_contribution(contrib, module, sink)?;
             }
             AnalogStatement::Assignment(assign) => {
+                let checked;
+                let assign = if let Some(index) =
+                    self.assignment_events.observation_operand(&assign.target)
+                    && let Some(value) = self.absdelta_operand(index, &assign.value)?
+                {
+                    checked = AssignmentStmt {
+                        value,
+                        ..assign.clone()
+                    };
+                    &checked
+                } else {
+                    assign
+                };
                 let operand =
                     usize::from(self.assignment_events.synthesizes_operand(&assign.target));
                 self.assignment_events.operand_depth += operand;
@@ -6104,6 +6123,140 @@ impl SemanticAnalyzer {
         ))
     }
 
+    /// A VAMS 2.4 tolerance is a constant expression, even when its value
+    /// depends on instance parameters. Freeze those dependencies so each
+    /// specialization is checked at the source operand before lowering.
+    /// A variable assigned a constant earlier in the block is still a variable.
+    fn event_tolerance(
+        &self,
+        operator: &str,
+        name: &str,
+        expression: &Expression,
+    ) -> CompileResult<Option<Expression>> {
+        let numeric = !matches!(
+            expression,
+            Expression::ArrayLiteral(_) | Expression::StringLit(_)
+        ) && !matches!(self.infer_type(expression), Ok(ValueType::String));
+        let mut variable = false;
+        visit_expression(expression, &mut |node| {
+            if let Expression::Identifier(id) = node
+                && self
+                    .symbols
+                    .lookup(&id.name)
+                    .is_some_and(|s| s.kind == SymbolKind::Variable)
+            {
+                variable = true;
+            }
+        });
+        if numeric
+            && !variable
+            && let Some(value) = self.freeze_parameter_only_value(expression, ValueType::Real)
+        {
+            if value.is_finite() && value >= 0.0 {
+                return Ok(Some(Self::number_expr(value, expression.span())));
+            }
+        } else if numeric
+            && self.live_event_tolerances
+            && self.varying_operand(expression).is_some()
+        {
+            return Ok(None);
+        }
+        let rule = if self.live_event_tolerances {
+            "must be finite and nonnegative"
+        } else {
+            "must be a finite nonnegative constant expression in Verilog-AMS 2.4"
+        };
+        Err(SemanticError::new(
+            SemanticErrorKind::InvalidAnalogOperator(format!("{operator} {name} {rule}")),
+            expression.span(),
+        )
+        .into())
+    }
+
+    fn lower_event_tolerance(
+        &mut self,
+        operator: &str,
+        name: &str,
+        expression: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        match self.event_tolerance(operator, name, expression)? {
+            Some(value) => Ok(value),
+            None => self.lower_expression_with_side_effects(expression, module, sink),
+        }
+    }
+
+    /// VAMS 2.4 5.10.3 distinguishes the monitored expression (which can
+    /// use a filter) from timer start/period and selected detector controls.
+    fn validate_event_control(
+        &self,
+        operator: &str,
+        name: &str,
+        expression: &Expression,
+    ) -> CompileResult<()> {
+        let error = |rule: &str, span| {
+            CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(format!("{operator} {name} {rule}")),
+                span,
+            ))
+        };
+        if matches!(
+            expression,
+            Expression::ArrayLiteral(_) | Expression::StringLit(_)
+        ) || matches!(self.infer_type(expression), Ok(ValueType::String))
+        {
+            return Err(error("must be numeric", expression.span()));
+        }
+        let integer = matches!(
+            (operator, name),
+            ("cross", "direction" | "enable") | ("absdelta", "enable")
+        );
+        if integer || matches!((operator, name), ("timer", "start_time" | "period")) {
+            let mut filter = None;
+            visit_expression(expression, &mut |node| {
+                if let Expression::Call(call) = node
+                    && stateful_analog_operator_call_name(&call.name).is_some()
+                    && self.user_function_for_call(call).is_none()
+                {
+                    filter.get_or_insert(call.span);
+                }
+            });
+            if let Some(span) = filter {
+                return Err(error(
+                    "cannot contain an analog filter in Verilog-AMS 2.4",
+                    span,
+                ));
+            }
+        }
+        if let Some(value) = self.eval_const_invariant(expression) {
+            if !value.is_finite() {
+                return Err(error("must be finite", expression.span()));
+            }
+            if integer && real_to_integer(value).map(f64::from).ok() != Some(value) {
+                return Err(error("must evaluate to an integer", expression.span()));
+            }
+            if (operator, name) == ("absdelta", "delta") && value < 0.0 {
+                return Err(error("must be nonnegative", expression.span()));
+            }
+        }
+        Ok(())
+    }
+
+    fn absdelta_operand(
+        &self,
+        index: usize,
+        expression: &Expression,
+    ) -> CompileResult<Option<Expression>> {
+        let name = ["expr", "delta", "time_tol", "expr_tol", "enable"][index];
+        if matches!(index, 2 | 3) {
+            self.event_tolerance("absdelta", name, expression)
+        } else {
+            self.validate_event_control("absdelta", name, expression)?;
+            Ok(None)
+        }
+    }
+
     /// Lower an event expression into a runtime guard
     fn event_guard(
         &mut self,
@@ -6158,32 +6311,29 @@ impl SemanticAnalyzer {
                 let direction = direction
                     .as_deref()
                     .map(|direction| {
+                        self.validate_event_control("cross", "direction", direction)?;
                         self.lower_expression_with_side_effects(direction, module, sink)
                     })
                     .transpose()?
                     .unwrap_or_else(|| Self::number_expr(0.0, *span));
-                if let Some(value) = self.eval_const_invariant(&direction)
-                    && !matches!(value, -1.0 | 0.0 | 1.0)
-                {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::InvalidAnalogOperator(format!(
-                            "the direction of cross must be -1, 0 or +1, not {value}"
-                        )),
-                        direction.span(),
-                    )));
-                }
+                // Any other integer direction disables the detector (5.10.3.1).
                 let mut args = vec![signal, direction];
                 if let Some(time_tol) = time_tol {
-                    args.push(self.lower_expression_with_side_effects(time_tol, module, sink)?);
+                    args.push(
+                        self.lower_event_tolerance("cross", "time_tol", time_tol, module, sink)?,
+                    );
                 } else if expr_tol.is_some() || enable.is_some() {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(expr_tol) = expr_tol {
-                    args.push(self.lower_expression_with_side_effects(expr_tol, module, sink)?);
+                    args.push(
+                        self.lower_event_tolerance("cross", "expr_tol", expr_tol, module, sink)?,
+                    );
                 } else if enable.is_some() {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(enable) = enable {
+                    self.validate_event_control("cross", "enable", enable)?;
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
                 }
                 EventLowering::Guard(Expression::Call(CallExpr {
@@ -6228,16 +6378,21 @@ impl SemanticAnalyzer {
                 let signal = self.lower_expression_with_side_effects(signal, module, sink)?;
                 let mut args = vec![signal];
                 if let Some(time_tol) = time_tol {
-                    args.push(self.lower_expression_with_side_effects(time_tol, module, sink)?);
+                    args.push(
+                        self.lower_event_tolerance("above", "time_tol", time_tol, module, sink)?,
+                    );
                 } else if expr_tol.is_some() || enable.is_some() {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(expr_tol) = expr_tol {
-                    args.push(self.lower_expression_with_side_effects(expr_tol, module, sink)?);
+                    args.push(
+                        self.lower_event_tolerance("above", "expr_tol", expr_tol, module, sink)?,
+                    );
                 } else if enable.is_some() {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(enable) = enable {
+                    self.validate_event_control("above", "enable", enable)?;
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
                 }
                 EventLowering::Guard(Expression::Call(CallExpr {
@@ -6254,18 +6409,23 @@ impl SemanticAnalyzer {
                 enable,
                 span,
             } => {
+                self.validate_event_control("timer", "start_time", start)?;
                 let mut args = vec![self.lower_expression_with_side_effects(start, module, sink)?];
                 if let Some(period) = period {
+                    self.validate_event_control("timer", "period", period)?;
                     args.push(self.lower_expression_with_side_effects(period, module, sink)?);
                 } else if time_tol.is_some() || enable.is_some() {
                     args.push(Expression::NullArgument(*span));
                 }
                 if let Some(time_tol) = time_tol {
-                    args.push(self.lower_expression_with_side_effects(time_tol, module, sink)?);
+                    args.push(
+                        self.lower_event_tolerance("timer", "time_tol", time_tol, module, sink)?,
+                    );
                 } else if enable.is_some() {
                     args.push(Expression::NullArgument(*span));
                 }
                 if let Some(enable) = enable {
+                    self.validate_event_control("timer", "enable", enable)?;
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
                 }
                 // Use physical step filters: transient startup is already

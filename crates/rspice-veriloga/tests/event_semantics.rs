@@ -172,6 +172,127 @@ endmodule
 }
 
 #[test]
+fn event_tolerances_require_nonnegative_constants_at_the_source_operand() {
+    use rspice_veriloga::{CompileError, CompilerOptions, VerilogACompiler};
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    for (event, name) in [
+        ("timer(1n,1n,BAD,1)", "timer time_tol"),
+        ("cross(V(p),1,BAD)", "cross time_tol"),
+        ("cross(V(p),1,1p,BAD)", "cross expr_tol"),
+        ("above(V(p),BAD)", "above time_tol"),
+        ("above(V(p),1p,BAD)", "above expr_tol"),
+        ("absdelta(V(p),0.1,BAD)", "absdelta time_tol"),
+        ("absdelta(V(p),0.1,,BAD)", "absdelta expr_tol"),
+    ] {
+        let process = if event.starts_with("absdelta") {
+            "always"
+        } else {
+            "analog"
+        };
+        for invalid in ["-1p", "V(p)", "1e300*1e300"] {
+            let event = event.replace("BAD", invalid);
+            let source = format!(
+                "module checked(p); inout p; electrical p; integer n; {process} @({event}) n=1; endmodule"
+            );
+            let Err(CompileError::Semantic(error)) = compiler.compile_runtime(&source, None) else {
+                panic!("{event} did not produce the expected semantic diagnostic");
+            };
+            let message = error.to_string();
+            assert!(
+                message.contains(name) && message.contains("2.4"),
+                "{event}: {message}"
+            );
+            assert_eq!(
+                error.span.start as usize,
+                source.rfind(invalid).unwrap(),
+                "{event}"
+            );
+        }
+    }
+}
+
+#[test]
+fn event_controls_reject_only_the_restricted_filter_operands() {
+    use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    for (event, name) in [
+        ("timer(ddt(V(p)))", "timer start_time"),
+        ("timer(1n,absdelay(V(p),1n))", "timer period"),
+        ("cross(V(p),ddt(V(p)))", "cross direction"),
+        ("cross(V(p),1,,,idt(V(p)))", "cross enable"),
+        ("absdelta(V(p),0.1,,,ddt(V(p)))", "absdelta enable"),
+        ("absdelta(V(p),-0.1)", "absdelta delta"),
+        ("absdelta(V(p),0.1,,,0.5)", "absdelta enable"),
+    ] {
+        let process = if event.starts_with("absdelta") {
+            "always"
+        } else {
+            "analog"
+        };
+        let source = format!(
+            "module checked(p); inout p; electrical p; integer n; {process} @({event}) n=1; endmodule"
+        );
+        let error = compiler.compile_runtime(&source, None).err().expect(event);
+        assert!(error.to_string().contains(name), "{event}: {error}");
+    }
+    DeviceFixture::compile(
+        "module checked(p); inout p; electrical p; integer n;
+         parameter real tol=1p;
+         analog begin
+             @(timer(V(p),2*V(p),tol,V(p)>0)) n=1;
+             @(cross(ddt(V(p)),1,tol,0,V(p)>0)) n=2;
+             @(above(V(p),2*tol,0,V(p))) n=3;
+             I(p)<+n;
+         end endmodule",
+    );
+}
+
+#[test]
+fn event_tolerances_can_opt_into_live_2023_controls_but_keep_the_domain_check() {
+    let model = DeviceFixture::compile(
+        "(* rspice_vams_2023_event_tolerances *)
+         module live(p,n); inout p,n; electrical p,n; integer ticks;
+         analog begin
+            @(timer(1,1,V(p,n),1)) ticks=ticks+1;
+            I(p,n)<+ticks;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    evaluate(&mut device, 0.0, 0.125);
+    device.advance_state();
+    device.set_time(1.0);
+    device.set_timestep(1.0);
+    device.update_voltages(&[-0.125]);
+    let error = device.try_evaluate().unwrap_err();
+    assert!(error.to_string().contains("time_tol"), "{error}");
+}
+
+#[test]
+fn above_and_timer_accept_real_enables_and_cross_accepts_a_disabling_direction() {
+    let model = DeviceFixture::compile(
+        "module gates(p,n); inout p,n; electrical p,n; integer hits;
+         analog begin
+            @(above(V(p,n),,,0.5)) hits=hits+1;
+            @(timer(1,0,0,0.5)) hits=hits+10;
+            @(cross(V(p,n),5)) hits=hits+100;
+            I(p,n)<+hits;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    evaluate(&mut device, 0.0, -1.0);
+    device.advance_state();
+    evaluate(&mut device, 1.0, 1.0);
+    device.advance_state();
+    assert_eq!(device.variable("hits"), Some(11.0));
+}
+
+#[test]
 fn full_event_control_argument_lists_compile() {
     DeviceFixture::compile(
         r#"

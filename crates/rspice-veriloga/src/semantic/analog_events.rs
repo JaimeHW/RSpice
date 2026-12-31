@@ -888,7 +888,9 @@ pub(super) struct AssignmentEvents {
     /// function's guard increments, and the `$operandK` observations of an
     /// `absdelta`. Their operands are the process's own event expression,
     /// which waits on what the process settled, not on the analog left limit.
-    synthesized: BTreeSet<SmolStr>,
+    /// Observer variables retain the source operand index for domain and
+    /// constant-expression checks during semantic analysis.
+    synthesized: BTreeMap<SmolStr, Option<usize>>,
     writes: BTreeMap<SmolStr, Writes>,
     counters: BTreeMap<SmolStr, SmolStr>,
     arrays: BTreeMap<SmolStr, Vec<SmolStr>>,
@@ -926,8 +928,12 @@ impl AssignmentEvents {
                 .iter()
                 .filter(|binding| binding.source_variable.is_none())
                 .flat_map(|binding| match &binding.observation {
-                    Some(operands) => operands.to_vec(),
-                    None => vec![binding.variable.clone()],
+                    Some(operands) => operands
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| (name.clone(), Some(index)))
+                        .collect(),
+                    None => vec![(binding.variable.clone(), None)],
                 })
                 .collect(),
             arrays: BTreeMap::new(),
@@ -994,7 +1000,13 @@ impl AssignmentEvents {
     /// Whether an analog statement assigning `target` was synthesized from a
     /// digital process's event control.
     pub fn synthesizes_operand(&self, target: &LValue) -> bool {
-        matches!(target, LValue::Variable { name, .. } if self.synthesized.contains(name))
+        matches!(target, LValue::Variable { name, .. } if self.synthesized.contains_key(name))
+    }
+    pub fn observation_operand(&self, target: &LValue) -> Option<usize> {
+        let LValue::Variable { name, .. } = target else {
+            return None;
+        };
+        self.synthesized.get(name).copied().flatten()
     }
     /// Discrete reads take settled-value twins: inside an analog event body,
     /// and in the operands of a digital process's event control.

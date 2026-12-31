@@ -2364,7 +2364,7 @@ fn local_event_operands_cross_timer_and_scope_survive_hierarchy() {
     let source = Source::new(
         r#"
 `timescale 1ps/1ps
-module local_detector(a,out);
+(* rspice_vams_2023_event_tolerances *) module local_detector(a,out);
  input a; electrical a; inout out; electrical out;
  parameter real BASE=0.125;
  real threshold=99;

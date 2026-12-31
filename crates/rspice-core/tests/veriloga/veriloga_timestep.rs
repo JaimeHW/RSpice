@@ -33,6 +33,43 @@ endmodule
 "#;
 
 #[test]
+fn timer_tolerance_is_checked_after_instance_overrides() {
+    let model = write_model(
+        &format!("event_tt_{}.va", std::process::id()),
+        "module event_tt(q); inout q; electrical q;
+           parameter real tt=2p;
+           integer count;
+           analog begin
+             @(timer(1n,1n,tt-1p,1)) count=count+1;
+             V(q)<+count;
+           end endmodule",
+    );
+    let run = |value| {
+        let deck = Netlist::parse(&format!(
+            "event constraints\nX1 out event_tt tt={value}\n.va \"{model}\" event_tt\n.end\n"
+        ))
+        .unwrap();
+        Engine::new(SimulationConfig::default()).run_tran(&deck, 2.5e-9, 300e-12)
+    };
+    for value in ["2p", "1p"] {
+        let waveform = run(value).unwrap();
+        for tick in [1e-9, 2e-9] {
+            assert!(
+                waveform.time.iter().any(|&t| (t - tick).abs() < 1e-22),
+                "{value}: {:?}",
+                waveform.time
+            );
+        }
+    }
+    let error = run("0.5p").unwrap_err().to_string();
+    assert!(
+        error.contains("timer time_tol") && error.contains("nonnegative"),
+        "{error}"
+    );
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn deferred_newton_hint_costs_one_extra_iteration_at_the_timer() {
     for step_hint in [false, true] {
         let cost = |retry: bool| {

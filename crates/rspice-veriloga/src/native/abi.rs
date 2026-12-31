@@ -3322,14 +3322,20 @@ pub unsafe extern "C" fn rspice_timer_state_native(
     if ctx.static_dae_probe != 0 {
         return 0.0;
     }
-    let (result, next_event) = crate::vm::timer_site_evaluation(
+    let (result, next_event) = match crate::vm::timer_site_evaluation(
         [operands[0], operands[1], operands[2], operands[3]],
         timer_id,
         unsafe { ctx.timer_firings.as_ref() },
         ctx.time,
         ctx.timestep,
         ctx.timer_accepted_time,
-    );
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            ctx.record_vm_error(&error, error.to_string());
+            return 0.0;
+        }
+    };
     if let Some(next_event) = next_event
         && !ctx.timer_event_bound.is_null()
     {
@@ -4142,13 +4148,11 @@ pub unsafe extern "C" fn rspice_above_state_native(
     }
 
     let operands = unsafe { std::slice::from_raw_parts(operands, 4) };
-    let enabled = match event_integer_operand("above enable", operands[3]) {
-        Ok(enable) => enable != 0,
-        Err((iterate_dependent, error)) => {
-            ctx.record_classified(iterate_dependent, error);
-            return 0.0;
-        }
-    };
+    if !operands[3].is_finite() {
+        ctx.record_classified(true, "above enable must be finite");
+        return 0.0;
+    }
+    let enabled = operands[3] != 0.0;
     if ctx.cross_detectors.is_null() {
         set_native_context_error(
             ctx,

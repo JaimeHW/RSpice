@@ -656,7 +656,8 @@ use super::*;
 // Version 247 merges non-ANSI port signing for type queries and storage.
 // Version 248 checks split port shapes against declared storage and source bounds.
 // Version 249 preserves the signed width of exact parameters in analog expressions.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 249;
+// Version 250 checks analog event operands in the selected language profile.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 250;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

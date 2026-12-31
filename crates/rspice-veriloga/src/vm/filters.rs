@@ -54,7 +54,17 @@ pub(crate) fn timer_site_evaluation(
     time: f64,
     timestep: f64,
     accepted_time: f64,
-) -> (f64, Option<f64>) {
+) -> Result<(f64, Option<f64>), super::VmError> {
+    if !start.is_finite() || !period.is_finite() || !tolerance.is_finite() || !enable.is_finite() {
+        return Err(super::VmError::InvalidNumericResult(format!(
+            "timer site {site} requires finite start, period, time_tol and enable operands"
+        )));
+    }
+    if tolerance < 0.0 {
+        return Err(super::VmError::InvalidRuntimeOperation(format!(
+            "timer site {site} time_tol must be nonnegative, got {tolerance}"
+        )));
+    }
     let observe = enable == 0.0
         && timers.is_some_and(|timers| {
             (period <= 0.0 || period >= timers.step_floor)
@@ -72,7 +82,7 @@ pub(crate) fn timer_site_evaluation(
         timestep,
         accepted_time,
     );
-    (if observe { 0.0 } else { fired }, next)
+    Ok((if observe { 0.0 } else { fired }, next))
 }
 
 #[cfg(test)]

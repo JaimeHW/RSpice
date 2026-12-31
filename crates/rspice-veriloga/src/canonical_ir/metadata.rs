@@ -375,7 +375,8 @@ use smol_str::SmolStr;
 /// Version 261 merges non-ANSI port signing for type queries and storage.
 /// Version 262 checks split port shapes against declared storage and source bounds.
 /// Version 263 preserves the signed width of exact parameters in analog expressions.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 263;
+/// Version 264 checks analog event operands in the selected language profile.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 264;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
