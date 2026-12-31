@@ -60,6 +60,7 @@ pub(crate) fn elaborate_executable_module<'a>(
             selected.name
         ))
     })?;
+    super::digital_elaborate::require_parameter_values(root, &root.name)?;
     if analyzed.source.binds.is_empty()
         && root.instances.is_empty()
         && root.external_leaves.is_empty()

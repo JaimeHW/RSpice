@@ -451,8 +451,9 @@ pub struct TestbenchUnit<'a> {
 }
 
 impl TestbenchUnit<'_> {
-    /// Module declarations in source order, and all syntactically instantiated
-    /// module names. Count even empty wrappers and unselected generate arms.
+    /// Implicit root candidates in source order and all syntactically
+    /// instantiated module names. Skip modules that need parameter values.
+    /// Count even empty wrappers and unselected generate arms.
     /// Neither an elaborated scope table nor an identifier search can do that.
     pub fn declared_modules(
         &self,
@@ -472,7 +473,7 @@ impl TestbenchUnit<'_> {
             let ast::Item::Module(module) = item else {
                 continue;
             };
-            if !module.is_interface {
+            if !module.is_interface && module.missing_parameter_value().is_none() {
                 declared.push(module.name.to_string());
             }
             let generated = module

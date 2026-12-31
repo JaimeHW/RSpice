@@ -149,6 +149,112 @@ fn split_vector_ports_compare_elaborated_bounds_not_only_widths() {
 }
 
 #[test]
+fn required_sv_value_parameters_bind_at_each_instance_and_exclude_implicit_roots() {
+    let declaration = "module cell1 #(parameter WIDTH, parameter int BIAS=2)();
+                       logic [WIDTH-1:0] row;
+                       logic [7:0] sum=WIDTH+BIAS;
+                       if (WIDTH>4) begin : wide logic [WIDTH:0] lane; end
+                       endmodule";
+    let top = format!(
+        "{declaration}
+        module top;
+          cell1 #(.WIDTH(3)) a();
+          cell1 #(6,4) b();
+        endmodule"
+    );
+    let plan = compile(&top).unwrap();
+    assert_eq!(signal(&plan, "a.row").width, 3);
+    assert_eq!(signal(&plan, "b.row").width, 6);
+    assert_eq!(signal(&plan, "b.wide.lane").width, 7);
+    assert!(!plan.signals.iter().any(|s| s.name == "a.wide.lane"));
+    assert_eq!(initial(&plan, "a.sum"), "00000101");
+    assert_eq!(initial(&plan, "b.sum"), "00001010");
+    for instance in ["cell1 a();", "cell1 #(.BIAS(4)) a();"] {
+        let error = compile(&format!("{declaration}\nmodule top; {instance} endmodule"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("WIDTH") && error.contains("no default"),
+            "{error}"
+        );
+    }
+    // An unselected arm is not an instance, even when its generic would
+    // need an override to choose a width and its own generate branch.
+    compile(&format!(
+        "{declaration}\nmodule top; if (0) cell1 unused(); endmodule"
+    ))
+    .unwrap();
+    let typed = compile(
+        "module leaf #(parameter int W)(output logic [W-1:0] q);
+                        endmodule
+                        module middle #(parameter int WIDTH);
+                          leaf #(.W(WIDTH+2)) deep();
+                        endmodule
+                        module top; middle #(3) m(); endmodule",
+    )
+    .unwrap();
+    assert_eq!(signal(&typed, "m.deep.q").width, 5);
+    let compiler = VerilogACompiler::default();
+    let unit = compiler
+        .prepare_testbench_roots(
+            &[(
+                "src.sv".into(),
+                "module leaf #(parameter A); endmodule module top; endmodule".to_owned(),
+            )],
+            SourceLanguage::SystemVerilog,
+            None,
+        )
+        .unwrap();
+    assert_eq!(unit.declared_modules().unwrap().0, ["top"]);
+    let error = unit.compile(Some("leaf")).unwrap_err().to_string();
+    assert!(
+        error.contains("A") && error.contains("no default"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_body_parameter_needs_its_own_value_even_with_an_instance_override() {
+    let compiler = VerilogACompiler::default();
+    let source =
+        "module child;\nparameter A;\nendmodule\nmodule top; child #(.A(3)) u(); endmodule";
+    for (file, language) in [
+        ("body.v", SourceLanguage::Verilog2005),
+        ("body.sv", SourceLanguage::SystemVerilog),
+    ] {
+        let unit = compiler
+            .prepare_testbench_roots(&[(file.into(), source.into())], language, None)
+            .unwrap();
+        let error = unit.compile(Some("top")).unwrap_err();
+        let CompileError::Parser(error) = error else {
+            panic!("{error}");
+        };
+        assert_eq!(unit.origin(error.span.start as usize).unwrap().1, 2);
+        assert!(error.to_string().contains("parameter `A`"), "{error}");
+        let positive = source.replace("parameter A;", "parameter A=2;");
+        compiler
+            .prepare_testbench_roots(&[(file.into(), positive)], language, None)
+            .unwrap()
+            .compile(Some("top"))
+            .unwrap();
+    }
+    assert!(compile("module top #(localparam P); endmodule").is_err());
+    let unit = compiler
+        .prepare_testbench_roots(
+            &[("p.v".into(), "module top #(parameter X); endmodule".into())],
+            SourceLanguage::Verilog2005,
+            None,
+        )
+        .unwrap();
+    assert!(
+        unit.compile(Some("top"))
+            .unwrap_err()
+            .to_string()
+            .contains("a value for parameter")
+    );
+}
+
+#[test]
 fn input_defaults_require_sv_ansi_constants_and_never_hide_bad_connections() {
     for src in [
         "module leaf(input logic d=q); logic q; endmodule module top; leaf u(1'b1); endmodule",

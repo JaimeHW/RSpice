@@ -381,7 +381,8 @@ use smol_str::SmolStr;
 /// Version 267 specializes converter bodies with typed and positional overrides.
 /// Version 268 runs SystemVerilog static initializers before procedural and continuous activity.
 /// Version 269 checks SystemVerilog primitive closing names.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 269;
+/// Version 270 binds required SystemVerilog parameters before specializing each instance.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 270;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

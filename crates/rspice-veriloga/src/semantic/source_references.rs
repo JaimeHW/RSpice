@@ -127,7 +127,11 @@ pub(crate) fn prepare<'a>(
             _ => None,
         })
         .collect::<Vec<_>>();
-    if !require_instances && !modules.iter().any(|module| has_references(module)) {
+    if !require_instances
+        && !modules
+            .iter()
+            .any(|module| has_references(module) || module.missing_parameter_value().is_some())
+    {
         return Ok(Cow::Borrowed(source));
     }
     let root = selected
@@ -166,7 +170,9 @@ pub(crate) fn prepare<'a>(
         // Diagnose illegal declaration references before constant processing can
         // encounter their still-unbound private names.
         validate_parameter_references(&raw)?;
-        crate::parser::expand_specialized_generates(&mut raw)?;
+        if raw.missing_parameter_value().is_none() {
+            crate::parser::expand_specialized_generates(&mut raw)?;
+        }
         validate_parameter_references(&raw)?;
         if let Some(previous) = catalog.insert(raw.name.clone(), raw) {
             if previous.span == module.span && Some(module.name.as_str()) == selected {
@@ -188,6 +194,7 @@ pub(crate) fn prepare<'a>(
         design: None,
     });
     if let Some(mut root) = root {
+        super::digital_elaborate::require_parameter_values(&root, &root.name)?;
         crate::parser::expand_specialized_generates(&mut root)?;
         return context::prepare(source, catalog, root).map(Cow::Owned);
     }
@@ -936,6 +943,7 @@ impl Resolver {
             child.parameters[index].is_given = true;
         }
         child.reference_sources = None;
+        super::digital_elaborate::require_parameter_values(&child, &path)?;
         super::instance_parameters::validate_array_replacements(
             source,
             &child,

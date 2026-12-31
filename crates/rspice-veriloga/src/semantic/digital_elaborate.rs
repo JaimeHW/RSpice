@@ -2206,9 +2206,23 @@ fn internal_error(message: String) -> CompileError {
     crate::error::CodeGenError::new(crate::error::CodeGenErrorKind::Internal(message)).into()
 }
 
+pub(super) fn require_parameter_values(source: &Module, path: &str) -> CompileResult<()> {
+    if let Some(parameter) = source.missing_parameter_value() {
+        return Err(semantic_error(
+            SemanticErrorKind::InvalidExpression(format!(
+                "parameter `{}` of `{path}` has no default and requires an override",
+                parameter.name
+            )),
+            parameter.span,
+        ));
+    }
+    Ok(())
+}
+
 /// Instance constraints see the final typed values, including dependent defaults.
 fn validate_parameter_ranges(source: &Module, path: &str) -> CompileResult<()> {
     use crate::ast::{BinaryExpr, BinaryOp};
+    require_parameter_values(source, path)?;
     let constants = super::DigitalConstants::from_module(source);
     for parameter in &source.parameters {
         // A string parameter's value sets are checked when its value closes.

@@ -730,6 +730,15 @@ pub enum SourceLanguage {
 }
 
 impl Module {
+    /// A SystemVerilog parameter port without a default requires an
+    /// instance override. AMS model parameters have independent rules.
+    pub(crate) fn missing_parameter_value(&self) -> Option<&ParameterDecl> {
+        if self.language != SourceLanguage::SystemVerilog {
+            return None;
+        }
+        self.parameters.iter().find(|p| p.default.is_none())
+    }
+
     pub(crate) fn has_packed_targets(&self) -> bool {
         !self.packed_rows.is_empty()
             || self.pattern_targets.is_some()

@@ -124,6 +124,11 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
             module.type_template = Some(std::sync::Arc::new(module.clone()));
             type_parameters::apply(module, types)?;
         }
+        // A generic declaration without a parameter value has no shape
+        // yet. Its instance supplies the value before generate expansion.
+        if module.missing_parameter_value().is_some() {
+            continue;
+        }
         if deferred && module.generate_template.is_some() {
             crate::parser::expand_generic_declaration(module)?;
             type_parameters::generated_objects(module)?;

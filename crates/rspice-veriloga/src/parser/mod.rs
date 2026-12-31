@@ -1230,6 +1230,7 @@ impl<'a> Parser<'a> {
         // A type-dependent generate (for example $bits(T)) cannot be
         // evaluated before the lexical type declarations are bound.
         if needs_template
+            && module.missing_parameter_value().is_none()
             && module.type_parameters.is_empty()
             && !patterns_need_types(module)
             && !defer_named_types(module, values.is_some())
@@ -2816,7 +2817,8 @@ impl<'a> Parser<'a> {
     /// `module_parameter_port_list ::= # ( parameter_declaration { ,
     /// parameter_declaration } )` (IEEE 1364-2005 A.1.3). Each declaration
     /// opens with `parameter` and gives every name its value. SystemVerilog
-    /// also permits localparam declarations in this list (IEEE 1800 6.20.4).
+    /// also permits localparam declarations and parameter ports requiring
+    /// an explicit value at each instance (IEEE 1800 6.20).
     fn parse_parameter_port_list(&mut self, module: &mut Module) -> Result<(), ParseError> {
         self.expect(TokenKind::Hash)?;
         self.expect(TokenKind::LParen)?;
@@ -2848,16 +2850,13 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let declarations = self.parse_parameter_items(&attributes, true, Some(module))?;
-            if let Some(declaration) = declarations
-                .iter()
-                .find(|declaration| declaration.default.is_none())
+            if (!sv || local)
+                && let Some(declaration) = declarations
+                    .iter()
+                    .find(|declaration| declaration.default.is_none())
             {
                 return Err(ParseError::expected(
-                    format!(
-                        "a value for parameter `{}`; IEEE 1364-2005 A.2.4 gives every \
-                         parameter assignment one",
-                        declaration.name
-                    ),
+                    format!("a value for parameter `{}`", declaration.name),
                     "none".to_string(),
                     declaration.span,
                 ));
@@ -3028,6 +3027,14 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+
+            if !in_port_list && self.language != SourceLanguage::VerilogAms && default.is_none() {
+                return Err(ParseError::expected(
+                    format!("a value for parameter `{name}` outside the parameter port list"),
+                    self.current().describe(),
+                    item_start,
+                ));
+            }
 
             // Range constraints: any sequence of `from <bound>` and
             // `exclude <value>` clauses
