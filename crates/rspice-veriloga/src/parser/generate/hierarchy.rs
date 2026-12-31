@@ -357,6 +357,7 @@ impl Unroller<'_> {
             digital_nets,
             instances,
             continuous_assigns,
+            properties,
             digital_processes
         );
         // A task or function body names other scopes as a process body does

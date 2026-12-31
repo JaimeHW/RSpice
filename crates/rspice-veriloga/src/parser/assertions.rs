@@ -186,6 +186,7 @@ impl Parser<'_> {
         };
         module.properties.push(crate::ast::ConcurrentAssertion {
             label,
+            generate_scope: None,
             clock,
             edge,
             disable,

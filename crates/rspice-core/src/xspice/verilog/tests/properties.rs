@@ -16,6 +16,54 @@ fn exercise(body: &str, check: impl Fn(&HdlTestbenchReport)) {
 }
 
 #[test]
+fn generated_property_scopes_bind_local_clocks_signals_and_action_arguments() {
+    exercise(
+        r#"module leaf #(parameter bit Active=0)(input logic c,ack,input logic [1:0] requests);
+     for(genvar i=0;i<2;i++) begin: lane
+        wire pulse=c;
+        wire req=requests[i];
+        if (Active) begin: check_lane
+           grant: assert property (@(posedge pulse) (req |-> ack)) else $error("%m #%0d",i);
+        end
+     end
+   endmodule
+   module top;
+     logic clk,ack; logic [1:0] requests;
+     leaf #(.Active(1)) live(clk,ack,requests);
+     leaf hidden(clk,ack,requests);
+     initial begin
+       clk=0; ack=0; requests=2;
+       #1 clk=1;
+       #1 clk=0;requests=1;
+       #1 clk=1;
+       #1 $finish;
+     end
+   endmodule"#,
+        |r| {
+            assert_eq!((r.errors, r.properties.len()), (2, 2), "{r:?}");
+            for (i, p) in r.properties.iter().enumerate() {
+                assert_eq!(p.scope, format!("top.live.lane[{i}].check_lane"));
+                assert_eq!(p.label.as_deref(), Some("grant"));
+                assert_eq!(
+                    (p.line, p.samples, p.attempts, p.vacuous, p.failed),
+                    (7, 2, 1, 1, 1)
+                );
+            }
+            let events: Vec<_> = diagnostics(r)
+                .map(|f| (f.tick, f.text.rsplit_once(" - ").unwrap().1))
+                .collect();
+            assert_eq!(
+                events,
+                [
+                    (1, "top.live.lane[1].check_lane #1"),
+                    (3, "top.live.lane[0].check_lane #0")
+                ]
+            );
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -406,6 +454,9 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) d) else d=1; always_ff @(posedge c) d<=0;",
         "q: assert property (@(posedge c) d); q: assert property (@(posedge c) d);",
         "d: assert property (@(posedge c) d);",
+        "if (1) begin : x a: assert property (@(posedge c) d); a: assert property (@(posedge c) d); end",
+        "if (1) begin : x wire a; a: assert property (@(posedge c) d); end",
+        "if (1) begin : x if (1) begin : a wire b; end a: assert property (@(posedge c) d); end",
     ] {
         let src = format!("module bad; logic c,d; wire n; logic [2:0] bus;\n{body}\nendmodule");
         assert!(

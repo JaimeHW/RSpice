@@ -295,6 +295,9 @@ impl Parser<'_> {
         self.parse_end_label("generate block", block.name.as_deref())?;
         block.span = start.extend(self.previous_span());
         reject_declarations(&block.items)?;
+        if !block.items.properties.is_empty() {
+            super::scope_rules::reject_collisions_in(&block.items, &block.nested)?;
+        }
         Ok(block)
     }
 
@@ -325,11 +328,6 @@ impl Parser<'_> {
             // or `specparam`.
             TokenKind::Specify => {
                 return Err(self.unsupported_current("generate block item"));
-            }
-            _ if self.assertion_follows() || self.labeled_assertion_follows() => {
-                return Err(
-                    self.unsupported_current("concurrent assertion inside a generate block")
-                );
             }
             _ if self.check_identifier_text("specparam") => {
                 return Err(self.unsupported_current("generate block item"));
@@ -595,6 +593,7 @@ fn absorb(module: &mut Module, expanded: Module) {
         .extend(expanded.continuous_assigns);
     module.gate_arrays.extend(expanded.gate_arrays);
     module.digital_processes.extend(expanded.digital_processes);
+    module.properties.extend(expanded.properties);
     module.digital_routines.extend(expanded.digital_routines);
     for (slot, generated) in [
         (&mut module.analog_block, expanded.analog_block),
@@ -1219,6 +1218,26 @@ impl Unroller<'_> {
             out.gate_arrays.push(copy);
         }
 
+        for property in &items.properties {
+            let mut copy = property.clone();
+            let scope = self.scope_prefix.trim_end_matches('.');
+            if !scope.is_empty() {
+                copy.generate_scope = Some(scope.into());
+            }
+            self.rename(&mut copy.clock.name);
+            for expr in copy
+                .disable
+                .iter_mut()
+                .chain(&mut copy.antecedent)
+                .chain(std::iter::once(&mut copy.consequent))
+            {
+                self.substitute(expr);
+            }
+            if let Some(action) = &mut copy.failure {
+                self.substitute_statement(action, true);
+            }
+            out.properties.push(copy);
+        }
         for process in &items.digital_processes {
             let mut copy = process.clone();
             if fresh_processes {

@@ -1246,7 +1246,13 @@ fn lower_with_analog_variables(
             properties.push(
                 properties::lower(
                     declaration,
-                    &calls.scopes[frame.id.index()],
+                    calls
+                        .declaration_scope(
+                            frame,
+                            declaration.generate_scope.as_deref(),
+                            declaration.span,
+                        )
+                        .map_err(|diagnostic| vec![diagnostic])?,
                     scope,
                     &signals,
                     constants,

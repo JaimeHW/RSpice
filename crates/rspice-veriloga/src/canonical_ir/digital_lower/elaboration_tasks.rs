@@ -22,19 +22,9 @@ pub(super) fn evaluate(
             process.span.into(),
         ));
     };
-    let scope = match &process.generate_scope {
-        None => frame.id,
-        Some(name) => {
-            let path = format!("{}.{name}", frame.path);
-            *calls.generate_scopes.get(path.as_str()).ok_or_else(|| {
-                DigitalLoweringDiagnostic::invariant(
-                    format!("missing generate scope {path}"),
-                    process.span.into(),
-                )
-            })?
-        }
-    };
-    let path = &calls.scopes[scope.index()].path;
+    let owner = calls.declaration_scope(frame, process.generate_scope.as_deref(), process.span)?;
+    let scope = owner.id;
+    let path = &owner.path;
     let text = format_message(
         call,
         constants,

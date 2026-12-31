@@ -14,8 +14,15 @@ use std::collections::HashSet;
 /// other named block encloses is declared in the module's scope, where a
 /// generate block of the same name already is.
 pub(super) fn reject_block_name_collisions(module: &Module) -> Result<(), ParseError> {
+    reject_collisions_in(module, &module.generates)
+}
+
+pub(super) fn reject_collisions_in(
+    module: &Module,
+    constructs: &[GenerateConstruct],
+) -> Result<(), ParseError> {
     let mut generated = HashSet::new();
-    for construct in &module.generates {
+    for construct in constructs {
         generate_block_names(construct, &mut generated);
     }
     let sv = module.language == SourceLanguage::SystemVerilog;

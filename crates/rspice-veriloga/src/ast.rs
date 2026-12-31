@@ -4621,6 +4621,7 @@ pub(crate) enum ClockingSkew {
 #[derive(Debug, Clone)]
 pub(crate) struct ConcurrentAssertion {
     pub label: Option<SmolStr>,
+    pub generate_scope: Option<SmolStr>,
     pub clock: Identifier,
     pub edge: EdgeKind,
     pub disable: Option<Expression>,

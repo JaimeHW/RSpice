@@ -169,6 +169,28 @@ impl PlanCalls {
         Arc::make_mut(&mut self.generate_scopes).insert(path, id);
     }
 
+    /// A declaration inside a generate block belongs to the selected
+    /// block, which retains its own instance path for %m and diagnostics.
+    pub(super) fn declaration_scope(
+        &self,
+        frame: &ScopeFrame,
+        generated: Option<&str>,
+        span: Span,
+    ) -> Result<&DigitalScope, DigitalLoweringDiagnostic> {
+        let id = if let Some(name) = generated {
+            let path = format!("{}.{name}", frame.path);
+            *self.generate_scopes.get(path.as_str()).ok_or_else(|| {
+                DigitalLoweringDiagnostic::invariant(
+                    format!("missing generate scope {path}"),
+                    span.into(),
+                )
+            })?
+        } else {
+            frame.id
+        };
+        Ok(&self.scopes[id.index()])
+    }
+
     /// The scope standing for an instance of another top-level module: the
     /// module itself when `path` is its name. Linking keeps its path.
     pub fn external_scope(

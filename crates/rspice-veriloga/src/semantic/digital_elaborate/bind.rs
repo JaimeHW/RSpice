@@ -144,7 +144,13 @@ pub(super) fn pending(
         }
         if !checks.is_empty() {
             let mut occupied = source.declared_names();
-            occupied.extend(source.properties.iter().filter_map(|p| p.label.clone()));
+            occupied.extend(
+                source
+                    .properties
+                    .iter()
+                    .filter(|p| p.generate_scope.is_none())
+                    .filter_map(|p| p.label.clone()),
+            );
             for bind in checks {
                 if !bind.instances.is_empty() && bind.target != source.name {
                     return Err(error(
