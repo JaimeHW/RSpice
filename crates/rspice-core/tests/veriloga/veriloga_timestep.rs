@@ -70,6 +70,58 @@ fn timer_tolerance_is_checked_after_instance_overrides() {
 }
 
 #[test]
+fn gated_timer_restart_before_at_and_after_arming_and_firing() {
+    let model = write_model(
+        &format!("gated_restart_{}.va", std::process::id()),
+        "module clock(q,stamp,noise); output q,stamp,noise; electrical q,stamp,noise;
+           integer armed,hits,seed,sample; real tc;
+           analog begin
+             @(initial_step) seed=91;
+             @(timer(1.022n)) armed=1;
+             @(timer(1.021n,1n,0,armed)) begin
+               hits=hits+1; tc=$abstime; sample=$random(seed);
+             end
+             V(q)<+hits; V(stamp)<+tc*1e9; V(noise)<+sample*1e-9;
+           end endmodule",
+    );
+    let deck = format!("gated checkpoint\nX1 q stamp noise clock\n.va \"{model}\" clock\n.end\n");
+    let stop = 2.5e-9;
+    let step = 300e-12;
+    let reference = Engine::new(SimulationConfig::default())
+        .run_tran(&Netlist::parse(&deck).unwrap(), stop, step)
+        .unwrap();
+    let node = |name: &str| {
+        reference
+            .node_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(name))
+            .unwrap()
+    };
+    assert_eq!(reference.voltages[node("q")].last(), Some(&1.0));
+    assert!((reference.voltages[node("stamp")].last().unwrap() - 2.021).abs() < 1e-12);
+    for edge in [1.022e-9, 2.021e-9] {
+        let i = reference
+            .time
+            .iter()
+            .position(|&t| (t - edge).abs() < 1e-22)
+            .unwrap();
+        for &split in &reference.time[i - 1..=i + 1] {
+            let baseline = super::transient_checkpoint::assert_scheduled_deck_resumes_exactly(
+                "gated timer",
+                &deck,
+                stop,
+                split,
+                step,
+                SimulationConfig::default(),
+            );
+            assert_eq!(baseline.time, reference.time);
+            assert_eq!(baseline.voltages, reference.voltages);
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn deferred_newton_hint_costs_one_extra_iteration_at_the_timer() {
     for step_hint in [false, true] {
         let cost = |retry: bool| {

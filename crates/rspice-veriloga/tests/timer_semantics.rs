@@ -339,6 +339,99 @@ fn deferred_timer_eligibility_belongs_to_the_incoming_trial() {
 }
 
 #[test]
+fn a_retried_gated_timer_publishes_random_and_file_effects_once() {
+    use rspice_veriloga_runtime::{AnalogTaskArgument, AnalogTaskKind};
+    let model = DeviceFixture::compile(
+        r#"module gated_log(p,n); inout p,n; electrical p,n;
+        integer arm,seed,sample,hits;
+        analog begin
+          @(initial_step) seed=314159;
+          @(timer(1.125)) arm=1;
+          @(timer(1,1,0,arm)) begin
+             hits=hits+1;
+             sample=$random(seed);
+             $debug("trial %g",$abstime);
+             $display("tick %d",sample);
+             $fdisplay(32'h8000_0001,"tick %d",sample);
+          end
+          I(p,n)<+hits;
+        end endmodule"#,
+    );
+    let mut reference = model.device("X", &[1, 0]);
+    let mut retried = model.device("X", &[1, 0]);
+    for (start, end) in [
+        (0.0, 0.0),
+        (0.0, 1.125),
+        (1.125, 1.5),
+        (1.5, 2.0),
+        (2.0, 2.25),
+        (2.25, 3.0),
+    ] {
+        let mut debug_times = Vec::new();
+        // Reject a long trial that reaches the next tick, then repeat
+        // the actual point twice. Only $debug can escape a discarded solve.
+        if start >= 1.125 {
+            let late = if start < 2.0 { 2.0 } else { 3.0 };
+            evaluate(&mut retried, late, late - start);
+            debug_times.push(late);
+        }
+        let tick = matches!(end, 2.0 | 3.0);
+        for _ in 0..2 {
+            evaluate(&mut retried, end, end - start);
+            if tick {
+                debug_times.push(end);
+            }
+        }
+        evaluate(&mut reference, end, end - start);
+        reference.try_advance_state().unwrap();
+        retried.try_advance_state().unwrap();
+        let take = |device: &mut VerilogADevice, expected: &[f64]| {
+            let mut actual = Vec::new();
+            let committed = device
+                .drain_accepted_analog_tasks()
+                .filter(|call| {
+                    if call.kind != AnalogTaskKind::Debug {
+                        return true;
+                    }
+                    let Some(AnalogTaskArgument::Real(time)) = call.arguments.last() else {
+                        panic!("debug time")
+                    };
+                    actual.push(*time);
+                    false
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "at {end}");
+            assert_eq!(committed.len(), if tick { 2 } else { 0 });
+            if tick {
+                assert_eq!(committed[0].kind, AnalogTaskKind::Display);
+                assert_eq!(committed[1].kind, AnalogTaskKind::FileDisplay);
+                assert_eq!(committed[0].arguments.last(), committed[1].arguments.last());
+            }
+            committed
+        };
+        assert_eq!(
+            take(&mut retried, &debug_times),
+            take(
+                &mut reference,
+                if tick {
+                    std::slice::from_ref(&end)
+                } else {
+                    &[]
+                }
+            )
+        );
+        assert_eq!(
+            retried.checkpoint_state().unwrap().to_words(),
+            reference.checkpoint_state().unwrap().to_words()
+        );
+        let saved = retried.checkpoint_state().unwrap();
+        retried = model.device("X", &[1, 0]);
+        retried.validate_checkpoint_state(&saved).unwrap();
+        retried.apply_validated_checkpoint_state(&saved);
+    }
+}
+
+#[test]
 fn an_invalid_timer_site_is_rejected_before_sizing_the_trial() {
     use rspice_veriloga::codegen::{AssignmentStep, Instruction};
     let mut model = DeviceFixture::compile(
