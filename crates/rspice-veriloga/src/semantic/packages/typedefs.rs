@@ -674,12 +674,12 @@ impl SvTypedef {
 }
 
 impl SvTypes {
-    fn object_enum(&self, name: &str) -> Option<Span> {
+    pub(crate) fn object_enum(&self, name: &str) -> Option<Span> {
         let ty = self.aliases.get(self.objects.get(name)?)?;
         Some(ty.enumeration.as_ref()?.span)
     }
 
-    fn enum_element(&self, select: &ArraySelectExpr) -> bool {
+    pub(crate) fn enum_element(&self, select: &ArraySelectExpr) -> bool {
         matches!(select.select, PackedSelect::Bit(_))
             && self.enum_ranks.get(&select.name) == Some(&(select.additional_indices.len() + 2))
     }
@@ -695,55 +695,7 @@ impl SvTypes {
         }
     }
 
-    pub(crate) fn can_assign(
-        &self,
-        name: &SmolStr,
-        value: &Expression,
-        shadowed: impl Fn(&SmolStr) -> bool,
-    ) -> bool {
-        let Some(expected) = self.object_enum(name) else {
-            return true;
-        };
-        if shadowed(name) {
-            return true;
-        }
-        let mut pending = vec![value];
-        while let Some(expr) = pending.pop() {
-            let found = match expr {
-                Expression::Identifier(id) if !shadowed(&id.name) => self
-                    .enumerators
-                    .get(&id.name)
-                    .copied()
-                    .or_else(|| self.object_enum(&id.name)),
-                Expression::ArrayAccess(a)
-                    if !shadowed(&a.array)
-                        && a.packed.is_none()
-                        && self.enum_ranks.get(&a.array) == Some(&1) =>
-                {
-                    self.object_enum(&a.array)
-                }
-                Expression::Digital(DigitalExpr::ArraySelect(s))
-                    if !shadowed(&s.name) && self.enum_element(s) =>
-                {
-                    self.object_enum(&s.name)
-                }
-                Expression::Digital(DigitalExpr::IntegralCast(cast)) => cast
-                    .type_name(Some(self))
-                    .and_then(|id| self.aliases[&id.name].enumeration.as_ref().map(|e| e.span)),
-                Expression::Conditional(c) => {
-                    pending.extend([&*c.then_expr, &*c.else_expr]);
-                    continue;
-                }
-                _ => None,
-            };
-            if found != Some(expected) {
-                return false;
-            }
-        }
-        true
-    }
-
-    pub(crate) fn assignment_error(&self, name: &str, span: Span) -> SemanticError {
+    pub(crate) fn assignment_error(name: &str, span: Span) -> SemanticError {
         error(
             format!(
                 "assignment to enum `{name}` requires a value of the same enum type or an explicit cast"
@@ -761,12 +713,11 @@ fn resolve_signature<T: std::borrow::Borrow<SvPackedType>>(
 ) -> Result<(), SemanticError> {
     let mut resolve = |ty: &mut DigitalRoutineType| {
         let Some(target) = ty.named.take() else {
-            return Ok(());
+            return Ok(None);
         };
         let resolved = lookup(&target)?;
         let data = resolved.borrow();
         if data.aggregate.is_some()
-            || data.enumeration.is_some()
             || !data.inner.is_empty()
             || data.signed_element.is_some()
             || !data.unpacked.is_empty()
@@ -780,13 +731,19 @@ fn resolve_signature<T: std::borrow::Borrow<SvPackedType>>(
         ty.kind = DigitalRoutineValueKind::Integral(data.integral);
         ty.signedness = data.signedness;
         ty.range = data.range.clone();
-        Ok(())
+        Ok(data.enumeration.as_ref().map(|e| e.span))
     };
-    if let DigitalRoutineKind::Function(result) = &mut function.kind {
-        resolve(result)?;
+    if let DigitalRoutineKind::Function(result) = &mut function.kind
+        && let Some(origin) = resolve(result)?
+    {
+        Arc::make_mut(function.enums.get_or_insert_with(Default::default)).result = Some(origin);
     }
     for arg in &mut function.arguments {
-        resolve(&mut arg.ty)?;
+        if let Some(origin) = resolve(&mut arg.ty)? {
+            Arc::make_mut(function.enums.get_or_insert_with(Default::default))
+                .variables
+                .insert(arg.name.clone(), origin);
+        }
     }
     if let Some(typed) = function.typed.take() {
         records::bind_routine(function, *typed, lookup)?;

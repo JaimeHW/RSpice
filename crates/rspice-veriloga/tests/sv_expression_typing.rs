@@ -504,6 +504,112 @@ fn nested_packed_enum_methods_preserve_field_types_and_ignore_neighbor_bits() {
 }
 
 #[test]
+fn non_ansi_formals_keep_their_typedefs_when_locals_are_compacted() {
+    for ports in ["input x; state_t x;", "state_t x; input x;"] {
+        let source = format!(
+            "module m;
+             typedef enum integer {{COLD, WARM}} state_t;
+             typedef logic signed [3:0] word_t;
+             logic [7:0] observed;
+             task inspect;
+                 {ports}
+                 input y;
+                 word_t y, copy;
+                 state_t z;
+                 begin
+                     copy=y;
+                     z=x;
+                     observed={{observed[3:0], $bits(x)==32, z==WARM, copy<0, $bits(copy)==4}};
+                 end
+             endtask
+             initial begin
+                 observed=0;
+                 inspect(WARM, -2);
+                 inspect(COLD, 2);
+             end
+             endmodule"
+        );
+        assert_eq!(execute(&source, ["observed"]), ["11111001"]);
+    }
+}
+
+#[test]
+fn named_enum_formals_and_results_keep_nominal_identity() {
+    let source = "module m;
+        typedef enum logic signed [2:0] {IDLE, VALID=-2} mode_t;
+        typedef mode_t alias_t;
+        function automatic mode_t echo;
+            input value;
+            alias_t value;
+            return value;
+        endfunction
+        function automatic logic [7:0] sign(input mode_t value);
+            sign=value;
+        endfunction
+        mode_t next;
+        logic [7:0] observed;
+        initial begin
+            next=echo(VALID);
+            observed=sign(next);
+        end
+    endmodule";
+    assert_eq!(execute(source, ["observed"]), ["11111110"]);
+}
+
+#[test]
+fn enum_routine_type_errors_are_diagnosed_before_execution() {
+    for (body, expected) in [
+        ("task t; input a; e a; a=3; endtask", "same enum"),
+        (
+            "task t; input a; e a; endtask initial t(3);",
+            "Argument 1 of `t`",
+        ),
+        ("task t(input e a); endtask initial t(C);", "same enum"),
+        ("task t(input e a=C); endtask", "same enum"),
+        (
+            "task t; input a; e a; endtask initial begin int A; t(A); end",
+            "same enum",
+        ),
+        (
+            "task t; input a; e a; f other; other=a; endtask",
+            "same enum",
+        ),
+        (
+            "task t(output e x); x=B; endtask f a; initial t(a);",
+            "same enum",
+        ),
+        ("function e t(); return D; endfunction", "same enum"),
+        ("function e t(); t=C; endfunction", "same enum"),
+        ("task t; input a; e a; logic a; endtask", "Duplicate symbol"),
+        ("task t; input a; e a; e a; endtask", "Duplicate symbol"),
+        ("task t; input e a; logic a; endtask", "Duplicate symbol"),
+        ("task t(input a); e a; endtask", "Duplicate symbol"),
+        ("task t; input reg a; e a; endtask", "Duplicate symbol"),
+        (
+            "task t; input [31:0] a; e a; endtask",
+            "incompatible packed dimensions",
+        ),
+        (
+            "task t; e a; input [31:0] a; endtask",
+            "incompatible packed dimensions",
+        ),
+        ("task t(); input a; e a; endtask", "ANSI routine"),
+        ("task t; input a; missing_t a; endtask", "visible data type"),
+    ] {
+        let source = format!(
+            "module m; typedef enum integer {{A,B}} e; typedef enum integer {{C,D}} f;
+             {body} endmodule"
+        );
+        let error = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+#[test]
 fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
     let reject = |source: &str, expected: &str| {
         let error = VerilogACompiler::default()

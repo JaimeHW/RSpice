@@ -15,7 +15,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone)]
 pub(crate) struct RoutineSignature {
     pub is_function: bool,
-    pub directions: Vec<PortDirection>,
+    // Calls borrow the signature across a mutable walk of their actuals.
+    // Sharing these avoids cloning a vector on every call.
+    formals: std::sync::Arc<[(PortDirection, Option<crate::source::Span>)]>,
+    pub result_enum: Option<crate::source::Span>,
     /// Whether the body can suspend, through its own timing controls or
     /// through a task it enables.
     pub suspends: bool,
@@ -132,11 +135,19 @@ impl SemanticAnalyzer {
                 routine.name.clone(),
                 RoutineSignature {
                     is_function: routine.is_function(),
-                    directions: routine
+                    formals: routine
                         .arguments
                         .iter()
-                        .map(|argument| argument.direction)
+                        .map(|argument| {
+                            let origin = routine
+                                .enums
+                                .as_ref()
+                                .and_then(|e| e.variables.get(&argument.name))
+                                .copied();
+                            (argument.direction, origin)
+                        })
                         .collect(),
+                    result_enum: routine.enums.as_ref().and_then(|e| e.result),
                     suspends: false,
                     span: routine.span,
                 },
@@ -190,9 +201,17 @@ impl SemanticAnalyzer {
             for argument in &routine.arguments {
                 if let Some(default) = &argument.default {
                     self.check_digital_expression(default, signals, index);
+                    if let Some(origin) = routine
+                        .enums
+                        .as_ref()
+                        .and_then(|e| e.variables.get(&argument.name))
+                    {
+                        self.check_enum_value(&argument.name, *origin, default);
+                    }
                 }
             }
             let scope = self.routine_scope(routine);
+            self.routine_enums = routine.enums.clone().map(|e| (routine.name.clone(), e));
             self.digital_scopes.push(scope);
             let initializers = routine
                 .variables
@@ -209,10 +228,20 @@ impl SemanticAnalyzer {
             for init in initializers {
                 self.check_digital_expression(init, signals, index);
             }
+            if let Some(enums) = &routine.enums {
+                for item in routine.digital_variables.iter().flat_map(|d| &d.items) {
+                    if let Some(value) = &item.init
+                        && let Some(origin) = enums.variables.get(&item.name)
+                    {
+                        self.check_enum_value(&item.name, *origin, value);
+                    }
+                }
+            }
             if routine.is_function() {
                 self.check_function_restrictions(routine, module.language);
             }
             self.check_digital_statement(&routine.body, signals, index);
+            self.routine_enums = None;
             self.digital_scopes.clear();
             if routine.automatic {
                 let mut locals: HashSet<SmolStr> = routine
@@ -411,10 +440,31 @@ impl SemanticAnalyzer {
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) {
-        for (argument, direction) in args.iter().zip(&signature.directions) {
-            if *direction != PortDirection::Input {
+        for (i, (argument, &(direction, origin))) in
+            args.iter().zip(signature.formals.iter()).enumerate()
+        {
+            if direction != PortDirection::Output
+                && let Some(expected) = origin
+                && let Some(span) = self.enum_mismatch(expected, argument)
+            {
+                self.record_error_at(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "argument {} of `{name}` requires a value of the same enum type or an explicit cast", i+1
+                    )),
+                    span,
+                );
+            }
+            if direction != PortDirection::Input {
                 match expression_as_lvalue(argument) {
-                    Some(target) => self.check_digital_lvalue(&target, signals, index, true),
+                    Some(target) => {
+                        self.check_digital_lvalue(&target, signals, index, true);
+                        if let Some((dest, expected)) = self.enum_target(&target)
+                            && Some(expected) != origin
+                        {
+                            self.errors
+                                .push(SvTypes::assignment_error(dest, argument.span()));
+                        }
+                    }
                     None => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
                             "an output or inout argument of {} `{name}` must be a variable, a \
@@ -477,12 +527,12 @@ impl SemanticAnalyzer {
         given: usize,
         span: crate::source::Span,
     ) {
-        if signature.directions.len() != given {
+        if signature.formals.len() != given {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
                     "`{name}` takes {} argument{} and is given {given}",
-                    signature.directions.len(),
-                    if signature.directions.len() == 1 {
+                    signature.formals.len(),
+                    if signature.formals.len() == 1 {
                         ""
                     } else {
                         "s"

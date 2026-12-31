@@ -371,6 +371,7 @@ impl Bindings<'_> {
             helpers.push((
                 span,
                 DigitalRoutine {
+                    enums: None,
                     pattern_targets: None,
                     typed: None,
                     name: name.clone(),

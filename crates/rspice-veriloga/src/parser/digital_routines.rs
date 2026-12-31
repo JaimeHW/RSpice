@@ -294,7 +294,8 @@ impl Parser<'_> {
             .into();
         self.parameter_scopes.enter(&name);
         let mut arguments = Vec::new();
-        if self.match_token(TokenKind::LParen) {
+        let ansi = self.match_token(TokenKind::LParen);
+        if ansi {
             if !self.check(TokenKind::RParen) {
                 self.parse_routine_port_list(&mut arguments)?;
             }
@@ -312,6 +313,11 @@ impl Parser<'_> {
             self.parse_inherited_lifetime(automatic)?;
             match self.current().kind {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
+                    if ansi {
+                        return Err(self.error(ParseErrorKind::UnexpectedToken(
+                            "a body port declaration after an ANSI routine port list".into(),
+                        )));
+                    }
                     self.parse_routine_argument_declaration(&mut arguments)?;
                 }
                 _ if self.sv_word("const") => {
@@ -365,7 +371,15 @@ impl Parser<'_> {
                 start.extend(self.previous_span()),
             ));
         }
-        type_arguments(&mut arguments, &mut variables, &mut digital_variables);
+        if !ansi && !arguments.is_empty() && !(variables.is_empty() && digital_variables.is_empty())
+        {
+            type_arguments(
+                &mut arguments,
+                &mut variables,
+                &mut digital_variables,
+                &mut typed,
+            )?;
+        }
         // Earlier formal references need a callee frame, otherwise a
         // caller or package variable could accidentally supply their value.
         for (position, argument) in arguments.iter().enumerate() {
@@ -441,10 +455,9 @@ impl Parser<'_> {
                 if root.name == name
                     || arguments.iter().any(|arg| arg.name == root.name)
                     || typed.locals.iter().any(|(i, _)| {
-                        digital_variables[*i]
-                            .items
-                            .iter()
-                            .any(|item| item.name == root.name)
+                        digital_variables.get(*i).is_some_and(|decl| {
+                            decl.items.iter().any(|item| item.name == root.name)
+                        })
                     })
                 {
                     typed.members.insert(key.clone(), path.clone());
@@ -455,6 +468,7 @@ impl Parser<'_> {
             });
         }
         Ok(DigitalRoutine {
+            enums: None,
             pattern_targets: (!self.pattern_targets.names.is_empty())
                 .then(|| std::sync::Arc::new(std::mem::take(&mut self.pattern_targets))),
             typed: has_named.then(|| Box::new(typed)),
@@ -706,7 +720,14 @@ impl Parser<'_> {
     ) -> Result<(), ParseError> {
         let direction = self.routine_direction().expect("caller checked");
         self.advance();
-        let ty = self.parse_routine_argument_type()?;
+        let explicit_reg =
+            self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::Reg);
+        let mut ty = self.parse_routine_argument_type()?;
+        // An explicit reg is a logic data type, not a bare direction
+        // that can acquire its type from a later variable declaration.
+        if explicit_reg {
+            ty.kind = DigitalRoutineValueKind::Integral(SvIntegralType::Logic);
+        }
         loop {
             let span = self.current_span();
             let name: SmolStr = self.expect_identifier("argument name")?.into();
@@ -1003,27 +1024,40 @@ fn type_arguments(
     arguments: &mut [DigitalRoutineArgument],
     variables: &mut Vec<VariableDecl>,
     digital_variables: &mut Vec<DigitalVariableDecl>,
-) {
-    // A port is typed once. A `reg` redeclaration repeats the port's range
-    // exactly; any other type needs a port declared with none. Anything else
-    // stays a second declaration, which analysis reports as a duplicate.
-    let mut typed = std::collections::HashSet::new();
-    let mut untyped = |arguments: &mut [DigitalRoutineArgument],
+    named: &mut TypedRoutine,
+) -> Result<(), ParseError> {
+    // Consume each implicit port at most once. Any subsequent declaration
+    // survives as a duplicate. Explicitly typed ports never participate.
+    let mut implicit: std::collections::HashMap<_, _> = arguments
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| arg.ty.named.is_none() && arg.ty.kind == DigitalRoutineValueKind::Reg)
+        .map(|(i, arg)| (arg.name.clone(), i))
+        .collect();
+    let mut mismatch = None;
+    let mut untyped = |arguments: &[DigitalRoutineArgument],
                        name: &SmolStr,
-                       reg_range: Option<Option<&VectorRange>>|
+                       reg_range: Option<Option<&VectorRange>>,
+                       span: Span|
      -> Option<usize> {
-        if typed.contains(name) {
+        let index = implicit.remove(name)?;
+        let port = &arguments[index].ty;
+        let matches = match reg_range {
+            Some(range) => same_range(port.range.as_ref(), range),
+            None => port.range.is_none(),
+        };
+        if !matches {
+            mismatch.get_or_insert_with(|| {
+                ParseError::new(
+                    ParseErrorKind::Duplicate {
+                        kind: "non-ANSI routine port (incompatible packed dimensions)".into(),
+                        name: name.to_string(),
+                    },
+                    span,
+                )
+            });
             return None;
         }
-        let index = arguments.iter().position(|argument| {
-            argument.name == *name
-                && argument.ty.kind == DigitalRoutineValueKind::Reg
-                && match reg_range {
-                    Some(range) => same_range(argument.ty.range.as_ref(), range),
-                    None => argument.ty.range.is_none() && !argument.ty.signedness.is_signed(),
-                }
-        })?;
-        typed.insert(name.clone());
         Some(index)
     };
     for declaration in variables.iter_mut() {
@@ -1033,10 +1067,10 @@ fn type_arguments(
             VarType::String => continue,
         };
         declaration.items.retain(|item| {
-            if !item.dimensions.is_empty() {
+            if !item.dimensions.is_empty() || item.init.is_some() {
                 return true;
             }
-            let Some(index) = untyped(arguments, &item.name, None) else {
+            let Some(index) = untyped(arguments, &item.name, None, item.span) else {
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
@@ -1050,13 +1084,21 @@ fn type_arguments(
         });
     }
     variables.retain(|declaration| !declaration.items.is_empty());
-    for declaration in digital_variables.iter_mut() {
+    // Type references follow their declaration through compaction. A
+    // single statement may provide both a formal type and several locals.
+    let mut types = std::mem::take(&mut named.locals).into_iter().peekable();
+    let mut next = 0;
+    for (index, declaration) in digital_variables.iter_mut().enumerate() {
+        let target = types.next_if(|(i, _)| *i == index).map(|(_, ty)| ty);
         let kind = match declaration.kind {
             DigitalVariableKind::Reg => DigitalRoutineValueKind::Reg,
             DigitalVariableKind::Integral(ty) => DigitalRoutineValueKind::Integral(ty),
             DigitalVariableKind::Integer => DigitalRoutineValueKind::Integer,
             DigitalVariableKind::Real => DigitalRoutineValueKind::Real,
-            _ => continue,
+            _ => {
+                next += 1;
+                continue;
+            }
         };
         // `time` arrives as `reg [63:0]` whose range is the keyword itself
         // (see `time_range`); it types like `integer`, not like `reg`.
@@ -1071,12 +1113,12 @@ fn type_arguments(
             if !item.dimensions.is_empty() || item.init.is_some() {
                 return true;
             }
-            let Some(index) = untyped(arguments, &item.name, reg_range) else {
+            let Some(index) = untyped(arguments, &item.name, reg_range, item.span) else {
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
                 record: None,
-                named: None,
+                named: target.clone().map(Box::new),
                 kind: if time {
                     DigitalRoutineValueKind::Time
                 } else {
@@ -1087,8 +1129,15 @@ fn type_arguments(
             };
             false
         });
+        if !declaration.items.is_empty() {
+            if let Some(target) = target {
+                named.locals.push((next, target));
+            }
+            next += 1;
+        }
     }
     digital_variables.retain(|declaration| !declaration.items.is_empty());
+    mismatch.map_or(Ok(()), Err)
 }
 
 /// Whether two declared ranges are the same, as far as their literal bounds

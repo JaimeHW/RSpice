@@ -535,8 +535,13 @@ pub(super) fn bind_routine<T: std::borrow::Borrow<SvPackedType>>(
                 .aliases
                 .insert(target.written().into(), layout.clone());
         }
-        let decl = &mut function.digital_variables[index];
-        if data.aggregate.is_some() || data.enumeration.is_some() || !data.unpacked.is_empty() {
+        let decl = function.digital_variables.get_mut(index).ok_or_else(|| {
+            error(
+                "missing declaration for typed routine local".into(),
+                target.span,
+            )
+        })?;
+        if data.aggregate.is_some() || !data.unpacked.is_empty() {
             return Err(error(
                 "expected a fixed record or packed integral local type".into(),
                 target.span,
@@ -555,6 +560,16 @@ pub(super) fn bind_routine<T: std::borrow::Borrow<SvPackedType>>(
                 .locals
                 .insert((decl.span.source.raw(), decl.span.start), target);
             continue;
+        }
+        if let Some(enumeration) = &data.enumeration {
+            let enums =
+                std::sync::Arc::make_mut(function.enums.get_or_insert_with(Default::default));
+            for item in &decl.items {
+                if !item.dimensions.is_empty() {
+                    return Err(error("expected a scalar enum local".into(), item.span));
+                }
+                enums.variables.insert(item.name.clone(), enumeration.span);
+            }
         }
         decl.kind = DigitalVariableKind::Integral(data.integral);
         decl.range = data.range.clone();

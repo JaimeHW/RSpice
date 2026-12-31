@@ -366,7 +366,8 @@ use smol_str::SmolStr;
 /// Version 252 names the module occurrence that makes each analog task call.
 /// Version 253 lists what each `$simprobe` can ask for and the variables of every module placed inside another.
 /// Version 254 preserves the exact HDL names of converter supply ports.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 254;
+/// Version 255 retains enum types for non-ANSI routine parameters and results.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 255;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

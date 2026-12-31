@@ -4134,6 +4134,7 @@ pub(crate) type NamedArguments = std::collections::BTreeMap<u32, Box<[(SmolStr, 
 /// A `task` or `function` declared in a module (IEEE 1364-2005 section 10).
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
+    pub(crate) enums: Option<std::sync::Arc<RoutineEnums>>,
     pub(crate) pattern_targets: Option<PatternTargets>,
     pub(crate) typed: Option<Box<TypedRoutine>>,
     pub kind: DigitalRoutineKind,
@@ -4155,6 +4156,14 @@ pub struct DigitalRoutine {
     pub digital_variables: Vec<DigitalVariableDecl>,
     pub body: DigitalStatement,
     pub span: Span,
+}
+
+/// Only enum-valued routines need nominal type metadata in addition to
+/// the packed storage shape. A typedef alias retains the original span.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RoutineEnums {
+    pub variables: std::collections::HashMap<SmolStr, Span>,
+    pub result: Option<Span>,
 }
 
 /// Local type references are bound in the declaration's own scope.

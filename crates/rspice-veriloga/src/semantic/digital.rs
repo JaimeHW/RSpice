@@ -1077,6 +1077,7 @@ impl SemanticAnalyzer {
         }
         self.digital_selector_constants = self.digital_constants(module);
         self.check_port_declarations(module);
+        self.register_digital_routines(module);
 
         let mut signals = self.collect_digital_signals(module, implicit_only);
         for signal in &mut signals {
@@ -1142,7 +1143,6 @@ impl SemanticAnalyzer {
                 }
             }
         }
-        self.register_digital_routines(module);
         let mut processes = Vec::new();
         for process in &module.digital_processes {
             processes.push(self.analyze_digital_process(process, &signals, &index));
@@ -1842,10 +1842,9 @@ impl SemanticAnalyzer {
                 // Check after elaboration so enum methods have their resolved type.
                 if let Some(value) = &item.init
                     && let Some(types) = self.sv_types.as_deref()
-                    && !types.can_assign(&item.name, value, |_| false)
+                    && let Some(origin) = types.object_enum(&item.name)
                 {
-                    self.errors
-                        .push(types.assignment_error(&item.name, value.span()));
+                    self.check_enum_value(&item.name, origin, value);
                 }
                 self.push_digital_signal(
                     &mut signals,
@@ -3338,6 +3337,12 @@ impl SemanticAnalyzer {
             }
             DigitalStatement::Jump(crate::ast::DigitalJump::Return(Some(value)), _) => {
                 self.check_digital_expression(value, signals, index);
+                if let Some((name, enums)) = &self.routine_enums
+                    && let Some(expected) = enums.result
+                    && let Some(span) = self.enum_mismatch(expected, value)
+                {
+                    self.errors.push(SvTypes::assignment_error(name, span));
+                }
             }
             DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
         }
@@ -3478,17 +3483,96 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
-        if let Some(types) = self.sv_types.as_deref()
-            && let Some(name) = types.enum_target(target)
-            && !types.can_assign(name, value, |id| {
-                self.digital_scopes
-                    .iter()
-                    .rev()
-                    .any(|scope| scope.iter().any(|local| local.name == *id))
-            })
+    /// Only scope zero can contain the formal, result or routine-local
+    /// binding. A nested local with the same name hides that binding.
+    fn enum_binding(&self, name: &SmolStr, literal: bool) -> Option<Span> {
+        if self.sv_types.is_none() && self.routine_enums.is_none() {
+            return None;
+        }
+        if let Some(scope) = self
+            .digital_scopes
+            .iter()
+            .rposition(|scope| scope.iter().any(|local| &local.name == name))
         {
-            self.errors.push(types.assignment_error(name, value.span()));
+            let (routine, enums) = self.routine_enums.as_ref()?;
+            return if scope != 0 {
+                None
+            } else if name == routine {
+                enums.result
+            } else {
+                enums.variables.get(name).copied()
+            };
+        }
+        let types = self.sv_types.as_deref()?;
+        if literal && let Some(origin) = types.enumerators.get(name) {
+            return Some(*origin);
+        }
+        types.object_enum(name)
+    }
+
+    pub(super) fn enum_target<'a>(&self, target: &'a DigitalLValue) -> Option<(&'a SmolStr, Span)> {
+        let name = match target {
+            DigitalLValue::Identifier { name, .. } => name,
+            _ => self.sv_types.as_deref()?.enum_target(target)?,
+        };
+        self.enum_binding(name, false).map(|origin| (name, origin))
+    }
+
+    fn enum_value_origin(&self, value: &Expression) -> Option<Span> {
+        match value {
+            Expression::Identifier(id) => self.enum_binding(&id.name, true),
+            Expression::Call(call) => self.digital_routines.get(&call.name)?.result_enum,
+            Expression::ArrayAccess(a) if a.packed.is_none() => {
+                let types = self.sv_types.as_deref()?;
+                (types.enum_ranks.get(&a.array) == Some(&1))
+                    .then(|| self.enum_binding(&a.array, false))
+                    .flatten()
+            }
+            Expression::Digital(DigitalExpr::ArraySelect(s)) => {
+                let types = self.sv_types.as_deref()?;
+                types
+                    .enum_element(s)
+                    .then(|| self.enum_binding(&s.name, false))
+                    .flatten()
+            }
+            Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                let types = self.sv_types.as_deref()?;
+                let id = cast.type_name(Some(types))?;
+                types
+                    .aliases
+                    .get(&id.name)?
+                    .enumeration
+                    .as_ref()
+                    .map(|e| e.span)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn enum_mismatch(&self, expected: Span, value: &Expression) -> Option<Span> {
+        let mut alternatives = Vec::new();
+        let mut expr = value;
+        loop {
+            if let Expression::Conditional(c) = expr {
+                alternatives.push(&*c.else_expr);
+                expr = &c.then_expr;
+            } else if self.enum_value_origin(expr) != Some(expected) {
+                return Some(expr.span());
+            } else {
+                expr = alternatives.pop()?;
+            }
+        }
+    }
+
+    pub(super) fn check_enum_value(&mut self, name: &str, expected: Span, value: &Expression) {
+        if let Some(span) = self.enum_mismatch(expected, value) {
+            self.errors.push(SvTypes::assignment_error(name, span));
+        }
+    }
+
+    fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
+        if let Some((name, expected)) = self.enum_target(target) {
+            self.check_enum_value(name, expected, value);
         }
     }
 

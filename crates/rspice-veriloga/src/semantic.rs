@@ -861,6 +861,8 @@ pub struct SemanticAnalyzer {
     /// The module's tasks and functions by name, while its digital content
     /// is analyzed (IEEE 1364-2005 section 10).
     digital_routines: HashMap<SmolStr, digital_routines::RoutineSignature>,
+    /// Enum bindings in the outermost local scope of the current routine.
+    routine_enums: Option<(SmolStr, std::sync::Arc<crate::ast::RoutineEnums>)>,
     /// Typedefs in the module being analyzed. Keep their defining scope.
     sv_types: Option<std::sync::Arc<crate::ast::SvTypes>>,
     modport_inputs: Option<std::sync::Arc<crate::ast::ModportInputs>>,
@@ -975,6 +977,7 @@ impl SemanticAnalyzer {
             warnings: Vec::new(),
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
+            routine_enums: None,
             sv_types: None,
             modport_inputs: None,
             sv_word_layouts: Default::default(),

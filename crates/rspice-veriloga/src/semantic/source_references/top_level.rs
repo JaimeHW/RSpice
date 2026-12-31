@@ -179,6 +179,7 @@ impl Resolver {
             })
         };
         Ok(DigitalRoutine {
+            enums: routine.enums.clone(),
             pattern_targets: routine.pattern_targets.clone(),
             typed: None,
             language: routine.language,
