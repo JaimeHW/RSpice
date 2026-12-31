@@ -1194,8 +1194,10 @@ impl VerilogADevices {
                 .fixed
                 .refresh(&mut instances.devices, circuit_voltages.len());
             for (index, device) in instances.devices.iter_mut().enumerate() {
-                if observe.is_none()
-                    && let Some((matrix, sources)) = instances.fixed.get(index)
+                if let Some((matrix, sources)) = instances.fixed.get(index)
+                    && observe.as_mut().is_none_or(|visit| {
+                        device.observe_fixed_flow(circuit_voltages, matrix, sources, *visit)
+                    })
                 {
                     #[cfg(debug_assertions)]
                     if let Some(difference) =
@@ -1928,6 +1930,29 @@ mod repeated_evaluation_tests {
     }
 
     type Stamp = (Vec<(usize, usize, u64)>, Vec<(usize, f64)>);
+
+    #[test]
+    fn cached_stamps_report_flows_at_each_trial_point_before_cancellation() {
+        let mut devices = VerilogADevices::new();
+        let mut dev = instance("linear", "2.0 * V(p,n) - 1.0");
+        dev.set_multiplicity(4.);
+        devices.add(dev);
+        devices.add(instance("constant", "-2.0"));
+        for point in [0., 0.5, 0.75, 2.] {
+            let mut seen = Vec::new();
+            devices
+                .try_stamp_all_recording(
+                    &[point],
+                    |_, _, _| {},
+                    |_, _| {},
+                    VerilogAEvaluationMode::NewtonLimited,
+                    Some(&mut |node, current| seen.push((node, current))),
+                )
+                .unwrap();
+            assert_eq!(seen, [(1, (8.0 * point - 4.0).abs()), (1, 2.0)]);
+            assert!(devices.devices.fixed.get(0).is_some());
+        }
+    }
 
     /// The instances stamped from one evaluation, and no others: a module
     /// that integrates, reads the time, keeps an unknown in a variable, waits,

@@ -1190,6 +1190,47 @@ impl VerilogADevice {
         )
     }
 
+    /// Recover a fixed, single physical flow from its cached affine row.
+    /// The published coefficients already include multiplicity. Multiple
+    /// contributions can cancel, so only replay a known single source here.
+    #[doc(hidden)]
+    pub fn observe_fixed_flow(
+        &self,
+        point: &[f64],
+        matrix: &[(usize, usize, f64)],
+        sources: &[(usize, f64)],
+        visit: &mut dyn FnMut(usize, f64),
+    ) -> bool {
+        if self.model.stamp_programs.len() != 1
+            || !self.model.branch_sources.is_empty()
+            || !self.model.internal_state_nodes.is_empty()
+        {
+            return false;
+        }
+        let Some(&(row, source)) = sources.first() else {
+            return true;
+        };
+        if matches!(sources, [left,right] if left.0 == right.0) {
+            return true;
+        }
+        let mut value = -source;
+        for &(r, column, derivative) in matrix {
+            if r == row {
+                let Some(&x) = point.get(column) else {
+                    return false;
+                };
+                value = derivative.mul_add(x, value);
+            }
+        }
+        if !value.is_finite() {
+            return false;
+        }
+        for &(endpoint, _) in sources {
+            visit(endpoint + 1, value.abs());
+        }
+        true
+    }
+
     pub fn fixed_stamp_inputs(&self) -> FixedStampInputs {
         let context = &self.context;
         FixedStampInputs {
