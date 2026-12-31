@@ -912,7 +912,7 @@ impl Clone for VmContext {
         self.zi_filters.clone_from(zi_filters);
         self.timer_event_bound.clone_from(timer_event_bound);
         self.timer_accepted_time.clone_from(timer_accepted_time);
-        self.timer_firings.clone_from(timer_firings);
+        self.timer_firings.copy_from(timer_firings);
         self.event_deferral.clone_from(event_deferral);
         self.event_pass.clone_from(event_pass);
         self.event_lane_after.clone_from(event_lane_after);
@@ -941,6 +941,24 @@ pub(crate) struct TimerFirings {
 }
 
 impl TimerFirings {
+    // VmContext::clone_from runs on repeated trials. Keep the extra words and
+    // shared module facts in place when revisiting the same instance.
+    fn copy_from(&mut self, other: &Self) {
+        self.first = other.first;
+        self.sites = other.sites;
+        self.step_floor = other.step_floor;
+        if self.extra.len() == other.extra.len() {
+            self.extra.copy_from_slice(&other.extra);
+        } else {
+            self.extra = other.extra.clone();
+        }
+        match (&self.live_enables, &other.live_enables) {
+            (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => {}
+            (None, None) => {}
+            _ => self.live_enables.clone_from(&other.live_enables),
+        }
+    }
+
     pub(crate) fn configure(&mut self, sites: usize) {
         self.sites = sites;
         self.extra = vec![0; sites.div_ceil(64).saturating_sub(1)].into_boxed_slice();
@@ -3843,6 +3861,29 @@ mod tests {
         AnalogEffectJournal, AnalogEffectLimits, AnalogTaskArgument, AnalogTaskInvocation,
         AnalogTaskKind,
     };
+
+    #[test]
+    fn timer_trials_reuse_storage_for_large_modules() {
+        let mut source = VmContext::default();
+        source.timer_firings.configure(129);
+        source.timer_firings.live_enables = Some(std::sync::Arc::new(vec![true; 129]));
+        let mut trial = VmContext::default();
+        trial.clone_from(&source);
+        let extra = trial.timer_firings.extra.as_ptr();
+        for n in [42, 0, 1] {
+            source.timer_firings.extra[1] = n;
+            trial.clone_from(&source);
+            assert_eq!(trial.timer_firings.extra.as_ptr(), extra);
+            assert_eq!(trial.timer_firings.extra[1], n);
+            assert!(std::sync::Arc::ptr_eq(
+                trial.timer_firings.live_enables.as_ref().unwrap(),
+                source.timer_firings.live_enables.as_ref().unwrap()
+            ));
+        }
+        trial.clone_from(&VmContext::default());
+        assert!(trial.timer_firings.live_enables.is_none());
+        assert!(trial.timer_firings.extra.is_empty());
+    }
 
     fn task_call(site: u32, value: i64) -> AnalogTaskInvocation {
         AnalogTaskInvocation {
