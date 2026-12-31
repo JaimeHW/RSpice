@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// IEEE 1800-2017 §§4.4, 10.4.2. Triggering the event does not advance
+/// the current process through the NBA region. Icarus 13 makes these
+/// writes visible immediately in the pv_wr_vec2[_a]_nb_ec cases.
+#[test]
+fn event_controlled_vector_and_array_updates_wait_for_the_nba_region() {
+    let result = both_sv_orders(
+        r#"module tb;
+  bit [3:0] x; bit [3:0] a[1:0];
+  event e;
+  initial begin
+    x = 0; a[0] = 0; a[1] = 0;
+    x[2:1] <= @e 2'b10;
+    a[0][2:1] <= @e 2'b10;
+    -> e;
+    $display("%0t %b %b", $time,x,a[0]);
+    #0 $display("%0t %b %b", $time,x,a[0]);
+    $strobe("%0t %b %b", $time,x,a[0]);
+    #1 $display("%0t %b %b", $time,x,a[0]);
+  end
+endmodule"#,
+    );
+    assert_eq!(
+        result,
+        "0 0000 0000\n0 0000 0000\n0 0100 0100\n1 0100 0100\n"
+    );
+}
+
 fn run(source: &str, schedule: HdlSchedule) -> String {
     stdout(&testbench(
         &[("typed.sv", source)],

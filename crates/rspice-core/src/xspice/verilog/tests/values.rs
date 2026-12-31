@@ -5,6 +5,61 @@
 
 use super::*;
 
+/// IEEE 1800-2017 §§6.12.2, 11.4.1. A real operand promotes division
+/// even inside a compound assignment. The result rounds on assignment.
+#[test]
+fn mixed_compound_division_rounds_constants_and_live_values() {
+    let samples = both_sv_orders(
+        r#"module tb;
+  function automatic integer divide(input integer v);
+    divide = v;
+    divide /= 2.0;
+  endfunction
+  localparam integer POS=divide(5), NEG=divide(-5);
+  integer a,b,c,d;
+  initial begin
+    a=5; b=-5; c=5; d=5;
+    a/=2.0; b/=2.0; c/=3.0; d/=2;
+    $display("%0d %0d %0d %0d %0d %0d",POS,NEG,a,b,c,d);
+  end
+endmodule"#,
+    );
+    assert_eq!(samples, "3 -3 3 -3 2 2\n");
+}
+
+/// IEEE 1800-2017 §§7.4.5, 20.7. Each new unpacked dimension
+/// encloses the typedef's dimensions. Packed dimensions follow them.
+#[test]
+fn nested_typedef_array_queries_start_at_the_outermost_declaration() {
+    let dimensions = both_sv_orders(
+        r#"module tb;
+  typedef logic [31:0] row_t[3];
+  typedef row_t matrix_t[5][2];
+  matrix_t m[7], y;
+  initial begin
+    $display("%0d %0d %0d %0d %0d", $size(m,1),$size(m,2),$size(m,3),$size(m,4),$size(m,5));
+    $display("%0d %0d %0d %0d", $size(y,1),$size(y,2),$size(y,3),$bits(matrix_t));
+  end
+endmodule"#,
+    );
+    assert_eq!(dimensions, "7 5 2 3 32\n5 2 3 960\n");
+}
+
+/// IEEE 1800-2017 §11.5.1. A generate iteration outside a packed
+/// dimension reads unknown bits. It is not an elaboration failure.
+#[test]
+fn an_invalid_generated_packed_index_only_poisons_that_slice() {
+    let values = both_sv_orders(
+        r#"module tb;
+  logic [1:0][1:0] input_word = 4'b0011;
+  logic [2:0][1:0] result;
+  for(genvar i=0; i<3; i++) assign result[i] = input_word[i];
+  initial #1 $display("%b", result);
+endmodule"#,
+    );
+    assert_eq!(values, "xx0011\n");
+}
+
 /// Indexed part-selects (IEEE 1364-2005 section 5.2.1): `+:` and `-:` on a
 /// descending and an ascending vector, read, written and driven by a
 /// variable base, including a select that runs past the vector's bits.
