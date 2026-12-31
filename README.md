@@ -38,49 +38,47 @@ A **SPICE circuit simulator** for analog, mixed-signal and RF design, written in
 
 ## Quick start
 
-In the [browser IDE](https://rspice.app/ide/), choose **Help → Examples…**
-and select **Voltage Divider**. Click **Open**, then **Run**. Two 10 kΩ
-resistors split the supply equally. At 5 V, `V(out)` should read **2.5 V**.
-
-### Build from source
-
-Install Git, [rustup](https://rustup.rs/) and your platform's C compiler and
-linker. The [toolchain file](rust-toolchain.toml) selects Rust 1.95.0.
+With [Rust](https://rustup.rs/) installed, clone RSpice.
 
 ```bash
 git clone --depth 1 https://github.com/JaimeHW/RSpice.git
 cd RSpice
 ```
 
-#### Desktop app
-
-Launch the schematic editor and waveform viewer on Windows, macOS or Linux.
+**Launch the desktop app**
 
 ```bash
-cargo run --locked --release -p rspice-app
+cargo run --release -p rspice-app
 ```
 
-On Linux with X11, install `libxkbcommon-x11-0` on Debian or Ubuntu, or
-`libxkbcommon-x11` on RHEL, Rocky or AlmaLinux.
+**Or simulate a circuit from the command line**
 
-#### Command line
+Save this RC low-pass filter as `rc.sp` in the `RSpice` folder.
 
-Build the CLI and run the included
-[RC low-pass filter](crates/rspice-cli/tests/fixtures/cli_release/rc.sp).
+```spice
+* RC low-pass step response
+V1 in 0 PULSE(0 5 0 100n 100n 1m 2m)
+R1 in out 1k
+C1 out 0 100n
+
+.TRAN 1u 1m
+.MEAS TRAN vpeak    MAX V(out) FROM=0 TO=1m
+.MEAS TRAN risetime TRIG V(out) VAL=0.5 RISE=1 TARG V(out) VAL=4.5 RISE=1
+.END
+```
+
+Run the simulation.
 
 ```bash
-cargo build --locked --release -p rspice-cli
-target/release/rspice run crates/rspice-cli/tests/fixtures/cli_release/rc.sp --no-store
+cargo run --release -p rspice-cli -- run rc.sp
 ```
 
-For a 5 V step, expect `VPEAK` near **5 V** and `RISETIME` near **220 µs**.
-The 1 kΩ resistor and 100 nF capacitor give a 100 µs time constant.
-The rise from 10% to 90% takes about 2.2 time constants.
-
-To include the optional [Verilog-A catalog](#devices) in either build,
-append `--features generated-veriloga-catalog` to the Cargo command.
-Run `target/release/rspice --version --verbose` to list the generated
-models in the CLI.
+```console
+✓ Transient complete: 1051 time points computed
+  Measurement Results (TRAN, 2):
+    VPEAK = 4.999773e+00
+    RISETIME = 2.197207e-04
+```
 
 ## Analyses
 
@@ -88,18 +86,44 @@ Use these cards in a SPICE netlist with `rspice run`. The
 [CLI manual](crates/rspice-cli/README.md#analysis-cards) covers the order of
 analyses and [control scripts](crates/rspice-cli/README.md#control-scripts).
 
-| Analysis | Netlist cards |
+| Analysis | Netlist card |
 | --- | --- |
-| Operating point, DC sweep and transient response | `.OP`, `.DC`, `.TRAN` |
-| AC response, noise and distortion | `.AC`, `.NOISE`, `.DISTO` |
-| Transfer function, poles and zeros, sensitivity and loop stability | `.TF`, `.PZ`, `.SENS`, `.STB` |
-| Parameter and temperature sweeps, Monte Carlo and mismatch | `.STEP`, `.TEMP`, `.MC`, `.DCMATCH`, `.ACMATCH` |
-| Measurements, Fourier analysis and spectra | `.MEAS`, `.FOUR`, `.FFT` |
-| S-parameters | `.SP`, `.PSP` after `.PSS`, `.HBSP` after `.HB`, `.QPSP` after `.QPSS` |
-| Periodic steady state, harmonic balance and envelope | `.PSS`, `.HB`, `.ENVELOPE` after `.HB` |
-| Periodic AC, transfer function and noise | `.PAC`, `.PXF`, `.PNOISE` after `.PSS` or `.HB` |
-| Periodic loop stability | `.PSTB` after `.PSS` |
-| Quasi-periodic steady state and small-signal analyses | `.QPSS` followed by `.QPAC`, `.QPXF` or `.QPNOISE` |
+| DC operating point | `.OP` |
+| DC sweep | `.DC` |
+| Transient response | `.TRAN` |
+| Small-signal AC response | `.AC` |
+| Noise | `.NOISE` |
+| Distortion | `.DISTO` |
+| Transfer function | `.TF` |
+| Pole-zero analysis | `.PZ` |
+| Sensitivity | `.SENS` |
+| Loop stability | `.STB` |
+| S-parameters | `.SP` |
+| Parameter sweep | `.STEP` |
+| Temperature sweep | `.TEMP` |
+| Monte Carlo | `.MC` |
+| DC mismatch | `.DCMATCH` |
+| AC mismatch | `.ACMATCH` |
+| Measurements | `.MEAS` |
+| Fourier analysis of a transient | `.FOUR` |
+| Transient spectrum | `.FFT` |
+
+| Periodic and quasi-periodic analysis | Netlist card | Run after |
+| --- | --- | --- |
+| Periodic steady state | `.PSS` | — |
+| Harmonic balance | `.HB` | — |
+| Periodic AC response | `.PAC` | `.PSS` or `.HB` |
+| Periodic transfer function | `.PXF` | `.PSS` or `.HB` |
+| Periodic noise | `.PNOISE` | `.PSS` or `.HB` |
+| Periodic loop stability | `.PSTB` | `.PSS` |
+| Periodic S-parameters | `.PSP` | `.PSS` |
+| Harmonic balance S-parameters | `.HBSP` | `.HB` |
+| Envelope following | `.ENVELOPE` | `.HB` |
+| Quasi-periodic steady state | `.QPSS` | — |
+| Quasi-periodic AC response | `.QPAC` | `.QPSS` |
+| Quasi-periodic transfer function | `.QPXF` | `.QPSS` |
+| Quasi-periodic noise | `.QPNOISE` | `.QPSS` |
+| Quasi-periodic S-parameters | `.QPSP` | `.QPSS` |
 
 Use `--corners` and `--corner-lib` with `rspice run` for
 [process corners](crates/rspice-cli/README.md#process-corners).
@@ -130,20 +154,35 @@ Rp pump 0 1k
 
 ## Devices
 
-RSpice supports passive components, independent and controlled sources,
-behavioral sources, switches and transmission lines. Native semiconductor
-models include BSIM3, BSIM4, BSIM-SOI and VBIC.
+| Device family | Netlist prefix | Built-in support |
+| --- | --- | --- |
+| Passives | `R`, `C`, `L` | Resistors, capacitors and inductors |
+| Magnetics | `K`, `L` | Coupled inductors, transformers and saturable inductors with Jiles–Atherton hysteresis |
+| Independent sources | `V`, `I` | Voltage and current sources with DC, AC, pulse, sine, piecewise-linear and noise signals |
+| Controlled sources | `E`, `F`, `G`, `H` | VCVS, CCCS, VCCS and CCVS |
+| Behavioral sources | `B` | Voltage and current sources defined by expressions |
+| Switches | `S`, `W` | Voltage-controlled and current-controlled switches |
+| Diodes | `D` | SPICE diode models, levels 0–3 |
+| Bipolar transistors | `Q` | NPN and PNP BJTs with Gummel–Poon and VBIC models |
+| MOSFETs | `M` | NMOS and PMOS, MOS1/2/3/6, MOS9, BSIM1–4, BSIM-SOI and power VDMOS |
+| JFETs | `J` | N-channel and P-channel JFETs, including Parker–Skellern JFET2 |
+| MESFETs and HFETs | `Z` | MESFET, MESA, HFET1 and HFET2 |
+| Transmission lines | `T`, `O`, `Y`, `P`, `U` | Ideal, lossy (LTRA and TXL), coupled (CPL) and distributed RC (URC) lines |
+| RF networks | `S` | Multiport networks from Touchstone S-parameter files |
+| Mixed-signal devices | `A` | XSPICE code models, digital logic and A/D and D/A bridges |
 
-The [built-in library](models/README.md) includes functional subcircuits and
-[named parts](models/spice/parts/) such as the 1N4148 and 2N7002. You can use
-these names without an `.INCLUDE`. Your own definitions take precedence.
+[Built-in subcircuits](models/spice/functional/) (`X`) include op-amps, comparators,
+regulators, gate drivers, IGBTs, SCRs, TRIACs, logic gates, flip-flops and
+555 timers. Use `.INCLUDE` to load your own SPICE models and subcircuits.
 
-The optional [catalog](crates/rspice-veriloga-models/README.md#models) adds
-60 generated Verilog-A models, including variants of BSIM-CMG, HICUM and
-MEXTRAM. The [dialect, model type and level](crates/rspice-core/README.md#device-routing)
-determine which implementation a `.MODEL` card selects. For example, VBIC
-levels 11 and 12 require the generated VBIC 1.3 models. See the
-[model limitations](models/README.md#generated-model-checks-and-limitations).
+The optional [catalog](crates/rspice-veriloga-models/README.md#models)
+adds 60 generated Verilog-A models, including BSIM-CMG, HICUM and MEXTRAM.
+See [model types and levels](crates/rspice-core/README.md#device-routing)
+and [model limitations](models/README.md#generated-model-checks-and-limitations).
+
+To include the catalog, add `--features generated-veriloga-catalog` after
+`--release` in the [Quick start](#quick-start) command. Run
+`target/release/rspice --version --verbose` to list the models in the CLI build.
 
 ## Netlist dialect
 

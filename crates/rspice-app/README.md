@@ -106,6 +106,10 @@ cargo run -p rspice-app --release --features generated-veriloga-catalog
 cargo test -p rspice-app
 ```
 
+If the desktop app reports a missing `libxkbcommon-x11` library on Linux,
+install `libxkbcommon-x11-0` on Debian or Ubuntu, or `libxkbcommon-x11`
+on RHEL, Rocky Linux or AlmaLinux.
+
 The browser images are built separately so Cargo feature unification cannot
 pull worker execution paths into the application image:
 
