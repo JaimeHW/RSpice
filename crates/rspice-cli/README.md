@@ -158,14 +158,20 @@ rspice completions powershell | Set-Content -Encoding utf8 "$HOME/rspice-complet
 | :--- | :--- |
 | `-I`, `--include DIR` | Extra search directory for `.include` and `.lib` (repeatable) |
 | `-D`, `--define NAME=VALUE` | Override or define a root-scope parameter (repeatable) |
-| `--spice-dialect DIALECT` | Compatibility dialect, applied to parsing and simulation alike |
+| `--spice-dialect DIALECT` | Input profile for the root deck. Included files can declare their own dialect. |
 | `--redefined-params MODE` | What a `.PARAM` defined twice in one scope means |
 
 | Dialect | Semantics |
 | :--- | :--- |
-| `best` | RSpice's most accurate available device evaluator, with ngspice expression syntax |
-| `ngspice` | ngspice-compatible expression and device semantics |
-| `xyce` | Xyce-compatible expression, measurement and device semantics |
+| `rspice` | Native RSpice profile. Also accepts `best` and `best_available`. |
+| `ngspice` | ngspice expressions, source defaults, measurements and model selection |
+| `xyce` | Xyce expressions, source defaults, measurements and model selection |
+| `ltspice` | Partial support for LTspice operators, sources and measurement windows |
+| `qspice` | Partial support for QSPICE sources and measurement windows |
+
+All profiles use the native numerical policy by default. On `run`,
+`--solver-policy rspice`, `--solver-policy ngspice` or `--solver-policy xyce`
+chooses the numerical policy independently of the input profile.
 
 `--redefined-params` follows Xyce: `ignore` or `usefirst` keeps the first
 definition silently, `warning` (or `warn`) and `usefirstwarn` keep it with a
@@ -252,7 +258,7 @@ variant or coordinate (exit 69). `check` reports the card as a warning and
 | `.TF`, `.PZ`, `.SENS` | Transfer function, pole-zero, and DC or AC sensitivity |
 | `.SP` | S-parameters over ports declared by `portnum=` source annotations or named on the card; `DONOISE` adds port noise |
 | `.STB` | Loop stability; `FROM=PSS` or `FROM=HB` measures it around a periodic steady state, switching converters included |
-| `.DCMATCH` | DC mismatch |
+| `.DCMATCH`, `.ACMATCH` | DC and AC mismatch |
 | `.PSS`, `.HB` | Periodic carriers: shooting steady state and harmonic balance |
 | `.PAC`, `.PXF`, `.PNOISE` | Periodic AC, transfer function and noise around the nearest preceding `.PSS` or `.HB`; `FROM=` pins the family |
 | `.PSTB` | Loop gain, crossover and margins at a probe around the nearest preceding `.PSS`, as `.STB FROM=PSS` measures them |
@@ -260,6 +266,7 @@ variant or coordinate (exit 69). `check` reports the card as a warning and
 | `.ENVELOPE` | Envelope following from the nearest preceding `.HB` |
 | `.QPSS` | Quasi-periodic steady state |
 | `.QPAC`, `.QPXF`, `.QPNOISE` | Quasi-periodic AC, transfer function and noise around the nearest preceding `.QPSS` |
+| `.QPSP` | Quasi-periodic S-parameters around a preceding `.QPSS` |
 | `.MC` | Monte Carlo |
 | `.FOUR`, `.FOURIER` | Fourier analysis of the transient authored before the card, or of the first transient when none precedes it |
 | `.FFT` | FFT of the deck's first transient |
@@ -673,6 +680,28 @@ With `-o FILE`, `run` publishes machine-readable results in the `-f` format:
 `raw` (binary SPICE rawfile), `ascii` (ASCII rawfile), `csv`, `tsv`, `json`,
 `hdf5` or `vcd`. A relative `-o` path lands in `output.output_directory` when
 the configuration sets one.
+
+### Files requested by the netlist
+
+For `.control` redirects, `.WAVE` and `.SAVEBIAS`, pass
+`--deck-output-dir results`. Create the directory and any subdirectories
+first. These output paths must be relative to that directory. Use
+`--replace-deck-files` only for a trusted deck that needs to overwrite or
+append to existing files. `.LOADBIAS` still reads its input relative to
+the deck.
+
+To export Xyce tables, measurements and step files, use
+`rspice run deck.cir --spice-dialect xyce --xyce-output-dir results`.
+Use a fresh, existing directory. RSpice skips existing files with a warning.
+Selecting a dialect alone does not request these files. Choose either
+`--xyce-output-dir` or `-o FILE`.
+
+### Harmonic balance spectra
+
+By default, `-o` exports one-sided peak phasors. Add `--hb-two-sided` for
+positive and negative frequencies. Xyce output files always use two-sided
+bins. For example, a 1 V peak cosine contributes 0.5 V to each of the two
+bins. The DC component stays the same.
 
 ### Artifact naming
 

@@ -66,5 +66,28 @@ directories of its path (for example `cmc/PSP104.1.0_vacode`), and scopes
 include directories to that package. A folder that holds a file named
 `.rspice-veriloga-skip`, as `veriloga/behavioral/` does, is left out.
 
-No root-level BSIM4 Verilog-A source is bundled. Native BSIM4 v4.8 is
-implemented in `rspice-core` for MOS `LEVEL=14/54`.
+No root-level BSIM4 Verilog-A source is bundled. The engine uses
+[native BSIM4 v4.8](../crates/rspice-core-devices/src/device/mosfet/bsim4v8/)
+for MOS `LEVEL=14/54`.
+
+## Generated model checks and limitations
+
+The [catalog tests](../tools/rspice-conformance/tests/veriloga_golden.rs)
+compare results with saved values and check derivatives numerically.
+Physical accuracy requires independent data for the specific model version.
+The bundled ASM-HEMT and MVSG-CMC models lack that independent
+qualification.
+
+- The [HiSIM-SOTB 1.3.0 correction](veriloga/cmc/PROVENANCE.md) restores
+  small-signal drain conductance at zero drain-source voltage without
+  introducing a DC current offset.
+- MEXTRAM 504/505 at `Ic1c2 = 0` and BSIM-SOI at source/drain reversal
+  have different one-sided charge derivatives. The tests check both slopes
+  and the branch selected at equality.
+- The engine [rejects harmonic balance](../crates/rspice-core/src/engine/analysis_capability.rs)
+  for [BSIM-SOI 4.6.1](veriloga/bsimsoi_4.6.1/PROVENANCE.md) (`bsimsoi_va`).
+  In the common-source test, the floating body settled too slowly to verify
+  the periodic solution against transient and shooting results.
+- The [compiler test notes](../crates/rspice-veriloga/README.md#testing)
+  identify a historical external BSIM4.8 file whose unnamed noise branches
+  disconnect the internal drain and source.
