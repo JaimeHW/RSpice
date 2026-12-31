@@ -1155,9 +1155,24 @@ impl VerilogADevices {
     pub fn try_stamp_all_with_mode<M, R>(
         &mut self,
         circuit_voltages: &[Value],
+        matrix_add: M,
+        rhs_add: R,
+        mode: VerilogAEvaluationMode,
+    ) -> Result<(), StampError>
+    where
+        M: FnMut(usize, usize, Value),
+        R: FnMut(usize, Value),
+    {
+        self.try_stamp_all_recording(circuit_voltages, matrix_add, rhs_add, mode, None)
+    }
+
+    pub(crate) fn try_stamp_all_recording<M, R>(
+        &mut self,
+        circuit_voltages: &[Value],
         mut matrix_add: M,
         mut rhs_add: R,
         mode: VerilogAEvaluationMode,
+        mut observe: Option<&mut dyn FnMut(usize, Value)>,
     ) -> Result<(), StampError>
     where
         M: FnMut(usize, usize, Value),
@@ -1179,7 +1194,9 @@ impl VerilogADevices {
                 .fixed
                 .refresh(&mut instances.devices, circuit_voltages.len());
             for (index, device) in instances.devices.iter_mut().enumerate() {
-                if let Some((matrix, sources)) = instances.fixed.get(index) {
+                if observe.is_none()
+                    && let Some((matrix, sources)) = instances.fixed.get(index)
+                {
                     #[cfg(debug_assertions)]
                     if let Some(difference) =
                         device.fixed_stamp_disagreement(circuit_voltages, matrix, sources)
@@ -1198,7 +1215,15 @@ impl VerilogADevices {
                     continue;
                 }
                 device
-                    .try_stamp_with_mode(circuit_voltages, &mut matrix_add, &mut rhs_add, mode)
+                    .try_stamp_observing_currents(
+                        circuit_voltages,
+                        &mut matrix_add,
+                        &mut rhs_add,
+                        mode,
+                        observe
+                            .as_mut()
+                            .map(|visit| &mut **visit as &mut dyn FnMut(usize, Value)),
+                    )
                     .map_err(|error| stamp_failure(device, circuit_voltages, &error))?;
             }
             // The static probe evaluates copies.
@@ -1230,6 +1255,9 @@ impl VerilogADevices {
                     mode,
                 )
                 .map_err(|error| stamp_failure(device, circuit_voltages, &error))?;
+            if let Some(visit) = observe.as_mut() {
+                device.visit_stamped_flows(visit);
+            }
             let terminal_rows = (0..device.num_terminals())
                 .filter_map(|terminal| device.node_for_terminal(terminal).checked_sub(1));
             model.reduce(terminal_rows, circuit_voltages);

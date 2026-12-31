@@ -708,6 +708,7 @@ impl CircuitData {
             .into());
         }
         host.set_simulation_parameters(self.generated_simulation_parameters);
+        self.record_node_tolerances(host.analog_device().bound_node_tolerances());
         self.mixed_signal_hosts.push(host);
         Ok(())
     }

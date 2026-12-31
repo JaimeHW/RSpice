@@ -514,6 +514,36 @@ impl CircuitData {
         self.non_electrical_state_nodes.contains(&(index + 1))
     }
 
+    /// Explicit potential and flow limits, independently minimized over
+    /// the declarations connected to a physical node, before solver options.
+    pub fn node_nature_tolerances(
+        &self,
+        node: NodeId,
+    ) -> rspice_veriloga_runtime::NatureTolerances {
+        self.nature_tolerances
+            .get(&node)
+            .copied()
+            .unwrap_or_default()
+            .limits
+    }
+
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    pub(crate) fn record_node_tolerances(
+        &mut self,
+        entries: impl Iterator<Item = (NodeId, rspice_veriloga_runtime::NatureTolerances)>,
+    ) {
+        for (node, limits) in entries {
+            if node != 0 {
+                self.has_nature_flow_limits |= limits.flow.is_some();
+                self.nature_tolerances
+                    .entry(node)
+                    .or_default()
+                    .limits
+                    .tighten(limits);
+            }
+        }
+    }
+
     /// What each node identity holds when a Verilog-A instance owns it as a
     /// solver unknown, indexed by node ID with ground at 0.
     pub(crate) fn instance_unknown_kinds(&self) -> Vec<Option<crate::solver::InstanceUnknown>> {

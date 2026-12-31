@@ -391,6 +391,16 @@ struct IntrinsicShunts {
     rshunt: Value,
 }
 
+/// A physical row with at least one explicit discipline tolerance. Peaks
+/// belong to the current assembly, including probes that get rolled back.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NatureRow {
+    pub limits: rspice_veriloga_runtime::NatureTolerances,
+    pub analog_peak: Value,
+    pub mixed_peak: Value,
+    pub generated_peak: Value,
+}
+
 /// High-performance circuit representation using Struct-of-Arrays
 #[derive(Debug, Clone)]
 pub struct JilesAthertonBinding {
@@ -747,6 +757,11 @@ pub struct CircuitData {
     /// Node IDs occupied by private non-electrical DAE state variables.
     /// Maintained alongside node remapping so hot solver classification is O(1).
     pub(crate) non_electrical_state_nodes: HashSet<NodeId>,
+    /// Explicit physical limits by bound, non-ground node. Empty for
+    /// ordinary SPICE circuits and the default electrical discipline.
+    pub(crate) nature_tolerances: rustc_hash::FxHashMap<NodeId, NatureRow>,
+    /// Avoid per-contribution observation for potential-only nets.
+    pub(crate) has_nature_flow_limits: bool,
     /// The nodes a Verilog-A instance, or an N-port's rational model, creates
     /// for its own solver unknowns rather than for nets, by the name each was
     /// created under: names, not IDs, because a ground remap renumbers nodes

@@ -599,6 +599,13 @@ impl Trial<'_> {
         let mut tails = crate::circuit::StampRemainders::default();
         self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
+        let limits = &mut self.circuit.nature_tolerances;
+        let record = self.circuit.has_nature_flow_limits;
+        if record {
+            for row in limits.values_mut() {
+                row.mixed_peak = 0.0;
+            }
+        }
         for index in self.participants.iter() {
             let host = &mut self.hosts[index];
             let stamped = host.stamp_trial_in(
@@ -620,6 +627,13 @@ impl Trial<'_> {
                 },
             );
             named(host, stamped)?;
+            if record {
+                host.analog_device().visit_stamped_flows(|node, current| {
+                    if let Some(row) = limits.get_mut(&node) {
+                        row.mixed_peak = row.mixed_peak.max(weight.abs() * current);
+                    }
+                });
+            }
         }
         tails.finish(rhs);
         Ok(())

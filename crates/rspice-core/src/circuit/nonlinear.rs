@@ -2223,7 +2223,7 @@ impl CircuitData {
         #[cfg(feature = "veriloga")]
         {
             // Each instance takes its unknowns from `voltages` as it stamps.
-            let veriloga_devices = self.veriloga_devices_mut();
+            let veriloga_devices = &mut self.veriloga_devices;
             let evaluation_mode = match stamp_mode {
                 NonlinearStampMode::LimitedNewton => {
                     crate::device::veriloga::VerilogAEvaluationMode::NewtonLimited
@@ -2235,7 +2235,19 @@ impl CircuitData {
                     crate::device::veriloga::VerilogAEvaluationMode::StaticDaeProbe
                 }
             };
-            veriloga_devices.try_stamp_all_with_mode(
+            let limits = &mut self.nature_tolerances;
+            let record = self.has_nature_flow_limits && !veriloga_devices.is_empty();
+            if record {
+                for row in limits.values_mut() {
+                    row.analog_peak = 0.0;
+                }
+            }
+            let mut observe = |node: usize, current: Value| {
+                if let Some(row) = limits.get_mut(&node) {
+                    row.analog_peak = row.analog_peak.max(current);
+                }
+            };
+            veriloga_devices.try_stamp_all_recording(
                 voltages,
                 |row, col, value| matrix.add(row, col, value),
                 |index, value| {
@@ -2244,6 +2256,7 @@ impl CircuitData {
                     }
                 },
                 evaluation_mode,
+                record.then_some(&mut observe),
             )?;
         }
         Ok(())
@@ -2673,6 +2686,10 @@ impl CircuitData {
         {
             let num_nodes = self.num_nodes;
             let request = self.generated_evaluation_request(_analysis, _evaluation_mode);
+            if self.has_nature_flow_limits && !self.generated_veriloga_devices.is_empty() {
+                return self
+                    .stamp_generated_with_flow_limits(matrix, rhs, solution, request, false);
+            }
             self.generated_veriloga_devices_mut()
                 .stamp_all_with_mode(matrix, rhs, solution, num_nodes, request)
                 .map_err(generated_veriloga_stamp_error)?;
@@ -2703,6 +2720,10 @@ impl CircuitData {
         {
             let num_nodes = self.num_nodes;
             let request = self.generated_evaluation_request(_analysis, _evaluation_mode);
+            if self.has_nature_flow_limits && !self.generated_veriloga_devices.is_empty() {
+                return self
+                    .stamp_generated_with_flow_limits(matrix, correction, solution, request, true);
+            }
             self.generated_veriloga_devices_mut()
                 .stamp_all_physical_with_mode(matrix, correction, solution, num_nodes, request)
                 .map_err(generated_veriloga_stamp_error)?;
@@ -2710,6 +2731,36 @@ impl CircuitData {
         #[cfg(not(feature = "veriloga-builtins-base"))]
         let _ = (matrix, correction, solution);
         Ok(())
+    }
+
+    #[cfg(feature = "veriloga-builtins-base")]
+    fn stamp_generated_with_flow_limits(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        request: crate::device::veriloga_builtins::GeneratedEvaluationRequest,
+        physical: bool,
+    ) -> Result<(), StampError> {
+        let limits = &mut self.nature_tolerances;
+        for row in limits.values_mut() {
+            row.generated_peak = 0.0;
+        }
+        self.generated_veriloga_devices
+            .stamp_all_observing(
+                matrix,
+                rhs,
+                solution,
+                self.num_nodes,
+                request,
+                physical,
+                &mut |node, current| {
+                    if let Some(row) = limits.get_mut(&node) {
+                        row.generated_peak = row.generated_peak.max(current);
+                    }
+                },
+            )
+            .map_err(generated_veriloga_stamp_error)
     }
 
     #[cfg(feature = "veriloga-builtins-base")]

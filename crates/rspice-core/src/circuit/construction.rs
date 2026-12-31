@@ -92,6 +92,8 @@ impl CircuitData {
             jfets: Vec::new(),
             xyce_memristors: Vec::new(),
             non_electrical_state_nodes: HashSet::new(),
+            nature_tolerances: Default::default(),
+            has_nature_flow_limits: false,
             veriloga_instance_unknowns: Vec::new(),
             veriloga_potential_units: Vec::new(),
             compact_model_private_nodes: HashSet::new(),

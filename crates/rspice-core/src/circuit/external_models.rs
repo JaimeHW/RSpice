@@ -1210,6 +1210,7 @@ impl CircuitData {
         // The first load of each named limiter is the initial-junction load,
         // whichever solve makes it.
         device.begin_initial_junction_limiting();
+        self.record_node_tolerances(device.bound_node_tolerances());
         self.non_electrical_state_nodes
             .extend(device.non_electrical_node_indices());
         self.veriloga_devices.add(device);
@@ -1378,6 +1379,7 @@ impl CircuitData {
         for (node, units) in device.non_voltage_terminals() {
             self.record_potential_units(node, units);
         }
+        self.record_node_tolerances(device.bound_node_tolerances());
         self.generated_veriloga_devices.add(device);
     }
 
