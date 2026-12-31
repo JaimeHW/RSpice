@@ -679,7 +679,8 @@ use super::*;
 // Version 270 checks stateful operations in all analog function declarations.
 // Version 271 binds concurrent assertions to their selected generate scopes.
 // Version 272 preserves simulation checks for concurrent assumptions.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 272;
+// Version 273 retains time queries and typed arguments for deferred property diagnostics.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 273;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

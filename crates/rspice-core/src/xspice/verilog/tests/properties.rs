@@ -99,6 +99,35 @@ fn simulation_checks_concurrent_assumptions_without_constraining_the_design() {
 }
 
 #[test]
+fn delayed_failure_actions_resolve_time_format_and_origin_at_the_failure_edge() {
+    exercise(
+        r#"module top;
+    bit c, req, valid;
+    timing: assert property (@(posedge c) req |=> valid) else begin
+        $error("%0t %0d %0f [%m] (%0s:%0d) %0d", $time, $stime, $realtime, `__FILE__, `__LINE__, -3);
+    end
+    initial begin
+        req=1;
+        #1 c=1;
+        #1 c=0; req=0;
+        $timeformat(-9,1," ns",0);
+        #5 c=1;
+        #1 $finish;
+    end
+    endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 1, "{r:?}");
+            let msg = diagnostics(r).next().unwrap();
+            assert_eq!(msg.tick, 7);
+            assert!(
+                msg.text.ends_with("7.0 ns 7 7.000000 [top] (prop.sv:5) -3"),
+                "{msg:?}"
+            );
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -488,6 +517,9 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "logic signed s; assert property (@(posedge c) s == 1);",
         "logic signed s; assert property (@(posedge c) $past(s) === 1);",
         "assert property (@(posedge c) d) else d<=1;",
+        "assert property (@(posedge c) d) else $error($time(2));",
+        "assert property (@(posedge c) d) else $error($random);",
+        "assert property (@(posedge c) d) else $error(d);",
         "assert property (@(posedge c) d) else n=1;",
         "assert property (@(posedge c) d) else d=1; always_ff @(posedge c) d<=0;",
         "q: assert property (@(posedge c) d); q: assert property (@(posedge c) d);",

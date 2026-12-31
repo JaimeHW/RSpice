@@ -765,10 +765,21 @@ pub(crate) fn time_query<E: DigitalEnvironment + ?Sized>(
     time_scale: crate::time_scale::ModuleTimeScale,
     query: super::super::digital::DigitalTimeQuery,
 ) -> Result<DigitalScalar, DigitalEvalError> {
-    use super::super::digital::DigitalTimeQuery;
     let clock = environment
         .read_clock()
         .ok_or(DigitalEvalError::ClockUnavailable)?;
+    clock_value(clock, plan, time_scale, query)
+}
+
+/// Resolve a simulator time query in the declaring scope, including a
+/// deferred diagnostic with no active procedural environment.
+pub fn clock_value(
+    clock: super::DigitalClock,
+    plan: &CanonicalDigitalPlan,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    query: super::super::digital::DigitalTimeQuery,
+) -> Result<DigitalScalar, DigitalEvalError> {
+    use super::super::digital::DigitalTimeQuery;
     if !clock.absolute_seconds.is_finite() || clock.absolute_seconds < 0.0 {
         return Err(DigitalEvalError::InvalidClock);
     }

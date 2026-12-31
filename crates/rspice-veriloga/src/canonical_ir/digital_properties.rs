@@ -63,14 +63,25 @@ pub enum PropertyOp {
     CaseEqual,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Resolve literal arguments at elaboration and time functions only
+/// on failure, in the same scope as the executing assertion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PropertyArgument {
+    Literal(SmolStr),
+    Empty,
+    Bits(super::digital_value::FourStateValue, bool),
+    Real(f64),
+    Time(super::digital::DigitalTimeQuery),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PropertyFailure {
-    Error(SmolStr),
+    Error(Vec<PropertyArgument>),
     Assign(DigitalSignalId, bool),
     Silent,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DigitalProperty {
     /// In simulation an assumption is checked like an assertion. It is
     /// never a constraint on the values driven by the design.
@@ -128,6 +139,13 @@ impl DigitalProperty {
             .any(|op| matches!(op,PropertyOp::Read(_,sample) if *sample!=Sample::Current))
         {
             return Err("disable iff requires live, unsampled operands");
+        }
+        if let PropertyFailure::Error(args) = &self.failure
+            && args
+                .iter()
+                .any(|arg| matches!(arg,PropertyArgument::Real(v) if !v.is_finite()))
+        {
+            return Err("invalid real in assertion diagnostic");
         }
         if let PropertyFailure::Assign(id, _) = self.failure {
             let s = signal(id)?;

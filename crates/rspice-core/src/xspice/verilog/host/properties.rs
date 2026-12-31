@@ -561,7 +561,15 @@ impl Properties {
         for failure in self.failures.drain(..) {
             let property = &plan.properties[failure.property];
             match &property.failure {
-                PropertyFailure::Error(message) => {
+                PropertyFailure::Error(args) => {
+                    let scope = &plan.scopes[property.scope.index()];
+                    let message =
+                        effects
+                            .property_message(plan, scope, args, clock)
+                            .map_err(|error| DigitalRunError::Evaluation {
+                                process: scope.path.to_string(),
+                                error,
+                            })?;
                     let detail = format!(
                         "failed at tick {}, sample {} (attempt {} from tick {}, sampled result {}{}){}{}",
                         clock.tick,

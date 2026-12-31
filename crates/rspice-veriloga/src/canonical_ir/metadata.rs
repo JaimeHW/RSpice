@@ -398,7 +398,8 @@ use smol_str::SmolStr;
 /// Version 284 checks stateful operations in all analog function declarations.
 /// Version 285 binds concurrent assertions to their selected generate scopes.
 /// Version 286 preserves simulation checks for concurrent assumptions.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 286;
+/// Version 287 retains time queries and typed arguments for deferred property diagnostics.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 287;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

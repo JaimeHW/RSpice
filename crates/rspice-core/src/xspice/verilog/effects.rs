@@ -821,6 +821,65 @@ impl HdlEffects {
         });
     }
 
+    /// A delayed implication reports the failure edge, not the edge
+    /// that launched the attempt. Honor the live $timeformat settings.
+    #[cold]
+    pub(super) fn property_message(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        scope: &rspice_veriloga::canonical_ir::digital::DigitalScope,
+        args: &[rspice_veriloga::canonical_ir::digital_properties::PropertyArgument],
+        clock: DigitalClock,
+    ) -> Result<String, DigitalEvalError> {
+        use rspice_veriloga::canonical_ir::digital_eval::clock_value;
+        use rspice_veriloga::canonical_ir::digital_properties::PropertyArgument as Arg;
+        let scale = scope.time_scale;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(match arg {
+                Arg::Bits(bits, _) => DigitalScalar::FourState(bits.clone()),
+                Arg::Real(v) => DigitalScalar::Real(*v),
+                Arg::Time(query) => clock_value(clock, plan, scale, *query)?,
+                Arg::Empty | Arg::Literal(_) => continue,
+            });
+        }
+        let mut values = values.iter();
+        let decimals = scale
+            .unit_exponent()
+            .saturating_sub(scale.precision_exponent())
+            .max(0)
+            .unsigned_abs();
+        let args: Vec<_> = args
+            .iter()
+            .map(|arg| match arg {
+                Arg::Empty => FormatArgument::Empty,
+                Arg::Literal(text) => FormatArgument::Literal(text),
+                _ => {
+                    let value = values.next().expect("one value per numeric argument");
+                    match arg {
+                        Arg::Time(_) if matches!(value, DigitalScalar::Real(_)) => {
+                            FormatArgument::RealTime(value, decimals)
+                        }
+                        _ => FormatArgument::Value(
+                            value,
+                            matches!(arg, Arg::Bits(_, true) | Arg::Real(_)),
+                        ),
+                    }
+                }
+            })
+            .collect();
+        Ok(format::format(
+            &args,
+            &FormatContext {
+                radix: DigitalRadix::Decimal,
+                scope: &scope.path,
+                module: &scope.module,
+                time_unit: scale.unit_exponent(),
+                time_format: &self.time_format,
+            },
+        ))
+    }
+
     /// Record in the same journal as immediate assertions so a rejected
     /// coupled trial cannot leak diagnostics or increment accepted counts.
     pub(super) fn report_property(

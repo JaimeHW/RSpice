@@ -13,7 +13,6 @@ struct Context<'a> {
     signals: &'a [DigitalSignal],
     owner: &'a DigitalScope,
     constants: &'a ResolvedConstants,
-    precision: i8,
 }
 
 fn refuse(span: Span, reason: &str) -> Error {
@@ -226,16 +225,53 @@ impl Context<'_> {
         match action {
             DigitalStatement::Null(_) => Ok(PropertyFailure::Silent),
             DigitalStatement::SystemTask(task) if task.name == "$error" => {
-                let text = elaboration_tasks::format_message(
-                    task,
-                    self.constants,
-                    &self.owner.path,
-                    &self.owner.module,
-                    self.owner.time_scale,
-                    self.precision,
-                )
-                .map_err(|_| refuse(task.span, "$error action requires constant arguments"))?;
-                Ok(PropertyFailure::Error(text.into()))
+                use crate::canonical_ir::digital::DigitalTimeQuery;
+                use crate::canonical_ir::digital_eval::DigitalScalar;
+                use crate::canonical_ir::digital_properties::PropertyArgument as Arg;
+                let mut args = Vec::with_capacity(task.args.len());
+                for expr in &task.args {
+                    let unsupported = || {
+                        refuse(
+                            expr.span(),
+                            "$error action requires constants or a time query",
+                        )
+                    };
+                    if let Expression::SystemFunction(f) = expr
+                        && let Some(query) = DigitalTimeQuery::from_name(&f.name)
+                    {
+                        if !f.args.is_empty() {
+                            return Err(unsupported());
+                        }
+                        args.push(Arg::Time(query));
+                        continue;
+                    }
+                    let arg = match expr {
+                        Expression::StringLit(s) => Arg::Literal(s.value.clone()),
+                        Expression::NullArgument(_) => Arg::Empty,
+                        _ => {
+                            let (value, signed) = constants::constant_value(
+                                expr,
+                                self.constants,
+                                self.owner.time_scale,
+                                None,
+                                super::Context::SELF_DETERMINED,
+                                None,
+                            )
+                            .ok_or_else(unsupported)?;
+                            match value {
+                                DigitalScalar::FourState(v) => Arg::Bits(v, signed),
+                                DigitalScalar::Integer(v) => Arg::Bits(
+                                    FourStateValue::from_integer(32, i128::from(v)),
+                                    signed,
+                                ),
+                                DigitalScalar::Real(v) if v.is_finite() => Arg::Real(v),
+                                _ => return Err(unsupported()),
+                            }
+                        }
+                    };
+                    args.push(arg);
+                }
+                Ok(PropertyFailure::Error(args))
             }
             DigitalStatement::BlockingAssign(assign)
                 if matches!(stmt, DigitalStatement::BlockingAssign(_))
@@ -274,14 +310,12 @@ pub(super) fn lower(
     scope: &HashMap<&str, DigitalSignalId>,
     signals: &[DigitalSignal],
     constants: &ResolvedConstants,
-    precision: i8,
 ) -> Result<DigitalProperty, Error> {
     let context = Context {
         scope,
         signals,
         owner,
         constants,
-        precision,
     };
     let clock = context.signal(&decl.clock)?;
     let mut antecedent = Vec::new();
@@ -308,7 +342,7 @@ pub(super) fn lower(
         .as_ref()
         .map(|s| context.failure(s))
         .transpose()?
-        .unwrap_or_else(|| PropertyFailure::Error("".into()));
+        .unwrap_or_else(|| PropertyFailure::Error(Vec::new()));
     Ok(DigitalProperty {
         assumption: decl.assumption,
         scope: owner.id,

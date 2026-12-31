@@ -91,6 +91,7 @@ use analog_samples::AnalogReadPlan;
 pub mod checkpoint;
 #[path = "digital_eval_operands.rs"]
 pub(crate) mod operands;
+pub use operands::clock_value;
 use operands::{DigitalOperands, OperandRef};
 
 // ============================================================================

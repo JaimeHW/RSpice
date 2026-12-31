@@ -1256,7 +1256,6 @@ fn lower_with_analog_variables(
                     scope,
                     &signals,
                     constants,
-                    timing.precision_exponent,
                 )
                 .map_err(|diagnostic| vec![diagnostic])?,
             );
