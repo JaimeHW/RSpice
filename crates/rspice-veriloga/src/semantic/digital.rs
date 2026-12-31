@@ -1097,6 +1097,12 @@ impl SemanticAnalyzer {
             .map(|(position, signal)| (signal.name.clone(), position))
             .collect();
 
+        for name in module.signed_implicit_ports() {
+            if let Some(&id) = index.get(name) {
+                signals[id].signedness = Signedness::Signed;
+            }
+        }
+
         // Clockvars have the type of the instance's sampled or driven signal.
         // Shape them before checking selections and expression sizing.
         for input in module.clocking.iter().flat_map(|block| &block.signals) {

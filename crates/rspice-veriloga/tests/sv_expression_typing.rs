@@ -177,6 +177,39 @@ fn for_variables_require_a_data_type_even_with_var() {
 }
 
 #[test]
+fn widening_non_ansi_outputs_uses_signing_from_either_declaration() {
+    for declarations in [
+        "output signed x; output y,z; reg x,z; reg signed y;",
+        "reg x,z; reg signed y; output signed x; output y,z;",
+    ] {
+        let source = format!(
+            "module m(x,y,z);
+             {declarations}
+             logic [1:0] a,b,c;
+             initial begin x=1; y=1; z=1; a=x; b=y; c=z; end
+             endmodule"
+        );
+        assert_eq!(execute(&source, ["a", "b", "c"]), ["11", "11", "01"]);
+    }
+}
+
+#[test]
+fn hierarchical_reads_keep_the_merged_output_sign() {
+    let source = "module child(x,y,z);
+        output signed x;
+        output y,z;
+        reg x=1'b1, z=1'b1;
+        reg signed y=1'b1;
+    endmodule
+    module m;
+        child u();
+        logic [1:0] a,b,c;
+        initial begin a=u.x; b=u.y; c=u.z; end
+    endmodule";
+    assert_eq!(execute(source, ["a", "b", "c"]), ["11", "11", "01"]);
+}
+
+#[test]
 fn specialized_child_keeps_the_operand_types_and_product_width() {
     let source = "module leaf #(parameter W=4) ();
         logic signed [W-1:0] a;

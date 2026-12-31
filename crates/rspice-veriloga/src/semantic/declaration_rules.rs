@@ -11,6 +11,20 @@ use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashMap;
 
+impl Module {
+    /// IEEE 1364 section 12.3.3. A non-ANSI port is signed when either
+    /// declaration says signed. Apply it per name: the same wire or variable
+    /// declaration can complete several ports with different signs.
+    pub(crate) fn signed_implicit_ports(&self) -> impl Iterator<Item = &SmolStr> {
+        self.port_declarations
+            .iter()
+            .filter(|port| {
+                port.net_type.is_none() && port.discipline.is_none() && port.signedness.is_signed()
+            })
+            .flat_map(|port| &port.names)
+    }
+}
+
 /// What the second declaration of a port says about its range.
 enum Redeclared {
     /// A net or `reg`, with its range or none.

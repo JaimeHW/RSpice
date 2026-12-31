@@ -235,6 +235,8 @@ struct Frame {
     specialization: Vec<(usize, String)>,
     instances: HashMap<SmolStr, usize>,
     root_members: HashSet<SmolStr>,
+    /// Indexed once for all hierarchical imports from this occurrence.
+    signed_ports: HashSet<SmolStr>,
     /// Concrete targets, in interface declaration order.
     interfaces: Vec<interfaces::Binding>,
     physical: Option<(Module, super::node_vectors::PhysicalNodes)>,
@@ -251,6 +253,7 @@ impl Frame {
             .map(|(index, item)| (item.name.clone(), index))
             .collect();
         let root_members = source.declared_names();
+        let signed_ports = source.signed_implicit_ports().cloned().collect();
         let instance_name = source.name.clone();
         Self {
             source,
@@ -262,6 +265,7 @@ impl Frame {
             specialization: Vec::new(),
             instances,
             root_members,
+            signed_ports,
             interfaces: Vec::new(),
             physical: None,
             top_level: None,

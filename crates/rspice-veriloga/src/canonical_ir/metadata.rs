@@ -372,7 +372,8 @@ use smol_str::SmolStr;
 /// Version 258 preserves omitted event argument slots during lowering.
 /// Version 259 checks enum identity across unpacked array assignments.
 /// Version 260 preserves enum identity for packed aggregate fields.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 260;
+/// Version 261 merges non-ANSI port signing for type queries and storage.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 261;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

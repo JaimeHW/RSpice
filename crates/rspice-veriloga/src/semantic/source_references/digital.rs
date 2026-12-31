@@ -101,6 +101,13 @@ impl Resolver {
                 span,
             })
         };
+        let signedness = |declared: Signedness| {
+            if declared.is_signed() || self.frames[target].signed_ports.contains(name) {
+                Signedness::Signed
+            } else {
+                Signedness::Unsigned
+            }
+        };
         let mut borrowed = None;
         for net in &source.digital_nets {
             if let Some(item) = net.items.iter().find(|item| item.name == *name) {
@@ -109,7 +116,7 @@ impl Resolver {
                 borrowed = Some(Borrowed::Net(DigitalNetDecl {
                     nettype: None,
                     kind: net.kind,
-                    signedness: net.signedness,
+                    signedness: signedness(net.signedness),
                     range: close_range(&net.range)?,
                     items: vec![close_item(item)?],
                     span,
@@ -126,7 +133,7 @@ impl Resolver {
                         local_packed: variable.local_packed.clone(),
                         const_lifetime: variable.const_lifetime,
                         kind: variable.kind,
-                        signedness: variable.signedness,
+                        signedness: signedness(variable.signedness),
                         range: close_range(&variable.range)?,
                         items: vec![close_item(item)?],
                         span,

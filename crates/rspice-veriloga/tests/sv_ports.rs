@@ -43,6 +43,22 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn non_ansi_port_signing_is_per_name_and_independent_of_declaration_order() {
+    let ports = "output signed x; output y; output z; output unsigned u; output signed v;";
+    let wire = "wire x=1, z=1; wire signed y=1, u=1; wire unsigned v=1;";
+    let variable = "logic x,z; logic signed y,u; logic unsigned v;";
+    for storage in [wire, variable] {
+        for declarations in [format!("{ports} {storage}"), format!("{storage} {ports}")] {
+            let src = format!("module top(x,y,z,u,v); {declarations} endmodule");
+            let plan = compile(&src).unwrap_or_else(|err| panic!("{src}: {err}"));
+            for pin in ["x", "y", "z", "u", "v"] {
+                assert_eq!(signal(&plan, pin).signed, pin != "z", "{src}: {pin}");
+            }
+        }
+    }
+}
+
+#[test]
 fn input_defaults_require_sv_ansi_constants_and_never_hide_bad_connections() {
     for src in [
         "module leaf(input logic d=q); logic q; endmodule module top; leaf u(1'b1); endmodule",

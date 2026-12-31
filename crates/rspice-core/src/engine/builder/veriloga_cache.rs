@@ -653,7 +653,8 @@ use super::*;
 // Version 244 preserves omitted event argument slots during lowering.
 // Version 245 checks enum identity across unpacked array assignments.
 // Version 246 preserves enum identity for packed aggregate fields.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 246;
+// Version 247 merges non-ANSI port signing for type queries and storage.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 247;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

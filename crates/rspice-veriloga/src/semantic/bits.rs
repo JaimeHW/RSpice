@@ -296,6 +296,11 @@ impl ObjectTypes {
                 }
             }
         }
+        for name in module.signed_implicit_ports() {
+            if let Some(object) = types.get_mut(name) {
+                object.signed = true;
+            }
+        }
         // An input variable has an implicit driver, including when its
         // variable declaration was supplied separately from the port.
         for port in &module.port_declarations {
