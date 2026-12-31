@@ -557,6 +557,50 @@ endmodule"#;
 }
 
 #[test]
+fn readmem_default_order_for_descending_memories_is_unchanged_by_compatibility() {
+    let source = r#"module t;
+  reg [3:0] mem[2:1], q[0:1];
+  integer fd;
+  initial begin
+    fd=$fopen("r.mem","w");
+    $fdisplay(fd,"0 1");
+    $fclose(fd);
+    $readmemh("r.mem",mem);
+    $display("%h%h",mem[1],mem[2]);
+    $readmemh("r.mem",mem,1);
+    $readmemh("r.mem",mem,2,1);
+    $display("%h%h",mem[1],mem[2]);
+    $readmemh("r.mem",q);
+    $readmemb("r.mem",mem);
+  end
+endmodule"#;
+    for icarus_extensions in [true, false] {
+        let report = testbench(
+            &[("read.v", source)],
+            &HdlTestbenchOptions {
+                icarus_extensions,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "01\n10\n");
+        let lines: Vec<_> = report
+            .records
+            .iter()
+            .filter(|m| matches!(m.stream, HdlStream::Diagnostic { .. }))
+            .map(|m| m.origin.line)
+            .collect();
+        assert_eq!(
+            lines,
+            if icarus_extensions {
+                vec![8, 10, 14]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+#[test]
 fn short_binary_scan_reports_only_partial_fields_in_compatibility_mode() {
     let source = r#"module t;
   reg [63:0] data;

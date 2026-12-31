@@ -690,6 +690,14 @@ impl HdlEffects {
                 return Ok(());
             }
         };
+        if self.config.icarus_compatibility && bounds.0 > bounds.1 && finish.is_none() {
+            self.warn(
+                plan,
+                site,
+                clock,
+                "implicit range on a descending memory uses IEEE 1364-2005 ascending address order",
+            );
+        }
         let options = self.config.files.clone();
         let text = match options
             .resolve_read(&name)
