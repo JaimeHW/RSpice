@@ -597,6 +597,7 @@ pub struct VmContext {
     /// Exact open endpoint of the next timer interval. Recovered from the
     /// accepted checkpoint time, never advanced by a speculative evaluation.
     pub(crate) timer_accepted_time: f64,
+    pub(crate) timer_firings: TimerFirings,
     /// Whether this evaluation defers the analog events it finds
     /// ([`EVENT_DEFER`]), whether it found one ([`EVENT_DEFERRED`]), and
     /// whether it reads the operators already solved at this point ([`EVENT_SAMPLE`]).
@@ -696,6 +697,7 @@ impl Clone for VmContext {
             zi_filters,
             timer_event_bound,
             timer_accepted_time,
+            timer_firings,
             event_deferral,
             event_pass,
             event_lane_after,
@@ -763,6 +765,7 @@ impl Clone for VmContext {
             zi_filters: zi_filters.clone(),
             timer_event_bound: timer_event_bound.clone(),
             timer_accepted_time: timer_accepted_time.clone(),
+            timer_firings: timer_firings.clone(),
             event_deferral: event_deferral.clone(),
             event_pass: event_pass.clone(),
             event_lane_after: event_lane_after.clone(),
@@ -833,6 +836,7 @@ impl Clone for VmContext {
             zi_filters,
             timer_event_bound,
             timer_accepted_time,
+            timer_firings,
             event_deferral,
             event_pass,
             event_lane_after,
@@ -908,6 +912,7 @@ impl Clone for VmContext {
         self.zi_filters.clone_from(zi_filters);
         self.timer_event_bound.clone_from(timer_event_bound);
         self.timer_accepted_time.clone_from(timer_accepted_time);
+        self.timer_firings.clone_from(timer_firings);
         self.event_deferral.clone_from(event_deferral);
         self.event_pass.clone_from(event_pass);
         self.event_lane_after.clone_from(event_lane_after);
@@ -917,6 +922,72 @@ impl Clone for VmContext {
         self.accepted_event_step.clone_from(accepted_event_step);
         self.host_input_step_origin
             .clone_from(host_input_step_origin);
+    }
+}
+
+/// Eligibility is established by the left-limit solve. A deferred event may
+/// change a later timer's inputs, but cannot retroactively arm or cancel an
+/// occurrence in the interval just solved. The first word keeps common models
+/// allocation-free. Only modules with more than 64 sites need extra words.
+/// No bits survive into the next solve or belong in an accepted checkpoint.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TimerFirings {
+    first: u64,
+    extra: Box<[u64]>,
+    sites: usize,
+    /// Immutable module facts and host resolution survive trial resets.
+    pub(crate) live_enables: Option<std::sync::Arc<Vec<bool>>>,
+    pub(crate) step_floor: f64,
+}
+
+impl TimerFirings {
+    pub(crate) fn configure(&mut self, sites: usize) {
+        self.sites = sites;
+        self.extra = vec![0; sites.div_ceil(64).saturating_sub(1)].into_boxed_slice();
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.first = 0;
+        self.extra.fill(0);
+    }
+
+    #[inline]
+    pub(crate) fn gate(
+        &mut self,
+        deferral: &mut u8,
+        site: usize,
+        fired: f64,
+    ) -> Result<f64, VmError> {
+        if *deferral == 0 {
+            return Ok(fired);
+        }
+        if site >= self.sites {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "timer slot {site} is outside the module's {} timer sites",
+                self.sites
+            )));
+        }
+        let word = site / 64;
+        let mask = 1_u64 << (site % 64);
+        let fired = if *deferral & EVENT_SAMPLE != 0 {
+            let bits = if word == 0 {
+                self.first
+            } else {
+                self.extra[word - 1]
+            };
+            f64::from(bits & mask != 0)
+        } else {
+            if fired != 0.0 && *deferral & EVENT_DEFER != 0 {
+                if word == 0 {
+                    self.first |= mask;
+                } else {
+                    self.extra[word - 1] |= mask;
+                }
+            }
+            fired
+        };
+        Ok(gate_analog_event(deferral, fired))
     }
 }
 
@@ -1044,6 +1115,7 @@ impl Default for VmContext {
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
             timer_accepted_time: 0.0,
+            timer_firings: TimerFirings::default(),
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
@@ -1177,6 +1249,7 @@ impl VmContext {
     pub(crate) fn discard_trial_candidate(&mut self) {
         self.numerical_evaluation_valid = false;
         self.event_deferral = 0;
+        self.timer_firings.clear();
         self.event_lane_after.clear();
         self.event_integrals.clear();
         self.event_lane_stepped = false;
@@ -1374,6 +1447,7 @@ impl VmContext {
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
             timer_accepted_time: 0.0,
+            timer_firings: TimerFirings::default(),
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
@@ -1880,6 +1954,7 @@ impl VmContext {
         let arrival = self.delay_step_arrives();
         self.accepted_event_step = (lane_stepped || arrival).then_some(time);
         self.timer_accepted_time = time;
+        self.timer_firings.clear();
         self.apply_event_integrals();
         for index in 0..self.state_candidate_valid.len() {
             match self.state_candidate_valid[index] {
@@ -2414,6 +2489,7 @@ impl VmContext {
         self.analysis_final_step = false;
         self.timer_event_bound = checkpoint.timer_event_bound.unwrap_or(f64::INFINITY);
         self.timer_accepted_time = checkpoint.time;
+        self.timer_firings.clear();
         self.accepted_event_step = checkpoint.accepted_event_step;
         // Only the model's accepted event belongs to the checkpoint. The
         // host will supply any discrete step for the resumed interval.
@@ -2499,6 +2575,7 @@ impl VmContext {
         self.analysis_final_step = false;
         self.timer_event_bound = f64::INFINITY;
         self.timer_accepted_time = 0.0;
+        self.timer_firings.clear();
         self.accepted_event_step = None;
         self.host_input_step_origin = None;
         self.event_newton_retry = None;
@@ -2653,6 +2730,9 @@ impl VmContext {
             for &slot in &self.event_slots.continuation {
                 self.evaluation_state_inputs[slot] = 1.0;
             }
+        }
+        if !sample {
+            self.timer_firings.clear();
         }
         self.event_deferral = if sample {
             EVENT_SAMPLE
@@ -3048,7 +3128,7 @@ impl VmContext {
                 context.cross_detectors,
                 context.laplace_filters,
                 context.zi_filters,
-                context.timer_event_bound,
+                (&context.timer_firings, context.timer_event_bound),
                 context.event_lane_after,
                 context.event_integrals,
             )

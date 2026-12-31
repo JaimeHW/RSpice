@@ -31,6 +31,9 @@ pub(super) struct InPlaceSteps {
     transitions: bool,
     /// Some `zi_*` sample can have no duration.
     samples: bool,
+    /// Sites where the enable can change between two accepted points even
+    /// if no analog or digital event updates a held input in the meantime.
+    pub(super) live_timer_enables: Option<std::sync::Arc<Vec<bool>>>,
     /// For each delay, every definition must establish the same hold.
     sampled_inputs: std::collections::BTreeMap<usize, bool>,
 }
@@ -486,7 +489,21 @@ impl Scan<'_> {
             // An event found in a trial does not fire in it, and small-signal
             // noise adds nothing to it.
             CrossState(_) => return zero(path, 5),
-            AboveState(_) | TimerState(_) => return zero(path, 4),
+            AboveState(_) => return zero(path, 4),
+            TimerState(site) => {
+                if path.stack.last()?.motion > Motion::Held {
+                    let sites = std::sync::Arc::make_mut(
+                        self.found
+                            .live_timer_enables
+                            .get_or_insert_with(Default::default),
+                    );
+                    if sites.len() <= *site {
+                        sites.resize(*site + 1, false);
+                    }
+                    sites[*site] = true;
+                }
+                return zero(path, 4);
+            }
             WhiteNoise => return zero(path, 1),
             FlickerNoise => return zero(path, 2),
             PushVariableDyn(read) => {

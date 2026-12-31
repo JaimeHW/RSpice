@@ -56,7 +56,8 @@ use std::sync::OnceLock;
 /// timer endpoint through the evaluation context.
 // Version 25 encodes AC readbacks and tangent product helper calls.
 // Version 26 keeps disabled integrators out of the history update path.
-const STORED_IMAGE_FORMAT: u32 = 26;
+// Version 27 supplies the per-site timer firing set in EvalContext.
+const STORED_IMAGE_FORMAT: u32 = 27;
 
 /// A compiled native image another process can install.
 ///

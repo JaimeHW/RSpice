@@ -291,6 +291,109 @@ fn sampled_currents(body: &str) -> [f64; 3] {
 }
 
 #[test]
+fn deferred_timer_eligibility_belongs_to_the_incoming_trial() {
+    let gate = "@(timer(1.125)) en=1;";
+    let clock = "@(timer(1,1,0,en)) begin ticks=ticks+1; fired=$abstime; end
+                 @(timer(1,0,0,en)) missed=missed+1;
+                 @(timer(1,-1,0,en)) missed=missed+1;";
+    for events in [format!("{gate} {clock}"), format!("{clock} {gate}")] {
+        let model = DeviceFixture::compile(&format!(
+            "module gated(p,n); inout p,n; electrical p,n;
+             integer en,ticks,missed; real fired;
+             analog begin {events} I(p,n)<+ticks; end endmodule"
+        ));
+        let mut device = model.device("A", &[1, 0]);
+        evaluate(&mut device, 0.0, 0.0);
+        device.advance_state();
+        assert_eq!(device.try_transient_event_time().unwrap(), Some(1.125));
+        for (time, count, next) in [
+            (1.125, 0.0, 2.0),
+            (1.25, 0.0, 2.0),
+            (2.0, 1.0, 3.0),
+            (2.125, 1.0, 3.0),
+        ] {
+            let saved = device.checkpoint_state().unwrap();
+            let mut resumed = model.device("A", &[1, 0]);
+            resumed.validate_checkpoint_state(&saved).unwrap();
+            resumed.apply_validated_checkpoint_state(&saved);
+            // A rejected long trial can cover a later eligible tick. Neither
+            // its event image nor another Newton evaluation may leak through.
+            evaluate(&mut resumed, 3.0, 3.0 - saved.accepted.time);
+            for current in [&mut device, &mut resumed] {
+                for _ in 0..2 {
+                    let left = evaluate(current, time, time - saved.accepted.time);
+                    assert_eq!(left, if time <= 2.0 { 0.0 } else { 1.0 });
+                    assert_eq!(current.variable_after_events("ticks"), Some(count));
+                    assert_eq!(current.variable_after_events("missed"), Some(0.0));
+                    assert_eq!(current.variable_after_events("fired"), Some(count * 2.0));
+                }
+                current.advance_state();
+                assert_eq!(current.try_transient_event_time().unwrap(), Some(next));
+            }
+            assert_eq!(
+                device.checkpoint_state().unwrap().to_words(),
+                resumed.checkpoint_state().unwrap().to_words()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_invalid_timer_site_is_rejected_before_sizing_the_trial() {
+    use rspice_veriloga::codegen::{AssignmentStep, Instruction};
+    let mut model = DeviceFixture::compile(
+        "module clock(p,n); inout p,n; electrical p,n; integer ticks;
+         analog begin @(timer(1,1,0,V(p)>0)) ticks=ticks+1; I(p,n)<+ticks; end endmodule",
+    );
+    let site = model
+        .model
+        .assignment_steps
+        .iter_mut()
+        .find_map(|step| {
+            let AssignmentStep::Assign(assignment) = step else {
+                return None;
+            };
+            assignment.program.instructions.iter_mut().find_map(|op| {
+                if let Instruction::TimerState(site) = op {
+                    Some(site)
+                } else {
+                    None
+                }
+            })
+        })
+        .expect("the emitted timer site");
+    *site = usize::MAX;
+    let Err(error) = model.try_device("A", &[1, 0]) else {
+        panic!("a malformed timer slot was accepted");
+    };
+    assert!(error.to_string().contains("timer slot"), "{error}");
+}
+
+#[test]
+fn coincident_timers_use_the_same_enable_sample_even_across_slot_words() {
+    // Guard both edges. Disabling an eligible timer cannot cancel it, and
+    // enabling an ineligible one cannot retroactively fire it.
+    let fillers = "@(timer(4)) ticks=ticks+1;\n".repeat(64);
+    let model = DeviceFixture::compile(&format!(
+        "module gated(p,n); inout p,n; electrical p,n; integer en,ticks;
+         analog begin
+             @(timer(1)) en=1;
+             {fillers}
+             @(timer(1,0,0,!en)) ticks=ticks+1;
+             @(timer(1,0,0,en)) ticks=ticks+10;
+             I(p,n)<+ticks;
+         end endmodule"
+    ));
+    let mut device = model.device("A", &[1, 0]);
+    evaluate(&mut device, 0.0, 0.0);
+    device.advance_state();
+    evaluate(&mut device, 1.0, 1.0);
+    device.advance_state();
+    assert_eq!(device.variable("ticks"), Some(1.0));
+    assert_eq!(device.try_transient_event_time().unwrap(), Some(4.0));
+}
+
+#[test]
 fn a_timer_can_book_its_successor_before_the_next_solve() {
     for origin in [0.0, 4e-9] {
         let model = DeviceFixture::compile(&format!(

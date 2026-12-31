@@ -3967,7 +3967,7 @@ impl MixedSignalHost {
         } else {
             0.0
         };
-        if self.analog.has_sampled_filters() {
+        if self.analog.has_sampled_filters() || self.analog.has_timers() {
             let floor = self.analog_step_floor;
             self.analog_device_mut().set_analog_step_floor(floor);
         }

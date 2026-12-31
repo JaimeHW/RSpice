@@ -42,6 +42,39 @@ pub(crate) fn timer_event_evaluation(
     (if fired { 1.0 } else { 0.0 }, next_event)
 }
 
+/// A continuous enable may turn on and off entirely inside one trial.
+/// Sample it at the nominal deadline even when it is currently off. Held
+/// inputs use ordinary event rearming. An inactive clock faster than the
+/// solver can resolve must not pace the rest of the analysis at its floor.
+#[inline]
+pub(crate) fn timer_site_evaluation(
+    [start, period, tolerance, enable]: [f64; 4],
+    site: usize,
+    timers: Option<&super::context::TimerFirings>,
+    time: f64,
+    timestep: f64,
+    accepted_time: f64,
+) -> (f64, Option<f64>) {
+    let observe = enable == 0.0
+        && timers.is_some_and(|timers| {
+            (period <= 0.0 || period >= timers.step_floor)
+                && timers
+                    .live_enables
+                    .as_ref()
+                    .is_some_and(|sites| sites.get(site) == Some(&true))
+        });
+    let (fired, next) = timer_event_evaluation(
+        start,
+        period,
+        tolerance,
+        if observe { 1.0 } else { enable },
+        time,
+        timestep,
+        accepted_time,
+    );
+    (if observe { 0.0 } else { fired }, next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CrossDetector, DelayBuffer, SlewFilter, TransitionFilter, timer_event_evaluation};

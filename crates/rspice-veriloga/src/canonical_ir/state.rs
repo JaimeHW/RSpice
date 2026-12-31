@@ -98,11 +98,9 @@ pub enum CanonicalStateFamily {
     LaplaceFilter,
     /// `zi_filters` — the frozen definition plus sampled input/output history.
     ZiFilter,
-    /// The module's single `timer_event_bound`. Timer sites are numbered so
-    /// that the operators can be told apart and so that a lowering can address
-    /// one, but there is no per-slot record: every `timer` in a module
-    /// contributes to one earliest-event bound, and the runtime's `TimerState`
-    /// instruction ignores the id it carries.
+    /// Each timer site owns one pending bit for replay of the trial's
+    /// incoming events. The accepted state only needs the module's earliest
+    /// deadline and the exact open endpoint of the next interval.
     TimerEvent,
     /// `CompiledModel::lookup_tables` — compiled read-only data, not accepted
     /// state, and never checkpointed. Here because `$table_model` is addressed

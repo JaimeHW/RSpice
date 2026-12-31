@@ -368,7 +368,8 @@ use smol_str::SmolStr;
 /// Version 254 preserves the exact HDL names of converter supply ports.
 /// Version 255 retains enum types for non-ANSI routine parameters and results.
 /// Version 256 checks explicit and named loop variable types.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 256;
+/// Version 257 samples incoming timer enables before replaying deferred events.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 257;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

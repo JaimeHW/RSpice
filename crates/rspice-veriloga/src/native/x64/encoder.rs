@@ -1285,6 +1285,7 @@ mod tests {
             state_integration: std::ptr::null(),
             gear_derivatives: std::ptr::null(),
             timer_accepted_time: 0.0,
+            timer_firings: std::ptr::null_mut(),
             evaluation_state_inputs: std::ptr::null(),
             evaluation_state_inputs_len: 0,
             analog_occurrences: std::ptr::null_mut(),

@@ -128,6 +128,9 @@ struct RuntimeStateLayout {
     max_transition_filter: Option<usize>,
     max_slew_filter: Option<usize>,
     max_cross_detector: Option<usize>,
+    max_timer: Option<usize>,
+    timer_instructions: usize,
+    canonical_timers: std::sync::OnceLock<usize>,
     timer_reads_variables: bool,
     integral_slots: Box<[usize]>,
     integral_resets: Box<[IntegralReset]>,
@@ -148,6 +151,8 @@ impl RuntimeStateLayout {
         let mut max_transition_filter = None;
         let mut max_slew_filter = None;
         let mut max_cross_detector = None;
+        let mut max_timer = None;
+        let mut timer_instructions = 0;
         let mut timer_reads_variables = false;
 
         let mut scan_program = |program: &crate::codegen::BytecodeProgram| {
@@ -193,7 +198,11 @@ impl RuntimeStateLayout {
                     | Instruction::LastCrossingState(idx) => {
                         update_max(&mut max_cross_detector, *idx)
                     }
-                    Instruction::TimerState(_) => has_timer = true,
+                    Instruction::TimerState(site) => {
+                        update_max(&mut max_timer, *site);
+                        timer_instructions += 1;
+                        has_timer = true;
+                    }
                     _ => {}
                 }
             }
@@ -281,6 +290,9 @@ impl RuntimeStateLayout {
             max_transition_filter,
             max_slew_filter,
             max_cross_detector,
+            max_timer,
+            timer_instructions,
+            canonical_timers: std::sync::OnceLock::new(),
             timer_reads_variables,
             integral_slots: integral_slots.into_iter().collect(),
             integral_resets: model
@@ -290,6 +302,28 @@ impl RuntimeStateLayout {
                 .collect(),
             idtmod_slots: idtmod_slots.into_iter().collect(),
         }
+    }
+
+    /// Canonical numbering is dense across executed timer sites. Check the
+    /// emitted upper bound before asking any per-site scan for storage. The
+    /// bytecode-only contract uses the number of emitted instructions.
+    fn timer_sites(&self, artifact: Option<&CanonicalIrArtifact>) -> Result<usize, VmError> {
+        use crate::canonical_ir::{CanonicalStateFamily, CanonicalStateLayout};
+        let Some(last) = self.max_timer else {
+            return Ok(0);
+        };
+        let count = artifact.map_or(self.timer_instructions, |artifact| {
+            *self.canonical_timers.get_or_init(|| {
+                CanonicalStateLayout::from_hir(&artifact.hir)
+                    .family_len(CanonicalStateFamily::TimerEvent)
+            })
+        });
+        if last >= count {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "timer slot {last} is outside the module's {count} timer sites"
+            )));
+        }
+        Ok(count)
     }
 
     fn allocate(&self, context: &mut VmContext, model: &CompiledModel) -> Result<(), VmError> {
@@ -4233,9 +4267,14 @@ impl VerilogADevice {
         context.lookup_tables = model.lookup_tables.clone().into();
         context.laplace_filters = model.laplace_filters.clone();
         context.zi_filters = model.zi_filters.clone();
-        facts
-            .runtime_layout(&model)
-            .allocate(&mut context, &model)?;
+        let layout = facts.runtime_layout(&model);
+        layout.allocate(&mut context, &model)?;
+        let timer_sites = layout.timer_sites(canonical_artifact)?;
+        if timer_sites > 0 {
+            context.timer_firings.configure(timer_sites);
+            context.timer_firings.live_enables =
+                facts.in_place_steps(&model).live_timer_enables.clone();
+        }
 
         #[cfg(feature = "native")]
         let native_model = match canonical_artifact {
@@ -6382,8 +6421,14 @@ impl VerilogADevice {
         !self.context.zi_filters.is_empty()
     }
 
-    /// Publish the solver's minimum step to the sampled filters.
+    /// Whether analog timer sites need to see the solver's step floor.
+    pub fn has_timers(&self) -> bool {
+        self.facts.runtime_layout(&self.model).max_timer.is_some()
+    }
+
+    /// Publish the solver's minimum step to clocks and sampled filters.
     pub fn set_analog_step_floor(&mut self, floor: f64) {
+        self.context.timer_firings.step_floor = floor;
         for filter in &mut self.context.zi_filters {
             filter.set_analog_step_floor(floor);
         }

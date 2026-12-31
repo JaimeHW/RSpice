@@ -2056,7 +2056,7 @@ impl<'a> Vm<'a> {
 
             // TimerState: one-shot or periodic timer event
             // Stack: [start_time, period, time_tol, enable] -> [0 or 1]
-            Instruction::TimerState(_timer_id) => {
+            Instruction::TimerState(timer_id) => {
                 let enable = self.pop()?;
                 let time_tol = self.pop()?;
                 let period = self.pop()?;
@@ -2078,11 +2078,10 @@ impl<'a> Vm<'a> {
                     self.stack.push(0.0);
                     return Ok(());
                 }
-                let (result, next_event) = crate::vm::timer_event_evaluation(
-                    start_time,
-                    period,
-                    time_tol,
-                    enable,
+                let (result, next_event) = crate::vm::timer_site_evaluation(
+                    [start_time, period, time_tol, enable],
+                    *timer_id,
+                    Some(&self.context.timer_firings),
                     self.context.time,
                     self.context.timestep(),
                     self.context.timer_accepted_time,
@@ -2090,7 +2089,11 @@ impl<'a> Vm<'a> {
                 if let Some(next_event) = next_event {
                     self.context.request_timer_event(next_event);
                 }
-                let result = self.context.gate_analog_event(result);
+                let result = self.context.timer_firings.gate(
+                    &mut self.context.event_deferral,
+                    *timer_id,
+                    result,
+                )?;
                 self.stack.push(result);
             }
 

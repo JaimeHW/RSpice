@@ -180,6 +180,108 @@ fn nonconvergence_stops_at_the_veriloga_integration_floor() {
 }
 
 #[test]
+fn gated_timer_callbacks_and_left_limits_are_stable_across_step_sizes() {
+    let gate = "@(timer(1.022n)) enabled=1;";
+    let timers = "@(timer(1.021n,1n,0,enabled)) begin n=n+1; fired=$abstime; end
+                  @(timer(1.021n,0,0,enabled)) n=n+10;
+                  @(timer(1.023n,1n,0,enabled)) begin m=m+1; other=$abstime; end";
+    for (variant, events) in [format!("{gate} {timers}"), format!("{timers} {gate}")]
+        .into_iter()
+        .enumerate()
+    {
+        let model = write_model(
+            &format!("gated_timer_{}_{variant}.va", std::process::id()),
+            &format!(
+                "module gated(q,t,c,u); inout q,t,c,u; electrical q,t,c,u;
+                 integer n,m,enabled; real fired,other;
+                 analog begin {events}
+                    V(q)<+n; V(t)<+fired*1e12; V(c)<+m; V(u)<+other*1e12;
+                 end endmodule"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "gated timer\n.va \"{model}\"\nX1 q t c u gated\n.end\n"
+        ))
+        .unwrap();
+        for max_step in [300e-12, 20e-12, 0.5e-12] {
+            let result = Engine::default().run_tran(&deck, 2.5e-9, max_step).unwrap();
+            let trace = |name: &str| {
+                let index = result
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+                    .unwrap();
+                &result.voltages[index]
+            };
+            for (count, callback, expected) in
+                [("q", "t", &[2021.0][..]), ("c", "u", &[1023.0, 2023.0][..])]
+            {
+                // Check the callback captured in the event body independently
+                // from the first solved point showing the new output value.
+                let (levels, stamps) = (trace(count), trace(callback));
+                let mut hits = 0;
+                for i in 1..result.time.len() {
+                    if levels[i] - levels[i - 1] > 0.5 {
+                        let nominal = expected[hits];
+                        assert!((result.time[i - 1] * 1e12 - nominal).abs() < 1e-8);
+                        assert!((stamps[i] - nominal).abs() < 1e-8);
+                        assert!((levels[i - 1] - hits as f64).abs() < 1e-10);
+                        hits += 1;
+                    }
+                    assert!((levels[i] - hits as f64).abs() < 1e-10);
+                }
+                assert_eq!(
+                    hits,
+                    expected.len(),
+                    "site {count}, maximum step {max_step:e}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
+#[test]
+fn a_live_timer_enable_is_sampled_inside_the_trial_at_each_nominal_deadline() {
+    for (index, gate, expected) in [
+        (0, "V(a)>1.020999 && V(a)<1.021001", 1021.0),
+        (1, "$abstime>2.020999n && $abstime<2.021001n", 2021.0),
+        (2, "V(a)>1.0215", 2021.0),
+    ] {
+        let model = write_model(
+            &format!("live_timer_{}_{index}.va", std::process::id()),
+            &format!(
+                "module gated(a,q,t); inout a,q,t; electrical a,q,t;
+                 integer enabled,n; real fired;
+                 analog begin
+                    enabled={gate};
+                    @(timer(1.021n,1n,0,enabled)) begin n=n+1; fired=$abstime; end
+                    V(q)<+n; V(t)<+fired*1e12;
+                 end endmodule"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "live gate\n.va \"{model}\"\nV1 a 0 pwl(0 0 2.5n 2.5)\nX1 a q t gated\n.end\n"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2.5e-9, 300e-12).unwrap();
+        let _ = std::fs::remove_file(model);
+        for (name, value) in [("q", 1.0), ("t", expected)] {
+            let index = result
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(name))
+                .unwrap();
+            let actual = result.voltages[index].last().unwrap();
+            assert!(
+                (actual - value).abs() < 1e-8,
+                "{gate}: {name}={actual}, expected {value}"
+            );
+        }
+    }
+}
+
+#[test]
 fn analog_timer_near_the_model_floor_lands_without_an_invalid_equalized_step() {
     let model = write_model(
         &format!("floor_timer_{}.va", std::process::id()),

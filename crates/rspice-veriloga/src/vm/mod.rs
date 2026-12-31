@@ -31,7 +31,9 @@ pub use context::{
     terminal_pair_current_index, terminal_pair_current_len,
 };
 #[cfg(feature = "native")]
-pub(crate) use context::{EVENT_SAMPLE, GearDerivatives, gate_analog_event, sample_idtmod};
+pub(crate) use context::{
+    EVENT_SAMPLE, GearDerivatives, TimerFirings, gate_analog_event, sample_idtmod,
+};
 #[cfg(feature = "native")]
 pub(crate) use context::{INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE};
 #[cfg(feature = "native")]
@@ -48,7 +50,7 @@ pub(crate) use executor::{execute_zi_state, execute_zi_state_derivative};
 // caller can build an accepted state for the device's checkpoint writer.
 #[cfg(feature = "native")]
 pub(crate) use charge_ledger::ChargeLedger;
-pub(crate) use filters::timer_event_evaluation;
+pub(crate) use filters::timer_site_evaluation;
 pub use filters::{
     CrossCheckpoint, DelayCheckpoint, DelayConfiguration, PendingTransitionCheckpoint,
     SlewCheckpoint, TransitionAdjustment, TransitionCheckpoint, TransitionSegmentCheckpoint,
