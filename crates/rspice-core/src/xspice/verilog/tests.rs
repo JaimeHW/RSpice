@@ -1610,6 +1610,7 @@ mod checks;
 mod clocking;
 mod defparam;
 mod delays;
+mod expression_oracle;
 mod files;
 mod finals;
 mod hierarchical;
