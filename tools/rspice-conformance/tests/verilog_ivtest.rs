@@ -29,6 +29,55 @@ fn explicit_sv_checks_require_a_live_checkout() {
 }
 
 #[test]
+fn pinned_vcd_comparisons_measure_elapsed_time_including_a_quiet_tail() {
+    use rspice_conformance::suites::verilog::ivtest::judge::{
+        Expectation, ProducedFile, RunEnd, Verdict, judge,
+    };
+    use rspice_conformance::suites::verilog::ivtest::select::Class;
+    let Ok(root) = ivtest_dir() else { return };
+    for name in ["br_gh156.vcd.gold", "dump_memword.vcd", "vcd-dup.vcd.gold"] {
+        let gold = std::fs::read_to_string(root.join("gold").join(name)).unwrap();
+        let compare = |expected: &str, output: &str| {
+            let diff = Expectation::Diff {
+                produced: "test.vcd".into(),
+                gold: expected.into(),
+                skip: 2,
+            };
+            let end = RunEnd::Completed {
+                end: "finish".into(),
+                stdout: String::new(),
+                files: vec![ProducedFile {
+                    path: "test.vcd".into(),
+                    text: output.into(),
+                }],
+            };
+            matches!(judge(Class::Gold, &diff, &end), Verdict::Pass(_))
+        };
+        let check = |other: &str, matches: bool| {
+            assert_eq!(compare(&gold, other), matches, "{name}");
+            assert_eq!(compare(other, &gold), matches, "{name}");
+        };
+        check(&gold, true);
+        let ps = gold.replace("1s", "1ps");
+        check(&ps, false);
+        let mut rescaled = String::new();
+        for line in ps.lines() {
+            if let Some(tick) = line.strip_prefix('#') {
+                rescaled.push_str(&format!(
+                    "#{}",
+                    tick.parse::<u64>().unwrap() * 1_000_000_000_000
+                ));
+            } else {
+                rescaled.push_str(line);
+            }
+            rescaled.push('\n');
+        }
+        check(&rescaled, true);
+        check(&format!("{gold}\n#99\n"), false);
+    }
+}
+
+#[test]
 fn pinned_sv_selection_keeps_the_original_editions_and_all_exclusions_visible() {
     use rspice_conformance::suites::verilog::ivtest::select::{self, Class};
     let Ok(root) = ivtest_dir() else { return };

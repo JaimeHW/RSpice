@@ -52,6 +52,7 @@ pub mod list;
 pub mod manifest;
 pub mod runner;
 pub mod select;
+mod vcd;
 
 use std::path::PathBuf;
 
