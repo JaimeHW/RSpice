@@ -517,6 +517,51 @@ endmodule
 }
 
 #[test]
+fn short_binary_scan_reports_only_partial_fields_in_compatibility_mode() {
+    let source = r#"module t;
+  reg [63:0] data;
+  integer fd, a, b;
+  initial begin
+    data = 64'd12;
+    fd = $fopen("short.bin", "wb");
+    $fwrite(fd, "abcdef");
+    $fclose(fd);
+    fd = $fopen("short.bin", "rb");
+    a = $fscanf(fd, "%u", data);
+    b = $fscanf(fd, "%u", data);
+    $display("%0d %0d %0d", a, b, data);
+    $fclose(fd);
+    fd = $fopen("short.bin", "rb");
+    a = $fscanf(fd, "%z", data);
+    $display("%0d %0d", a, data);
+    $fclose(fd);
+    $fdisplay(0, "ignored");
+  end
+endmodule"#;
+    for icarus_extensions in [false, true] {
+        let report = testbench(
+            &[("tb.v", source)],
+            &HdlTestbenchOptions {
+                icarus_extensions,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "-1 -1 12\n-1 12\n");
+        if icarus_extensions {
+            assert_eq!(
+                warnings(&report),
+                [
+                    "$fscanf: only found 6 of 8 bytes needed by %u format code.",
+                    "$fscanf: only found 6 of 16 bytes needed by %z format code."
+                ]
+            );
+        } else {
+            assert_eq!(warnings(&report), ["$fdisplay: invalid MCD (0x00000000)"]);
+        }
+    }
+}
+
+#[test]
 fn real_dump_header_compatibility_preserves_the_real_values() {
     use crate::io::vcd::{VcdValue, parse_vcd_bytes_with_limits};
     let source = r#"module t;

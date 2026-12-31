@@ -117,6 +117,15 @@ pub(crate) struct ScanOutcome {
     pub count: i32,
     /// One per target, in order; `None` leaves the target as it was.
     pub values: Vec<Option<Scanned>>,
+    /// A short binary field stops the scan. A clean EOF has no warning.
+    pub short: Option<ShortField>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShortField {
+    pub code: char,
+    pub found: u32,
+    pub needed: u32,
 }
 
 fn is_space(byte: u8) -> bool {
@@ -191,6 +200,7 @@ pub(crate) fn scan(
     // Whether a conversion was attempted and found the input at its end
     // before anything had been read.
     let mut ended_early = false;
+    let mut short = None;
     'format: while position < format.len() {
         let byte = format[position];
         position += 1;
@@ -271,11 +281,19 @@ pub(crate) fn scan(
                     }
                 };
                 match raw_words(&mut scanner, bits, conversion == b'z') {
-                    Some(value) => Some(Scanned::Word(value)),
+                    Ok(value) => Some(Scanned::Word(value)),
                     // A binary read is atomic: a short word is the end of
                     // the input even after bytes were read, so a call that
                     // assigned nothing yet returns EOF, as Icarus's does.
-                    None => {
+                    Err(found) => {
+                        if found != 0 {
+                            short = Some(ShortField {
+                                code: char::from(conversion),
+                                found,
+                                needed: bits.div_ceil(32).max(1)
+                                    * if conversion == b'z' { 8 } else { 4 },
+                            });
+                        }
                         ended_early = true;
                         break;
                     }
@@ -328,7 +346,11 @@ pub(crate) fn scan(
     if count == 0 && ended_early && scanner.exhausted {
         count = -1;
     }
-    ScanOutcome { count, values }
+    ScanOutcome {
+        count,
+        values,
+        short,
+    }
 }
 
 fn decimal(scanner: &mut Scanner<'_>, width: &mut usize) -> Option<Scanned> {
@@ -482,22 +504,27 @@ fn real(scanner: &mut Scanner<'_>, width: &mut usize, scaled: bool) -> Option<f6
 /// little-endian byte order (section 17.2.4.3); `%z` follows each value word
 /// with its unknown plane. The value is `width` bits, read as whole words:
 /// a `%16u` consumes one word and keeps its low half, as Icarus does.
-fn raw_words(scanner: &mut Scanner<'_>, width: u32, planes: bool) -> Option<FourStateValue> {
+fn raw_words(scanner: &mut Scanner<'_>, width: u32, planes: bool) -> Result<FourStateValue, u32> {
     let words = width.div_ceil(32).max(1);
-    let read_word = |scanner: &mut Scanner<'_>| -> Option<u32> {
+    let read_word = |scanner: &mut Scanner<'_>, base: u32| -> Result<u32, u32> {
         let mut bytes = [0u8; 4];
-        for byte in &mut bytes {
-            *byte = scanner.peek()?;
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = scanner.peek().ok_or(base + index as u32)?;
             scanner.take();
         }
-        Some(u32::from_le_bytes(bytes))
+        Ok(u32::from_le_bytes(bytes))
     };
     // Read every word before sizing the value, so a width far past the
     // input allocates no more than the input holds.
     let mut read = Vec::new();
-    for _ in 0..words {
-        let aval = read_word(scanner)?;
-        let bval = if planes { read_word(scanner)? } else { 0 };
+    for index in 0..words {
+        let base = index * if planes { 8 } else { 4 };
+        let aval = read_word(scanner, base)?;
+        let bval = if planes {
+            read_word(scanner, base + 4)?
+        } else {
+            0
+        };
         read.push((aval, bval));
     }
     let mut value = FourStateValue::zero(width.max(1));
@@ -516,7 +543,7 @@ fn raw_words(scanner: &mut Scanner<'_>, width: u32, planes: bool) -> Option<Four
             value.set_bit(index, state);
         }
     }
-    Some(value)
+    Ok(value)
 }
 
 /// `%v`: one strength-and-value triple (`St0`, `Pu1`, `HiZ`, `StX`), read

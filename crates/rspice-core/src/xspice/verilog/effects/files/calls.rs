@@ -478,6 +478,11 @@ impl HdlEffects {
         descriptor: u32,
         text: &str,
     ) {
+        // Icarus treats a zero channel mask as no output. The arguments
+        // have already been evaluated, including their side effects.
+        if descriptor == 0 && self.config.icarus_compatibility {
+            return;
+        }
         let targets = match self.files.write_targets(&self.config.files, descriptor) {
             Ok(targets) => targets,
             Err(message) => {
@@ -563,9 +568,23 @@ impl HdlEffects {
                 None => scan::ScanOutcome {
                     count: EOF,
                     values: vec![None; classes.len()],
+                    short: None,
                 },
             }
         };
+        if self.config.icarus_compatibility
+            && let Some(short) = outcome.short
+        {
+            self.warn(
+                plan,
+                site,
+                clock,
+                &format!(
+                    "only found {} of {} bytes needed by %{} format code.",
+                    short.found, short.needed, short.code
+                ),
+            );
+        }
         let outputs = targets
             .iter()
             .zip(outcome.values)
