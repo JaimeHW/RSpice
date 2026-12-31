@@ -121,6 +121,9 @@ pub struct LtePrefixWindow<'a> {
 }
 
 pub struct LteEstimator {
+    /// Sparse physical voltage constraints, installed once by the circuit.
+    /// Transient histories never replace the circuit's tolerance policy.
+    node_abstols: Vec<(usize, Value)>,
     /// Implementation-only algebraic unknowns absent from the reference DAE.
     /// Unlike device masks, these contribute neither weights nor WRMS dimension.
     /// Their full solution/predictor histories remain available to Newton.
@@ -295,6 +298,7 @@ impl LteEstimator {
 
         Self {
             auxiliary_indices: Vec::new(),
+            node_abstols: Vec::new(),
             prev_solution: Vec::new(),
             prev_prev_solution: Vec::new(),
             prev_prev_prev_solution: Vec::new(),
@@ -349,10 +353,36 @@ impl LteEstimator {
                 .last()
                 .is_some_and(|index| *index >= solution_dimension)
             || (!auxiliary_indices.is_empty() && !self.uses_accepted_solution_reference())
+            || self.node_abstols.iter().any(|&(index, _)| {
+                index >= solution_dimension || auxiliary_indices.binary_search(&index).is_ok()
+            })
         {
             return Err("invalid auxiliary indices for the LTE solution domain".to_string());
         }
         self.auxiliary_indices = auxiliary_indices;
+        Ok(self)
+    }
+
+    /// Install ordered voltage limits in the physical solution prefix.
+    #[doc(hidden)]
+    pub fn with_node_abstols(
+        mut self,
+        limits: Vec<(usize, Value)>,
+        nodes: usize,
+    ) -> Result<Self, String> {
+        if self.history_count != 0
+            || !self.accepted_reference_solution.is_empty()
+            || limits.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || limits.iter().any(|&(index, value)| {
+                index >= nodes
+                    || !value.is_finite()
+                    || value < 0.0
+                    || self.auxiliary_indices.binary_search(&index).is_ok()
+            })
+        {
+            return Err("invalid local voltage limits for the LTE solution domain".to_string());
+        }
+        self.node_abstols = limits;
         Ok(self)
     }
 
@@ -1464,7 +1494,44 @@ impl LteEstimator {
             let one_over_len = 1.0 / domain_len as Value;
             (aggregate * one_over_len).sqrt()
         };
-        let lte = raw_lte * error_coefficient;
+        // The global reference and a weighted RMS over many unrelated
+        // nodes must not hide a declared local error. Keep the ordinary
+        // loop unchanged and visit only explicitly constrained rows.
+        let mut worst = raw_lte;
+        for &(i, local) in &self.node_abstols {
+            if i >= len {
+                break;
+            }
+            if excluded_indices.binary_search(&i).is_ok() {
+                continue;
+            }
+            let prev = self.prev_solution[i];
+            let older = self.prev_prev_solution.get(i).copied().unwrap_or(prev);
+            let oldest = self
+                .prev_prev_prev_solution
+                .get(i)
+                .copied()
+                .unwrap_or(older);
+            let predicted = predicted_solution.map_or_else(
+                || predictor.value([prev, older, oldest], None),
+                |values| values[i],
+            );
+            let error = (current[i] - predicted).abs();
+            if error == 0.0 {
+                continue;
+            }
+            let bound = local.min(self.abstol);
+            let scale = if self.uses_accepted_solution_reference() {
+                let Some(accepted) = self.accepted_reference_solution.get(i) else {
+                    return (Value::INFINITY, false);
+                };
+                self.reltol * accepted.abs() + bound
+            } else {
+                current[i].abs().max(predicted.abs()) + bound / self.reltol.max(1e-30)
+            };
+            worst = worst.max(error / scale);
+        }
+        let lte = worst * error_coefficient;
         let accept = if self.uses_accepted_solution_reference() {
             lte <= 1.0
         } else {
@@ -2003,6 +2070,50 @@ mod lte_estimator_tests {
             .validate_accepted_boundary_checkpoint(&negative_zero, &latest)
             .expect_err("unused provenance must use canonical positive zero");
         assert!(error.contains("canonical +0"));
+    }
+
+    #[test]
+    fn node_abstols_limit_their_own_error_even_with_a_large_rail() {
+        for reference in [
+            TransientLteReference::PredictorLocal,
+            TransientLteReference::PointLocal,
+            TransientLteReference::PointGlobal,
+            TransientLteReference::SignalLocal,
+            TransientLteReference::SignalGlobal,
+        ] {
+            let mut estimator = LteEstimator::with_tolerances_and_reference(1e-3, 1e-6, reference)
+                .with_node_abstols(vec![(0, 1e-18)], 3)
+                .unwrap();
+            let start = [0.0, 0.0, 5.0];
+            estimator.seed_initial_solution(&start);
+            estimator.record(&start, 1.0);
+            assert!(estimator.estimate(&[0.0, 1e-11, 5.0], 1.0).1);
+            assert!(!estimator.estimate(&[1e-11, 0.0, 5.0], 1.0).1);
+        }
+        let estimator = LteEstimator::with_tolerances_and_reference(
+            1e-3,
+            1e-6,
+            TransientLteReference::PointLocal,
+        );
+        assert!(
+            estimator
+                .with_node_abstols(vec![(0, 0.)], 1)
+                .unwrap()
+                .with_auxiliary_indices(vec![0], 1)
+                .is_err()
+        );
+        for invalid in [
+            vec![(1, 1.0)],
+            vec![(0, -1.0)],
+            vec![(0, f64::NAN)],
+            vec![(0, 0.), (0, 0.)],
+        ] {
+            assert!(
+                LteEstimator::with_tolerances(1e-3, 1e-6)
+                    .with_node_abstols(invalid, 1)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
