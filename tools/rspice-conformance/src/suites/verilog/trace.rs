@@ -188,18 +188,26 @@ pub(super) fn failure_line(text: &str) -> Option<&str> {
             .filter(|word| !word.is_empty())
             .peekable();
         let mut previous = None;
+        let mut before_count: Option<&str> = None;
         while let Some(word) = words.next() {
+            let zero_count = previous == Some("0")
+                && before_count.is_none_or(|before| {
+                    ["errors", "failures", "failed", "passed", "mismatches"]
+                        .iter()
+                        .any(|token| before.eq_ignore_ascii_case(token))
+                });
             if ["fail", "failure", "fatal", "error", "mismatch"]
                 .iter()
                 .any(|token| word.eq_ignore_ascii_case(token))
                 || (["failed", "failures", "fatals", "errors", "mismatches"]
                     .iter()
                     .any(|token| word.eq_ignore_ascii_case(token))
-                    && previous != Some("0")
+                    && !zero_count
                     && (word.eq_ignore_ascii_case("failed") || words.peek() != Some(&"0")))
             {
                 return true;
             }
+            before_count = previous;
             previous = Some(word);
         }
         false
@@ -625,6 +633,8 @@ mod tests {
             "ERROR: 0",
             "FAIL:/tmp/gold.v:3",
             "ASSERTION FAILED 0 == 1",
+            "assertion 0 failed",
+            "test 0 failed",
         ] {
             assert_eq!(failure_line(line), Some(line));
         }
