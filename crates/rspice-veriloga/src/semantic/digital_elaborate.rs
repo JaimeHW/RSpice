@@ -578,7 +578,7 @@ impl DigitalElaborator<'_> {
             child,
             port,
         )
-        .or_else(|| child.default_discipline.clone())
+        .or_else(|| child.default_for(port).cloned())
         .filter(|discipline| {
             self.analyzed
                 .disciplines

@@ -294,6 +294,10 @@ pub struct HirPort {
     pub name: SmolStr,
     pub direction: PortDirection,
     pub discipline: SmolStr,
+    /// Per-declaration override of the module's discrete default, kept
+    /// separate from a declaration for interconnect resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualified_discipline: Option<SmolStr>,
     pub nature_potential: Option<SmolStr>,
     pub nature_flow: Option<SmolStr>,
     /// The net the converter on this discrete port takes its supply from,
@@ -1553,6 +1557,11 @@ impl HirModel {
                     name: port.name.clone(),
                     direction: port.direction,
                     discipline: port.discipline.clone(),
+                    qualified_discipline: module
+                        .qualified_disciplines
+                        .as_deref()
+                        .and_then(|m| m.get(&port.name))
+                        .cloned(),
                     nature_potential: port.nature_potential.clone(),
                     nature_flow: port.nature_flow.clone(),
                     supply_sensitivity: port.supply_sensitivity.clone(),

@@ -1114,7 +1114,9 @@ impl SemanticAnalyzer {
                 // The discrete default the mixed-signal ports take: a
                 // continuous directive replaces it with none, so a `reg`
                 // port falls back to `logic`.
-                default_discipline = directive.discipline.clone();
+                if directive.qualifier.is_none() {
+                    default_discipline = directive.discipline.clone();
+                }
                 if let Some(name) = &directive.discipline {
                     match self.disciplines.get_discipline(name) {
                         None => {
@@ -1126,6 +1128,14 @@ impl SemanticAnalyzer {
                         Some(discipline)
                             if discipline.domain != crate::disciplines::Domain::Discrete =>
                         {
+                            if directive.qualifier.is_some() {
+                                return Err(CompileError::Semantic(SemanticError::new(
+                                    SemanticErrorKind::InvalidExpression(format!(
+                                        "qualified `default_discipline requires a discrete discipline, found '{name}'"
+                                    )),
+                                    directive.span,
+                                )));
+                            }
                             default_discipline = None;
                         }
                         Some(_) => {}
@@ -1889,6 +1899,7 @@ impl SemanticAnalyzer {
             name: module.name.clone(),
             default_transition,
             default_discipline: None,
+            qualified_disciplines: None,
             noise_process_count: 0,
             ac_stimuli: Default::default(),
             noise_file_error: None,
@@ -3206,6 +3217,7 @@ impl SemanticAnalyzer {
         // declarations do not choose a domain; their procedural writers do.
         self.assignment_events.register_arrays(&analyzed.arrays);
         self.analyze_digital(module, &mut analyzed);
+        default_discipline::bind_qualified(module, &mut analyzed);
         if let Some(lowered) = &event_lowering {
             analyzed.digital.analog_events = lowered.bindings.clone();
             analyzed.digital.driver_updates = lowered.driver_updates.clone();

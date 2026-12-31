@@ -250,7 +250,7 @@ impl HierarchyElaborator<'_> {
             .get(&source.name)
             .and_then(|module| {
                 crate::semantic::hierarchy_connections::declared_discipline(source, module, name)
-                    .or_else(|| module.default_discipline.clone())
+                    .or_else(|| module.default_for(name).cloned())
             })
             .filter(|discipline| {
                 self.analyzed
@@ -413,7 +413,7 @@ impl HierarchyElaborator<'_> {
                     module,
                     &net.name,
                 )
-                .or_else(|| module.default_discipline.clone())
+                .or_else(|| module.default_for(&net.name).cloned())
             })
             .filter(|discipline| {
                 self.analyzed

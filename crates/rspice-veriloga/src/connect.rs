@@ -21,18 +21,8 @@
 //! | 7.8.3 | `merged` and `split` segmentation |
 //! | 7.8.5 | generated instance names |
 //!
-//! # What is refused by name
-//!
-//! * **Section 10.2's `` `default_discipline `` qualifiers.** The unqualified
-//!   directive is applied; a qualified one (`` `default_discipline d reg ``)
-//!   would need a per-net-type default and is refused with its clause.
-//! * **Resolution among several user *continuous* disciplines.** Section 7.4.3
-//!   makes connecting incompatible continuous disciplines an error, and
-//!   section 7.4.1's `resolveto` form settles compatible ones; both of those
-//!   are implemented. What is not is section 7.2.4's rule that a mixed signal
-//!   spanning several compatible continuous disciplines takes the *smallest*
-//!   `abstol` of them, because [`crate::disciplines::Discipline`] carries no
-//!   per-discipline tolerance to take the smallest of.
+//! A segment can carry a declaration-specific default (section 10.2).
+//! Resolution considers it only when the segment has no inherited discipline.
 //!
 //! # Why the port directions in a `connect` statement are the connect
 //! module's own

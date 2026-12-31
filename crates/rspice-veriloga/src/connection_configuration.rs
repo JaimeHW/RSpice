@@ -123,6 +123,7 @@ impl ConnectionConfiguration {
                 .items
                 .push(Item::DefaultDiscipline(DefaultDisciplineDirective {
                     discipline: None,
+                    qualifier: None,
                     span: reset,
                 }));
             combined

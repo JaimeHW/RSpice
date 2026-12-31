@@ -649,6 +649,38 @@ endconnectrules
     for form in ["deck", "design", "leaf"] {
         for (directive, module, level) in [
             ("`default_discipline cmos2", "c2e", 2.2),
+            ("`default_discipline cmos2 reg", "c2e", 2.2),
+            ("`default_discipline cmos2 wire", "l2e", 3.3),
+            (
+                "`default_discipline cmos2 reg\n`default_discipline logic",
+                "c2e",
+                2.2,
+            ),
+            (
+                "`default_discipline cmos2\n`default_discipline logic reg",
+                "l2e",
+                3.3,
+            ),
+            (
+                "`default_discipline cmos2 reg\n`default_discipline logic wire",
+                "c2e",
+                2.2,
+            ),
+            (
+                "`default_discipline cmos2 reg\n`default_discipline logic reg",
+                "l2e",
+                3.3,
+            ),
+            (
+                "`default_discipline cmos2 reg\n`default_discipline",
+                "l2e",
+                3.3,
+            ),
+            (
+                "`default_discipline cmos2 reg\n`resetall\n`timescale 1ns/1ps",
+                "l2e",
+                3.3,
+            ),
             ("", "l2e", 3.3),
             ("`default_discipline cmos2\n`default_discipline", "l2e", 3.3),
             (

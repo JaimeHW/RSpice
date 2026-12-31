@@ -477,6 +477,8 @@ pub struct DefaultDisciplineDirective {
     /// discipline for nets declared after this directive is encountered in
     /// the text stream".
     pub discipline: Option<SmolStr>,
+    /// The optional declaration keyword in VAMS 2.4 Syntax 10-1.
+    pub qualifier: Option<SmolStr>,
     pub span: Span,
 }
 
@@ -508,6 +510,10 @@ pub(crate) type PackedQueryAxes = std::collections::HashMap<SmolStr, std::sync::
 /// Module definition
 #[derive(Debug, Clone)]
 pub struct Module {
+    /// Snapshot of the type-specific defaults at this declaration, shared
+    /// by all specializations and modules until the next scoped directive.
+    pub(crate) discipline_defaults:
+        Option<std::sync::Arc<std::collections::BTreeMap<SmolStr, SmolStr>>>,
     /// Timing declaration in effect where this module begins.
     pub time_scale: crate::time_scale::ModuleTimeScale,
     /// Both operands were declared by the module itself.
@@ -899,6 +905,7 @@ impl Module {
 
     pub fn new(name: impl Into<SmolStr>, span: Span) -> Self {
         Self {
+            discipline_defaults: None,
             time_scale: crate::time_scale::ModuleTimeScale::default(),
             local_time_scale: false,
             compilation_precision: None,
@@ -3319,6 +3326,11 @@ impl WrealResolution {
 /// [`Self::Wreal`] is Verilog-AMS LRM 2.4 section 3.7's real net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitalNetKind {
+    /// These spellings have separate discipline defaults. Resolution uses
+    /// their equivalent wire types once the declaration has been read.
+    Tri,
+    Triand,
+    Trior,
     /// `trireg` (section 4.6.3): a charge storage net, with its charge
     /// strength (section 4.4.1) and its charge decay time (section 7.14.2).
     Trireg {
@@ -3356,6 +3368,14 @@ pub enum DigitalNetKind {
 }
 
 impl DigitalNetKind {
+    pub(crate) const fn resolved_kind(self) -> Self {
+        match self {
+            Self::Tri => Self::Wire,
+            Self::Triand => Self::Wand,
+            Self::Trior => Self::Wor,
+            _ => self,
+        }
+    }
     pub(crate) const UNBOUND_NETTYPE: Self = Self::Nettype {
         declaration: u32::MAX,
         integral: None,
@@ -3388,6 +3408,9 @@ impl DigitalNetKind {
 
     pub const fn keyword(self) -> &'static str {
         match self {
+            Self::Tri => "tri",
+            Self::Triand => "triand",
+            Self::Trior => "trior",
             Self::Wire => "wire",
             Self::Wand => "wand",
             Self::Wor => "wor",
@@ -3405,9 +3428,12 @@ impl DigitalNetKind {
     /// The four-state net type a net-type keyword names, if it names one.
     pub fn from_keyword(keyword: &str) -> Option<Self> {
         Some(match keyword {
-            "wire" | "tri" => Self::Wire,
-            "wand" | "triand" => Self::Wand,
-            "wor" | "trior" => Self::Wor,
+            "wire" => Self::Wire,
+            "wand" => Self::Wand,
+            "wor" => Self::Wor,
+            "tri" => Self::Tri,
+            "triand" => Self::Triand,
+            "trior" => Self::Trior,
             "tri0" => Self::Tri0,
             "tri1" => Self::Tri1,
             "supply0" => Self::Supply0,

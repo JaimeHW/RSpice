@@ -1821,7 +1821,7 @@ impl SemanticAnalyzer {
                     &mut signals,
                     &mut seen,
                     item,
-                    DigitalSignalClass::Net(declaration.kind),
+                    DigitalSignalClass::Net(declaration.kind.resolved_kind()),
                     false,
                     declaration.signedness,
                     bounds,

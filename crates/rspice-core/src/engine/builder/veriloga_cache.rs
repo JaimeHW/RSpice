@@ -691,7 +691,8 @@ use super::*;
 // Version 282 keeps nested formatted strings separate from literal formats.
 // Version 283 resolves named casts against types in the declaring package.
 // Version 284 specializes packed records and enum fields in package routines.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 284;
+// Version 285 binds per-type default disciplines after numeric port specialization.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 285;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

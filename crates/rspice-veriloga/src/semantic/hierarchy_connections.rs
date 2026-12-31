@@ -122,7 +122,7 @@ fn endpoint(source: &Module, module: &AnalyzedModule, name: &str) -> Option<Endp
         .find(|signal| signal.name == name)
     {
         let discipline = declared_discipline(source, module, name)
-            .or_else(|| module.default_discipline.clone())
+            .or_else(|| module.default_for(name).cloned())
             .unwrap_or_else(|| "logic".into());
         let net_kind = match signal.class {
             DigitalSignalClass::Net(kind) => kind,
@@ -267,16 +267,17 @@ impl InterconnectWalk<'_> {
                 }
                 let (below, below_partial) = self.resolve(child_source, child, &port);
                 partial |= below_partial;
-                let discipline = below
-                    .or_else(|| child.default_discipline.clone())
-                    .or_else(|| {
-                        child
-                            .digital
-                            .signals
-                            .iter()
-                            .any(|signal| signal.name == port)
-                            .then(|| SmolStr::new("logic"))
-                    });
+                let discipline =
+                    below
+                        .or_else(|| child.default_for(&port).cloned())
+                        .or_else(|| {
+                            child
+                                .digital
+                                .signals
+                                .iter()
+                                .any(|signal| signal.name == port)
+                                .then(|| SmolStr::new("logic"))
+                        });
                 let Some(discipline) = discipline else {
                     continue;
                 };
@@ -299,7 +300,7 @@ impl InterconnectWalk<'_> {
                     &signal,
                     &self.analyzed.connect_rules,
                     &self.analyzed.disciplines,
-                    module.default_discipline.as_deref(),
+                    module.default_for(name).map(SmolStr::as_str),
                     self.analyzed.discipline_resolution,
                 )
                 .ok()?;
@@ -987,7 +988,7 @@ impl ConnectionModules {
                                 )
                             })?;
                 }
-                Item::DefaultDiscipline(directive) => {
+                Item::DefaultDiscipline(directive) if directive.qualifier.is_none() => {
                     default_discipline = directive.discipline.clone()
                 }
                 Item::ConnectModule(module) if module.name == rule.connect_module => {
@@ -1179,7 +1180,9 @@ fn declaration_defaults(
                     )
                 })?;
             }
-            Item::DefaultDiscipline(directive) => discipline = directive.discipline.clone(),
+            Item::DefaultDiscipline(directive) if directive.qualifier.is_none() => {
+                discipline = directive.discipline.clone()
+            }
             Item::Module(module) if module.name == source.name => {
                 return Ok((transition, discipline));
             }

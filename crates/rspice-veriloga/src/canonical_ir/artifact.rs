@@ -1168,6 +1168,7 @@ fn write_hir_port(out: &mut String, port: &HirPort) {
     .expect("write to string");
     // Written only where present, so a port without them reads as before.
     for (field, value) in [
+        ("qualified_discipline", &port.qualified_discipline),
         ("supply_sensitivity", &port.supply_sensitivity),
         ("ground_sensitivity", &port.ground_sensitivity),
     ] {

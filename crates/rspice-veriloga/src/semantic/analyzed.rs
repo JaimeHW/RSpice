@@ -90,6 +90,12 @@ pub struct SemanticWarningSite {
 }
 
 impl AnalyzedModule {
+    pub(crate) fn default_for(&self, name: &str) -> Option<&SmolStr> {
+        self.qualified_disciplines
+            .as_deref()
+            .and_then(|m| m.get(name))
+            .or(self.default_discipline.as_ref())
+    }
     /// Executable and canonical layouts share a dense port prefix followed
     /// by internal nodes. Only explicit constraints require storage.
     pub(crate) fn local_node_tolerances(
@@ -132,6 +138,7 @@ pub struct AnalyzedModule {
     /// `None` is both "no directive was written" and section 10.2's reset
     /// form, which have the same effect.
     pub default_discipline: Option<SmolStr>,
+    pub(crate) qualified_disciplines: Option<Box<HashMap<SmolStr, SmolStr>>>,
     /// Number of semantic noise processes allocated in this module. Process
     /// IDs are dense from zero and are remapped per instance during hierarchy
     /// elaboration so repeated children never alias one another.

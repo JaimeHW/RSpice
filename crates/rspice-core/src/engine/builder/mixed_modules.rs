@@ -253,10 +253,10 @@ pub(super) fn try_build_mixed_signal_instance(
             (element.name.clone(), port.name.to_string()),
             crate::circuit::PortDiscipline {
                 declared: port.discipline.to_string(),
-                default: artifact
-                    .hir
-                    .default_discipline
+                default: port
+                    .qualified_discipline
                     .as_deref()
+                    .or(artifact.hir.default_discipline.as_deref())
                     .map(str::to_owned),
             },
         );

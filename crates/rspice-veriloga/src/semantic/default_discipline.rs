@@ -1,4 +1,5 @@
-//! A continuous `` `default_discipline `` (`` `default_discipline electrical ``).
+//! Stream-scoped defaults (VAMS 2.4 section 10.2) and the continuous
+//! `` `default_discipline electrical `` compatibility form.
 //!
 //! Verilog-AMS LRM 2.4 section 10.2 makes the directive's discipline a
 //! default *discrete* discipline. Earlier editions of the standard (LRM 2.2
@@ -13,6 +14,7 @@
 //! Annex F.2.1 resolves discrete before any default applies (`interconnect`).
 
 use super::*;
+use std::sync::Arc;
 
 /// `source` with the continuous default discipline in force declared on each
 /// port that takes it, or `None` when no port does. The declaration is made
@@ -23,22 +25,33 @@ pub(super) fn declare_default_disciplines(
     discrete_ports: &HashMap<SmolStr, HashSet<SmolStr>>,
 ) -> Option<SourceFile> {
     let mut in_force: Option<SmolStr> = None;
+    let mut qualified: Option<Arc<std::collections::BTreeMap<SmolStr, SmolStr>>> = None;
     let mut declared = Vec::new();
     for (index, item) in source.items.iter().enumerate() {
         match item {
             Item::DefaultDiscipline(directive) => {
+                if let (Some(kind), Some(name)) = (&directive.qualifier, &directive.discipline) {
+                    Arc::make_mut(qualified.get_or_insert_with(Default::default))
+                        .insert(kind.clone(), name.clone());
+                    continue;
+                }
+                if directive.discipline.is_none() {
+                    qualified = None;
+                }
                 in_force = directive.discipline.clone().filter(|name| {
                     disciplines.get_discipline(name).is_some_and(|discipline| {
                         discipline.domain != crate::disciplines::Domain::Discrete
                     })
                 });
             }
-            Item::Module(module) => {
-                if let Some(discipline) = &in_force
-                    && let Some(net) =
-                        default_net(module, discipline, discrete_ports.get(&module.name))
-                {
-                    declared.push((index, net));
+            Item::Module(module) | Item::ConnectModule(module) => {
+                let net = in_force.as_ref().and_then(|discipline| {
+                    matches!(item, Item::Module(_))
+                        .then(|| default_net(module, discipline, discrete_ports.get(&module.name)))
+                        .flatten()
+                });
+                if qualified.is_some() || net.is_some() {
+                    declared.push((index, net, qualified.clone()));
                 }
             }
             _ => {}
@@ -48,12 +61,49 @@ pub(super) fn declare_default_disciplines(
         return None;
     }
     let mut source = source.clone();
-    for (index, net) in declared {
-        if let Item::Module(module) = &mut source.items[index] {
-            module.nets.push(net);
+    for (index, net, defaults) in declared {
+        if let Item::Module(module) | Item::ConnectModule(module) = &mut source.items[index] {
+            module.discipline_defaults = defaults;
+            module.nets.extend(net);
         }
     }
     Some(source)
+}
+
+/// Bind defaults after specialization. A separate variable declaration
+/// can change the kind of a direction-only port. Keep this information
+/// apart from declared disciplines so connected children retain priority.
+pub(super) fn bind_qualified(module: &Module, analyzed: &mut AnalyzedModule) {
+    let Some(defaults) = module.discipline_defaults.as_deref() else {
+        return;
+    };
+    let mut by_name = HashMap::new();
+    for signal in &analyzed.digital.signals {
+        let keyword = match signal.class {
+            DigitalSignalClass::Net(DigitalNetKind::Wreal(_)) => "wreal",
+            class => class.keyword(),
+        };
+        if let Some(discipline) = defaults.get(keyword) {
+            by_name.insert(signal.name.clone(), discipline.clone());
+        }
+    }
+    // Resolution treats wire/tri, wand/triand and wor/trior identically.
+    // Only the authored form determines the applicable directive.
+    for net in &module.digital_nets {
+        if net.kind.resolved_kind() == net.kind {
+            continue;
+        }
+        for item in &net.items {
+            if let Some(discipline) = defaults.get(net.kind.keyword()) {
+                by_name.insert(item.name.clone(), discipline.clone());
+            } else {
+                by_name.remove(&item.name);
+            }
+        }
+    }
+    if !by_name.is_empty() {
+        analyzed.qualified_disciplines = Some(Box::new(by_name));
+    }
 }
 
 /// `discipline` declared for each port of `module` that has none.

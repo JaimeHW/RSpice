@@ -45,8 +45,8 @@ impl Graph {
             // Retain RSpice's existing implicit logic default when no directive
             // applies. A connected child's discipline takes precedence over it.
             let default = analyzed
-                .default_discipline
-                .clone()
+                .default_for(&signal.name)
+                .cloned()
                 .unwrap_or_else(|| "logic".into());
             let mut segment = NetSegment::new(qualify(&signal.name))
                 .with_default_discipline(default.clone())

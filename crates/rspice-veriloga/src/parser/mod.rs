@@ -809,10 +809,41 @@ impl<'a> Parser<'a> {
         } else {
             Some(self.expect_discipline_name("default discipline")?)
         };
+        let qualifier = if self.check(TokenKind::RParen) {
+            None
+        } else {
+            let word = self.current().text.as_deref().unwrap_or_default();
+            if !matches!(
+                word,
+                "integer"
+                    | "real"
+                    | "reg"
+                    | "wreal"
+                    | "wire"
+                    | "tri"
+                    | "wand"
+                    | "triand"
+                    | "wor"
+                    | "trior"
+                    | "trireg"
+                    | "tri0"
+                    | "tri1"
+                    | "supply0"
+                    | "supply1"
+            ) {
+                return Err(self.error(ParseErrorKind::UnexpectedToken(format!(
+                    "invalid `default_discipline qualifier '{word}' (Verilog-AMS Syntax 10-1)"
+                ))));
+            }
+            let word = SmolStr::new(word);
+            self.advance();
+            Some(word)
+        };
         self.expect(TokenKind::RParen)?;
         self.expect(TokenKind::Semicolon)?;
         Ok(DefaultDisciplineDirective {
             discipline,
+            qualifier,
             span: start.extend(self.previous_span()),
         })
     }
@@ -6076,8 +6107,9 @@ mod tests {
             ("either", DigitalNetKind::Wor),
             ("plain", DigitalNetKind::Wire),
         ] {
-            assert_eq!(net(name).kind, kind, "{name}");
+            assert_eq!(net(name).kind.resolved_kind(), kind, "{name}");
         }
+        assert_eq!(net("both").kind.keyword(), "triand");
     }
 
     #[test]

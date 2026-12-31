@@ -426,6 +426,78 @@ fn a_continuous_default_discipline_leaves_digital_ports_discrete() {
     .expect("the digital modules keep discrete ports");
 }
 
+#[test]
+fn qualified_default_disciplines_select_each_declaration_and_keep_alias_spellings() {
+    let source = r#"
+discipline low; domain discrete; enddiscipline
+discipline high; domain discrete; enddiscipline
+`define STORAGE reg
+`default_discipline low `STORAGE
+`default_discipline low tri
+`default_discipline high wire
+`default_discipline low triand
+`default_discipline high wand
+`default_discipline high trior
+`default_discipline low wor
+`default_discipline low wreal
+`default_discipline high integer
+`default_discipline high real
+`default_discipline low tri0
+`default_discipline high tri1
+`default_discipline high
+module first(a,b,c,d,e,f,g,h,i,j,k,l,m);
+  output a,b,c,d,e,f,g,h,i,k,l,m; output real j;
+  reg a; tri b; wire c; triand d; wand e; trior f; wor g;
+  wreal h; integer i; tri0 k; tri1 l;
+  initial begin a=1; i=2; j=1.25; end
+  assign h=1.25; assign m=1;
+endmodule
+`default_discipline low wire
+module second(output wire q, output tri w); assign q=1; assign w=1; endmodule
+`default_discipline
+module third(output wire q, output tri w); assign q=1; assign w=1; endmodule
+"#;
+    for (module, expected, general) in [
+        ("first", "llhlhhllhhlhh", Some("high")),
+        ("second", "ll", Some("high")),
+        ("third", "--", None),
+    ] {
+        let artifact = rspice_veriloga::VerilogACompiler::default()
+            .compile_canonical_ir_module(source, Some(module))
+            .unwrap();
+        let ports = &artifact.hir.ports;
+        assert_eq!(artifact.hir.default_discipline.as_deref(), general);
+        let actual: String = ports
+            .iter()
+            .map(|port| match port.qualified_discipline.as_deref() {
+                Some("low") => 'l',
+                Some("high") => 'h',
+                None => '-',
+                value => panic!("{}: {value:?}", port.name),
+            })
+            .collect();
+        assert_eq!(actual, expected, "{module} {ports:?}");
+    }
+}
+
+#[test]
+fn invalid_default_discipline_qualifiers_fail_at_the_directive() {
+    for (operand, expected) in [
+        ("logic bogus", "qualifier"),
+        ("logic wire reg", "reg"),
+        ("electrical reg", "requires a discrete discipline"),
+        ("missing wire", "missing"),
+    ] {
+        let source = format!("`default_discipline {operand}\nmodule m; endmodule\n");
+        let msg = rspice_veriloga::VerilogACompiler::default()
+            .compile_canonical_ir_module(&source, Some("m"))
+            .err()
+            .expect("invalid default")
+            .to_string();
+        assert!(msg.contains(expected), "{operand}: {msg}");
+    }
+}
+
 /// A module declared inside another is SystemVerilog (IEEE 1800 section
 /// 23.4); it is refused once, by name, and the outer module's later items
 /// are not reported as stray text.
