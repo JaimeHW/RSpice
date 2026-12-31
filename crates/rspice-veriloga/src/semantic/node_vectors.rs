@@ -38,6 +38,7 @@ impl NodeVector {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PhysicalNodes {
     pub external_ports: HashSet<SmolStr>,
+    pub unnamed_ports: Option<std::sync::Arc<HashSet<SmolStr>>>,
     pub arrays: HashMap<SmolStr, arrays::NodeArray>,
     pub real_buses: HashMap<SmolStr, real_buses::RealBus>,
     pub real_aliases: HashMap<SmolStr, DigitalElementAlias>,
@@ -169,7 +170,10 @@ pub(super) fn declarations<'a>(
             }
         }
     }
-    let mut nodes = PhysicalNodes::default();
+    let mut nodes = PhysicalNodes {
+        unnamed_ports: module.unnamed_ports.clone(),
+        ..Default::default()
+    };
     let mut used = super::hierarchy_connections::declared_names(module);
     let mut count = 0_u64;
     for (name, range) in ranges {

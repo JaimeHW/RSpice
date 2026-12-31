@@ -865,7 +865,16 @@ pub(in crate::semantic) fn bind(
     // Explicit bindings, including .p(), take precedence regardless of order.
     if let Some(span) = wildcard {
         for (formal, lanes) in groups {
-            if !lanes.iter().any(|lane| seen.contains(lane)) {
+            // A positional slot without an external name (including an
+            // empty one) cannot match a wildcard. A named .p() header
+            // still participates even though its internal target is empty.
+            if !child
+                .physical_nodes
+                .unnamed_ports
+                .as_ref()
+                .is_some_and(|names| names.contains(formal))
+                && !lanes.iter().any(|lane| seen.contains(lane))
+            {
                 let (position, actual) = implicit(formal, lanes, span, true)?;
                 bound[position] = actual;
             }

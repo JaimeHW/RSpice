@@ -71,6 +71,8 @@ impl Parser<'_> {
             while self.authored_identifiers.contains(&name) {
                 name = format!("{name}_").into()
             }
+            std::sync::Arc::make_mut(module.unnamed_ports.get_or_insert_with(Default::default))
+                .insert(name.clone());
             name
         };
         module.ports.push(Port {

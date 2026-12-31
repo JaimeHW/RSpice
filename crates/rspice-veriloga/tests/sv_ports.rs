@@ -43,6 +43,32 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn wildcard_skips_only_anonymous_non_ansi_slots() {
+    for (ports, inputs) in [("a,", "a"), (",a,", "a"), ("a,{b}", "a,b")] {
+        let src = format!(
+            "module dut({ports}); input wire {inputs}; endmodule
+            module top; wire a; dut i(.*); endmodule"
+        );
+        compile(&src).unwrap_or_else(|e| panic!("{ports}: {e}"));
+    }
+    let named = "module dut(a,.x()); input wire a; endmodule
+        module top; wire a; dut i(.*); endmodule";
+    for src in [
+        named.to_string(),
+        named
+            .replace(".x()", "__rspice$port_1")
+            .replace("wire a; endmodule", "wire a, __rspice$port_1; endmodule"),
+    ] {
+        let err = compile(&src).unwrap_err().to_string();
+        assert!(err.contains("no matching declaration"), "{err}");
+    }
+    let ordered = "module dut(a,); input wire a; endmodule
+        module top; wire a; dut i(a,a); endmodule";
+    let err = compile(ordered).unwrap_err().to_string();
+    assert!(err.contains("empty port slot"), "{err}");
+}
+
+#[test]
 fn sampled_operands_are_relocated_and_revalidated_on_plan_load() {
     use rspice_veriloga::canonical_ir::digital_properties::PropertyOp;
     let plan = compile(

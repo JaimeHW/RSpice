@@ -616,6 +616,8 @@ pub struct Module {
     pub(crate) reserved_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
     /// Escaped identifiers in this module that could spell array cells.
     pub(crate) escaped_cell_names: std::collections::BTreeSet<SmolStr>,
+    /// Unnamed non-ANSI header slots have private positional names only.
+    pub(crate) unnamed_ports: Option<std::sync::Arc<std::collections::HashSet<SmolStr>>>,
     /// Non-ANSI empty header positions accept only omitted connections.
     pub(crate) empty_ports: Vec<SmolStr>,
     /// Inner packed ranges of module-scope digital declarations. An empty
@@ -951,6 +953,7 @@ impl Module {
             hierarchical_names: Default::default(),
             reserved_identifiers: Default::default(),
             escaped_cell_names: Default::default(),
+            unnamed_ports: None,
             empty_ports: Vec::new(),
             packed_rows: Default::default(),
             pattern_targets: None,
