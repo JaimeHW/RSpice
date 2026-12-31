@@ -173,12 +173,36 @@ fn validate_rows(rows: &[TraceRow], first_line: usize) -> Result<(), TraceError>
 
 pub(super) fn failure_line(text: &str) -> Option<&str> {
     text.lines().find(|line| {
-        line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|word| {
-                ["fail", "failed", "fatal", "error"]
+        let mut words = line
+            .split_ascii_whitespace()
+            .flat_map(|token| token.split(':'))
+            // A file in a directory called "error" or a module named
+            // "mismatch.v" is not an assertion.
+            .filter(|token| {
+                !token.contains(['/', '\\'])
+                    && !token
+                        .split_once('.')
+                        .is_some_and(|(_, extension)| extension.starts_with(char::is_alphanumeric))
+            })
+            .flat_map(|token| token.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
+            .filter(|word| !word.is_empty())
+            .peekable();
+        let mut previous = None;
+        while let Some(word) = words.next() {
+            if ["fail", "failure", "fatal", "error", "mismatch"]
+                .iter()
+                .any(|token| word.eq_ignore_ascii_case(token))
+                || (["failed", "failures", "fatals", "errors", "mismatches"]
                     .iter()
                     .any(|token| word.eq_ignore_ascii_case(token))
-            })
+                    && previous != Some("0")
+                    && (word.eq_ignore_ascii_case("failed") || words.peek() != Some(&"0")))
+            {
+                return true;
+            }
+            previous = Some(word);
+        }
+        false
     })
 }
 
@@ -586,6 +610,34 @@ mod tests {
 
         let same = parse_trace(&ended("@0 y=x\n")).expect("parses");
         assert!(compare_traces(&left, &same).is_empty());
+    }
+
+    #[test]
+    fn failure_markers_are_not_file_names_or_zero_count_summaries() {
+        for line in [
+            "FAIL!",
+            "failure at vector 9",
+            "%Fatal: aborted",
+            "ASSERTION FAILED",
+            "mismatch!",
+            "MISMATCHES: 1",
+            "0 errors, 1 failed",
+            "ERROR: 0",
+            "FAIL:/tmp/gold.v:3",
+            "ASSERTION FAILED 0 == 1",
+        ] {
+            assert_eq!(failure_line(line), Some(line));
+        }
+        for line in [
+            "PASSED",
+            "0 errors, 0 failed",
+            "failures: 0; mismatches=0",
+            "- /tmp/error/dut.sv:4: Verilog $finish",
+            "mismatch.v:12: $finish",
+            r"c:\failed\run.v:3: $finish",
+        ] {
+            assert_eq!(failure_line(line), None, "{line}");
+        }
     }
 
     #[test]
