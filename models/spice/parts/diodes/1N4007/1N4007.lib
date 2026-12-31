@@ -1,0 +1,15 @@
+* Standard recovery rectifier, DO-41, 1000 V, 1 A average with a resistive load
+* and leads held at 75 C at 10 mm from the case.
+* Fitted for 50/60 Hz rectification. Forward curves cover 25 and 125 C.
+* BV and NBV shape leakage only. M is empirical and rises above 1 when hot.
+* Leakage at 150 C is approximate. At 7.48% and 99.9% of rated reverse
+* voltage it is 15.9 and 276 uA versus typical values of 10 and 222 uA.
+* Capacitance at 25 C and 1 MHz is about 30.5 pF at 0.1 V reverse and 14.1 pF
+* at 4 V versus 32.9 pF on the curve and 15 pF in the table, respectively.
+* Capacitance at other temperatures is unverified. Recovery time uses a
+* 50 ohm fixture. No avalanche, self-heating or surge limits. Reverse charge
+* and switching losses are unverified.
+.model 1N4007 D(TNOM=25 IS=14.104p N=1.45401 RS=14.783m IKF=2.007 EG=0.93386 XTI=2.923
++ TRS1=-1.736m TIKF=11.3m ISR=3.5531n NR=3.8288 BV=1100 IBV=147.5n NBV=16317
++ CJO=32.17p VJ=0.76203 M=0.45079 TLEVC=1 TPB=1.237m TM1=3.7249m TM2=63.279u
++ TT=3.6942u Vpk=1000)

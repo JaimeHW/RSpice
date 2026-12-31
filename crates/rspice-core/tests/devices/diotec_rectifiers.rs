@@ -165,3 +165,152 @@ C1 cap 0 10u"
     assert!(window.iter().all(|&x| x > -0.5 && x < 0.7));
     assert!(window.iter().any(|&x| x > 0.6));
 }
+
+// Diotec 1N4001 ... 1N4007, 2026-03-19. The reverse-current chart
+// uses a fraction of each part's VRRM, while the Cj chart is in volts.
+const STANDARD: [(&str, f64); 7] = [
+    ("1N4001", 50.),
+    ("1N4002", 100.),
+    ("1N4003", 200.),
+    ("1N4004", 400.),
+    ("1N4005", 600.),
+    ("1N4006", 800.),
+    ("1N4007", 1000.),
+];
+
+#[test]
+fn standard_rectifier_limits_at_rated_bias() {
+    for (part, rating) in STANDARD {
+        let vf = forward(part, 25., 1.);
+        assert!(vf > 0. && vf <= 1.1, "{part}: {vf} V");
+        for (temp, limit) in [(25., 5e-6), (100., 50e-6)] {
+            let current = leakage(part, temp, rating);
+            assert!(
+                current > 0. && current <= limit,
+                "{part} at {temp} C and {rating} V: {current} A"
+            );
+        }
+    }
+}
+
+#[test]
+fn standard_rectifier_typical_curves() {
+    for (part, rating) in STANDARD {
+        // Forward voltage is read at a fixed junction temperature.
+        // Currents above 1 A represent pulses, with no self-heating.
+        for (amps, room, hot) in [
+            (0.02, 0.783, 0.715),
+            (0.1, 0.850, 0.795),
+            (0.5, 0.925, 0.879),
+            (1., 0.964, 0.922),
+            (3., 1.044, 1.005),
+            (10., 1.234, 1.194),
+            (20., 1.423, 1.383),
+        ] {
+            near(forward(part, 25., amps), room, 0.012);
+            near(forward(part, 125., amps), hot, 0.012);
+        }
+        // Mid-curve anchors. At 150 C the fit is less accurate,
+        // particularly at the ends of the plotted range.
+        for (temp, ua, tolerance) in [(25., 0.0914, 0.005), (100., 3.89, 0.2), (150., 120., 14.)] {
+            near(leakage(part, temp, rating * 0.5) * 1e6, ua, tolerance);
+        }
+        // The 4 V table value is 15 pF, with the plot near 14.2 pF.
+        // Check the low-bias slope as well as the nominal point.
+        for (bias, pf, tolerance) in [
+            (0.1, 32.9, 2.5),
+            (0.2, 29.56, 1.1),
+            (0.5, 24.86, 1.4),
+            (1., 21.38, 1.4),
+            (4., 14.22, 0.43),
+            (4., 15., 0.9),
+            (10., 9.27, 0.5),
+            (50., 4.68, 0.33),
+        ] {
+            let net = deck(&format!(
+                "V1 a 0 -{bias} AC 1\nD1 a 0 {part}\n.ac lin 1 1Meg 1Meg"
+            ));
+            let ac = engine(25.).run_ac(&net, &[1e6]).unwrap();
+            let c = -ac[0].currents[0].im / (std::f64::consts::TAU * 1e6);
+            near(c * 1e12, pf, tolerance);
+        }
+    }
+}
+
+fn recovery_measurement(
+    part: &str,
+    resistance: f64,
+    low: f64,
+    edge: f64,
+    start: f64,
+    stop: f64,
+    step: f64,
+) -> (f64, f64) {
+    // A 0.5 A initial forward current and an actual 1 A reverse peak,
+    // with recovery measured from zero to the return through 0.25 A.
+    // Source impedance, edge times and drive levels are fixture choices.
+    let high = 0.5 * resistance + forward(part, 25., 0.5);
+    let result = transient(
+        &format!(
+            "V1 src 0 PULSE({high} {low} {start} {edge} {edge} 15u 30u)\n\
+         R1 src a {resistance}\nD1 a 0 {part}"
+        ),
+        stop,
+        step,
+    );
+    let t = &result.time;
+    let i = result.try_branch_current_waveform_named("v1").unwrap();
+    near(i[0], -0.5, 0.0005);
+    let peak = i
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap()
+        .0;
+    near(i[peak], 1., 0.001);
+    let crossing = |k: usize, level: f64| {
+        t[k - 1] + (t[k] - t[k - 1]) * (level - i[k - 1]) / (i[k] - i[k - 1])
+    };
+    let zero = i.iter().position(|&v| v >= 0.).unwrap();
+    let end = peak + i[peak..].iter().position(|&v| v <= 0.25).unwrap();
+    let q: f64 = i
+        .windows(2)
+        .zip(t.windows(2))
+        .map(|(i, t)| (i[0].max(0.) + i[1].max(0.)) * (t[1] - t[0]) * 0.5)
+        .sum();
+    (crossing(end, 0.25) - crossing(zero, 0.), q)
+}
+
+#[test]
+fn standard_recovery_timing_under_forced_commutation() {
+    for (part, _) in STANDARD {
+        let (resistance, low) = match part {
+            "1N4001" => (20., -19.10265),
+            "1N4007" => (50., -49.10271),
+            _ => (40., -39.10271),
+        };
+        let (time, _) = recovery_measurement(part, resistance, low, 2e-9, 1e-6, 5.5e-6, 0.5e-9);
+        near(time, 1.5e-6, 0.005e-6);
+    }
+}
+
+#[test]
+fn full_wave_bridge_charges_a_loaded_reservoir() {
+    let t = transient(
+        "Vline s b SIN(0 16.97056275 50)
+Rwind s a 2
+D1 a out 1N4007
+D2 b out 1N4007
+D3 0 a 1N4007
+D4 0 b 1N4007
+Rload out 0 47
+Resr out cap 0.1
+C1 cap 0 1000u",
+        0.24,
+        10e-6,
+    );
+    // Independent charge balance using the published forward curve.
+    let (mean, ripple) = output(&t, 0.20);
+    near(mean, 12.545, 0.030);
+    near(ripple, 1.757, 0.015);
+}

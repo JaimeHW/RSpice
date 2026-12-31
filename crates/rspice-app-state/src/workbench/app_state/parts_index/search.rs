@@ -870,7 +870,14 @@ mod tests {
         for typed in ["2n7002", "2N7002", "n-channel mosfet 60V", "nmos 60 V"] {
             assert_eq!(devices(typed), ["2N7002"], "{typed}");
         }
-        assert_eq!(devices("1n4"), ["1N4148", "1N4733A"]);
+        assert_eq!(
+            devices("1n4"),
+            [
+                "1N4001", "1N4002", "1N4003", "1N4004", "1N4005", "1N4006", "1N4007", "1N4148",
+                "1N4733A"
+            ]
+        );
+        assert_eq!(devices("diotec 1n4007"), ["1N4007"]);
         assert_eq!(devices("diotec 1n5819"), ["1N5819"]);
         assert_eq!(devices("diotec 1n5822"), ["1N5822"]);
         assert_eq!(devices("zener 5.1V"), ["1N4733A"]);

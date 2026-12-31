@@ -1,0 +1,16 @@
+{
+  "maker": "Diotec Semiconductor",
+  "line": "1N4001 series, DO-41",
+  "order_codes": ["1N4001"],
+  "sheet": {
+    "number": "1N4001 ... 1N4007, 1N4007-13, EM513 ... EM518",
+    "revision": "Version 2026-03-19",
+    "date": "19 March 2026",
+    "address": "https://diotec.com/request/datasheet/1n4001.pdf"
+  },
+  "ratings": [
+    {"name": "Vr", "value": 50, "unit": "V"}
+  ],
+  "rated_temperature": [-50, 175],
+  "also_sold_as": []
+}
