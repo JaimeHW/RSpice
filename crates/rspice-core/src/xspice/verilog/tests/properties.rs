@@ -321,6 +321,85 @@ fn vector_history_samples_whole_words_and_edge_functions_use_only_the_lsb() {
 }
 
 #[test]
+fn bounded_terminal_repetition_agrees_with_an_independent_attempt_scoreboard() {
+    exercise(
+        r#"module top;
+       bit c,rst,d; bit [0:9] values=10'b1101111011;
+       direct: assert property (@(posedge c) disable iff(rst) (d[*2:3]));
+       late: assert property (@(posedge c) disable iff(rst) 1 |=> d[*3]);
+       several: assert property (@(posedge c) disable iff(rst) 1 |-> ##[1:2] (d[*2]));
+       initial begin
+          for(int i=0;i<10;i++) begin
+             d=values[i]; rst=i==7;
+             #1 c=1;
+             #1 c=0; if(i==2) rst=1;
+             #1 rst=0;
+             #1;
+          end
+          $finish;
+       end
+    endmodule"#,
+        |r| {
+            // Enumerate every candidate start independently. Reset interrupts
+            // two of the ten-sample trace's runs, once between clock edges.
+            let bits = b"1101111011";
+            for (label, min, max, repeat) in
+                [("direct", 0, 0, 2), ("late", 1, 1, 3), ("several", 1, 2, 2)]
+            {
+                let mut failures = Vec::new();
+                let (mut pass, mut cancel, mut pending) = (0, 0, 0);
+                for trigger in (0..bits.len()).filter(|&i| i != 7) {
+                    let stop = match trigger {
+                        0..=2 => 3,
+                        3..=6 => 7,
+                        _ => bits.len(),
+                    };
+                    let mut failed_at = 0;
+                    let mut running = false;
+                    let mut matched = false;
+                    for start in trigger + min..=trigger + max {
+                        if let Some(i) =
+                            (start..(start + repeat).min(stop)).find(|&i| bits[i] == b'0')
+                        {
+                            failed_at = failed_at.max(i);
+                        } else if start + repeat <= stop {
+                            matched = true;
+                        } else {
+                            running = true;
+                        }
+                    }
+                    if matched {
+                        pass += 1;
+                    } else if !running {
+                        failures.push((4 * failed_at + 1) as u64);
+                    } else if stop < bits.len() {
+                        cancel += 1;
+                    } else {
+                        pending += 1;
+                    }
+                }
+                let p = r
+                    .properties
+                    .iter()
+                    .find(|p| p.label.as_deref() == Some(label))
+                    .unwrap();
+                assert_eq!((p.samples, p.disabled, p.attempts), (10, 1, 9));
+                assert_eq!(
+                    (p.passed, p.failed, p.canceled, p.pending),
+                    (pass, failures.len() as u64, cancel, pending),
+                    "{p:?}"
+                );
+                let observed = diagnostics(r)
+                    .filter(|m| m.text.contains(&format!("property {label} failed")))
+                    .map(|m| m.tick)
+                    .collect::<Vec<_>>();
+                assert_eq!(observed, failures, "{label}");
+            }
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -700,7 +779,13 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) d |=> d |-> d);",
         "assert property (@(posedge c) d |-> ##1 (d |-> d));",
         "assert property (@(posedge c) d |-> @(posedge d) d);",
-        "assert property (@(posedge c) d |-> d[*2]);",
+        "assert property (@(posedge c) d |-> d[*0]);",
+        "assert property (@(posedge c) d |-> d[*3:1]);",
+        "assert property (@(posedge c) d |-> d[*2:$]);",
+        "assert property (@(posedge c) d |=> ##4095 d[*2]);",
+        "assert property (@(posedge c) d |-> d[*2] ##1 d);",
+        "assert property (@(posedge c) d[*2] |-> d);",
+        "assert property (@(posedge c) d |-> d[=2]);",
         "assert property (@(posedge c) $past(d,0));",
         "assert property (@(posedge c) $past(d,4097));",
         "assert property (@(posedge c) bus == $past(bus,4097));",

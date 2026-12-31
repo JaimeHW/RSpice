@@ -523,6 +523,7 @@ pub(super) fn lower(
         antecedent,
         consequent,
         window: decl.window,
+        repeat: decl.repeat,
         failure,
         span: decl.span.into(),
         origin: None,

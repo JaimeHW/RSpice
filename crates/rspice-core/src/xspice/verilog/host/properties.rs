@@ -59,6 +59,9 @@ struct State {
     unfinished: u64,
     last: Option<Slot>,
     pending: VecDeque<Attempt>,
+    /// Matching tail shared by all overlapping attempts. Newer attempts
+    /// must also reach their own earliest completion edge.
+    consecutive: u16,
     history: Vec<VecDeque<Bit>>,
 }
 
@@ -419,6 +422,7 @@ impl Properties {
                 if evaluate(&plan.properties[index].disable, &live) == Bit::One {
                     state.canceled += state.pending.len() as u64;
                     state.pending.clear();
+                    state.consecutive = 0;
                 }
             }
             let Some(edge) = classify_edge(before, after) else {
@@ -603,6 +607,7 @@ impl Properties {
                 state.disabled += 1;
                 state.canceled += state.pending.len() as u64;
                 state.pending.clear();
+                state.consecutive = 0;
             } else {
                 if property.antecedent.is_empty() || check(&property.antecedent)? == Bit::One {
                     state.pending.push_back(Attempt {
@@ -612,9 +617,9 @@ impl Properties {
                 } else {
                     state.vacuous += 1;
                 }
-                // Every attempt has the same delay window. A true observation
-                // satisfies the whole eligible prefix, otherwise expire only
-                // attempts that have exhausted their final possible tick.
+                // All attempts see the same samples. A complete run
+                // satisfies the eligible prefix. A mismatch expires
+                // attempts that cannot start another run within the window.
                 let (min, max) = property.window;
                 if state
                     .pending
@@ -622,14 +627,25 @@ impl Properties {
                     .is_some_and(|a| state.sample - a.sample >= u64::from(min))
                 {
                     let value = check(&property.consequent)?;
-                    let threshold = if value == Bit::One { min } else { max };
-                    while state
-                        .pending
-                        .front()
-                        .is_some_and(|a| state.sample - a.sample >= u64::from(threshold))
+                    let matched = if value == Bit::One {
+                        state.consecutive + 1
+                    } else {
+                        0
+                    };
+                    let complete = matched >= property.repeat;
+                    let threshold = if complete {
+                        min + property.repeat - 1
+                    } else {
+                        max
+                    };
+                    while (complete || matched == 0)
+                        && state
+                            .pending
+                            .front()
+                            .is_some_and(|a| state.sample - a.sample >= u64::from(threshold))
                     {
                         let attempt = state.pending.pop_front().expect("eligible attempt");
-                        if value == Bit::One {
+                        if complete {
                             state.passed += 1;
                         } else {
                             state.failed += 1;
@@ -650,6 +666,14 @@ impl Properties {
                                 },
                             });
                         }
+                    }
+                    if property.repeat > 1 {
+                        // Keep just the suffix still usable by the oldest
+                        // open attempt. No per-edge scan or per-attempt run.
+                        state.consecutive = state.pending.front().map_or(0, |a| {
+                            let samples = state.sample - a.sample + 1;
+                            matched.min(samples.saturating_sub(u64::from(min)) as u16)
+                        });
                     }
                 }
             }
@@ -814,6 +838,7 @@ impl Properties {
     ) {
         for (state, property) in self.image.states.iter_mut().zip(&plan.properties) {
             state.unfinished += state.pending.len() as u64;
+            state.consecutive = 0;
             for attempt in state.pending.drain(..) {
                 effects.report_property(
                     plan,
@@ -912,12 +937,18 @@ impl Properties {
             if total != Some(state.sample)
                 || (property.disable.is_empty() && (state.disabled != 0 || state.canceled != 0))
                 || (property.antecedent.is_empty() && state.vacuous != 0)
-                || (property.window.1 == 0 && (state.canceled != 0 || state.unfinished != 0))
+                || (property.last_offset() == 0 && (state.canceled != 0 || state.unfinished != 0))
             {
                 return Err("invalid assertion outcome counts".into());
             }
             if state.last.is_some() != (state.sample != 0)
                 || state.last.is_some_and(beyond)
+                || state.consecutive >= property.repeat
+                || state.consecutive != 0
+                    && state.pending.front().is_none_or(|a| {
+                        state.sample.saturating_sub(a.sample).saturating_add(1)
+                            < u64::from(property.window.0) + u64::from(state.consecutive)
+                    })
                 || state.history.len() != inputs.len()
                 || state
                     .history
@@ -936,7 +967,8 @@ impl Properties {
                             || attempt.started.time() <= prev.started.time()
                     })
                     || attempt.sample > state.sample
-                    || state.sample - attempt.sample >= u64::from(property.window.1)
+                    || state.sample - attempt.sample
+                        >= u64::from(property.window.1) + u64::from(state.consecutive)
                     || beyond(attempt.started)
                     || state.last.is_none_or(|last| {
                         if attempt.sample == state.sample {
@@ -1029,7 +1061,7 @@ fn sampled_values<'a>(
     use std::fmt::Write;
     let mut text = String::new();
     // The antecedent of a delayed implication ran on a different tick.
-    let antecedent = if property.window.1 == 0 {
+    let antecedent = if property.last_offset() == 0 {
         property.antecedent.as_slice()
     } else {
         &[]

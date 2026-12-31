@@ -4629,6 +4629,8 @@ pub(crate) struct ConcurrentAssertion {
     pub antecedent: Option<Expression>,
     pub consequent: Expression,
     pub window: (u16, u16),
+    /// Required consecutive matches of the terminal Boolean operand.
+    pub repeat: u16,
     pub failure: Option<DigitalStatement>,
     pub span: Span,
 }

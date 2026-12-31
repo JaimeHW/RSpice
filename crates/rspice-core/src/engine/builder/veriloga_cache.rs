@@ -684,7 +684,8 @@ use super::*;
 // Version 275 evaluates typed sampled predicates from preponed signal values.
 // Version 276 lowers chained overlapping assertion gates at the same sample.
 // Version 277 retains whole sampled assertion words across edges and checkpoints.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 277;
+// Version 278 tracks bounded assertion repetition across overlapping attempts.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 278;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -5020,8 +5020,10 @@ impl<'a> Parser<'a> {
 
                 let name = self.parameter_scopes.resolve(name);
                 // Array element access `arr[index]`, or — in the discrete
-                // subset — a constant part-select `bus[msb:lsb]`.
-                if self.match_token(TokenKind::LBracket) {
+                // subset — a constant part-select `bus[msb:lsb]`. A
+                // consecutive repetition [*N] belongs to the property.
+                if self.check(TokenKind::LBracket) && !self.peek_is(TokenKind::Star) {
+                    self.advance();
                     let index = self.parse_expression()?;
                     if let Some((ascending, width)) = self.parse_indexed_part_width()? {
                         return Ok(Expression::Digital(DigitalExpr::IndexedPartSelect(
@@ -5049,7 +5051,7 @@ impl<'a> Parser<'a> {
                         )));
                     }
                     self.expect(TokenKind::RBracket)?;
-                    if self.check(TokenKind::LBracket) {
+                    if self.check(TokenKind::LBracket) && !self.peek_is(TokenKind::Star) {
                         return Ok(Expression::Digital(
                             match self.parse_array_packed_select(name, index, start)? {
                                 digital::PackedSelection::Array(select) => {

@@ -403,7 +403,8 @@ use smol_str::SmolStr;
 /// Version 289 evaluates typed sampled predicates from preponed signal values.
 /// Version 290 lowers chained overlapping assertion gates at the same sample.
 /// Version 291 retains whole sampled assertion words across edges and checkpoints.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 291;
+/// Version 292 tracks bounded assertion repetition across overlapping attempts.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 292;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

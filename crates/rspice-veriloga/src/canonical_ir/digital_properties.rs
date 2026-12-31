@@ -26,7 +26,7 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
                 _ => 0,
             })
             .fold(0usize, usize::saturating_add);
-        let cells = reads.saturating_add(1 + usize::from(property.window.1));
+        let cells = reads.saturating_add(1 + usize::from(property.last_offset()));
         remaining = remaining
             .checked_sub(cells)
             .ok_or("assertion history and delay windows exceed 1048576 cells")?;
@@ -108,12 +108,19 @@ pub struct DigitalProperty {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expressions: Vec<super::digital::DigitalOverrideValue>,
     pub window: (u16, u16),
+    /// Required consecutive matches of the terminal Boolean operand.
+    pub repeat: u16,
     pub failure: PropertyFailure,
     pub span: SourceSpanRef,
     pub origin: Option<DigitalSourceLine>,
 }
 
 impl DigitalProperty {
+    /// Last possible sample relative to an attempt's triggering edge.
+    pub fn last_offset(&self) -> u16 {
+        self.window.1.saturating_add(self.repeat.saturating_sub(1))
+    }
+
     pub(crate) fn remap(&mut self, signals: &[DigitalSignalId]) {
         let update = |id: &mut DigitalSignalId| *id = signals[usize::from(*id)];
         update(&mut self.clock);
@@ -177,7 +184,9 @@ impl DigitalProperty {
         }
         let (low, high) = self.window;
         if low > high
-            || high > crate::ast::MAX_PROPERTY_DELAY
+            || self.repeat == 0
+            || self.repeat > crate::ast::MAX_PROPERTY_DELAY
+            || self.last_offset() > crate::ast::MAX_PROPERTY_DELAY
             || (self.antecedent.is_empty() && high != 0)
             || plan.scopes.get(self.scope.index()).is_none_or(|scope| {
                 !matches!(

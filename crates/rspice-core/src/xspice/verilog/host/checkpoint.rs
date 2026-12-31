@@ -1650,6 +1650,55 @@ endmodule
     }
 
     #[test]
+    fn repeated_consequent_preserves_partial_matches_across_resume() {
+        let mut host = sv_host(
+            r#"`timescale 1ns/1ns
+          module tb;
+            bit clk,req,d;
+            hold: assert property (@(posedge clk) req |-> d[*3]);
+            initial begin
+                req=1; d=1;
+                #1 clk=1;
+                #1 clk=0;
+                #1 clk=1;
+                #1 clk=0; req=0;
+                #1 clk=1;
+                #1 clk=0; d=0;
+                #1 clk=1;
+            end
+          endmodule"#,
+        );
+        host.start().unwrap();
+        host.advance_to(3).unwrap();
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut host, &mut restored] {
+            run.advance_to(7).unwrap();
+            let checks = run.property_reports();
+            let p = &checks[0];
+            assert_eq!((p.passed, p.failed, p.pending), (1, 1, 0), "{p:?}");
+            let records = run.drain_hdl_output();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].tick, 7);
+            assert!(records[0].text.contains("from tick 3"));
+        }
+        for invalid in [0, 3] {
+            let mut value = serde_json::to_value(&saved).unwrap();
+            value["properties"]["states"][0]["consecutive"] = json!(invalid);
+            let invalid: HostCheckpoint = serde_json::from_value(value).unwrap();
+            assert!(
+                host.fresh()
+                    .restored_checkpoint(&invalid, Default::default())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn pending_implications_and_sampled_history_resume_once_after_retry() {
         let mut accepted = sv_host(
             r#"`timescale 1ns/1ns

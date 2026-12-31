@@ -56,16 +56,16 @@ impl Parser<'_> {
     }
 
     /// A macro can parenthesize the entire property. Strip only pairs
-    /// enclosing an implication, leaving a parenthesized antecedent or an
-    /// ordinary expression for the expression parser. One lookahead pass.
-    fn implication_groups(&self) -> usize {
+    /// enclosing temporal syntax, leaving ordinary parentheses for the
+    /// expression parser.
+    fn property_groups(&self) -> usize {
         let tokens = &self.tokens[self.pos..];
         let mut groups = tokens
             .iter()
             .take_while(|token| token.kind == TokenKind::LParen)
             .count();
         let mut depth = groups;
-        for token in &tokens[groups..] {
+        for (i, token) in tokens.iter().enumerate().skip(groups) {
             if groups == 0 {
                 break;
             }
@@ -80,11 +80,40 @@ impl Parser<'_> {
                 {
                     return groups;
                 }
+                TokenKind::LBracket
+                    if depth == groups
+                        && tokens.get(i + 1).is_some_and(|t| t.kind == TokenKind::Star) =>
+                {
+                    return groups;
+                }
                 TokenKind::Semicolon => break,
                 _ => (),
             }
         }
         0
+    }
+
+    fn terminal_repetition(&mut self, latest: u16) -> Result<u16, ParseError> {
+        if !self.match_token(TokenKind::LBracket) {
+            return Ok(1);
+        }
+        self.expect(TokenKind::Star)?;
+        let min = self.property_delay()?;
+        let max = if self.match_token(TokenKind::Colon) {
+            self.property_delay()?
+        } else {
+            min
+        };
+        self.expect(TokenKind::RBracket)?;
+        if min == 0 || min > max {
+            return Err(self.property_error("expected a positive, ordered repetition range"));
+        }
+        if latest + max - 1 > crate::ast::MAX_PROPERTY_DELAY {
+            return Err(self.property_error("delay and repetition exceed 4096 clock ticks"));
+        }
+        // A terminal Boolean sequence is existential. Every longer
+        // alternative starts with the minimal match on the same edge.
+        Ok(min)
     }
 
     pub(super) fn parse_concurrent_assertion(
@@ -143,7 +172,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        let mut groups = self.implication_groups();
+        let mut groups = self.property_groups();
         for _ in 0..groups {
             self.advance();
         }
@@ -180,7 +209,7 @@ impl Parser<'_> {
             // only when both a and b match this edge. A false or unknown
             // gate makes that sample vacuous. Delayed outer gates would
             // need separate attempts at different sample points.
-            let nested = self.implication_groups();
+            let nested = self.property_groups();
             for _ in 0..nested {
                 self.advance();
             }
@@ -209,6 +238,7 @@ impl Parser<'_> {
                 span,
             });
         };
+        let repeat = self.terminal_repetition(window.1)?;
         for _ in 0..=groups {
             self.expect(TokenKind::RParen)?;
         }
@@ -229,6 +259,7 @@ impl Parser<'_> {
             antecedent,
             consequent,
             window,
+            repeat,
             failure,
             span: start.extend(self.previous_span()),
         });
