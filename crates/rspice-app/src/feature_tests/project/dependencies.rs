@@ -107,15 +107,20 @@ pub(super) fn expected_said(label: &str, mark: Option<&str>) -> (Option<Said>, S
     (mark.map(|_| said.clone()), said)
 }
 
+/// The first frame starts the disk check. Render the rows with its findings
+/// before reading statuses, contents, filters or the actions on a library.
+fn dependency_page(ctx: &egui::Context, app: &mut RSpiceApp) -> egui::FullOutput {
+    app_frame(ctx, app, Vec::new());
+    crate::feature_tests::settle_model_files(app);
+    app_frame(ctx, app, Vec::new())
+}
+
 /// What the table and the inspector say about `library`, in the frame
 /// after it was selected.
 pub(super) fn said_about(app: &mut RSpiceApp, library: &DependencyLibrary) -> (Option<Said>, Said) {
     app.state.project.project_dependency_selection = Some(library.clone());
     let ctx = offscreen();
-    app_frame(&ctx, app, Vec::new());
-    crate::feature_tests::settle_model_files(app);
-    let output = app_frame(&ctx, app, Vec::new());
-    let nodes = announced(&output);
+    let nodes = announced(&dependency_page(&ctx, app));
 
     let table = table_row(&nodes, library.shown_name(), library.kind.label());
     assert_eq!(
@@ -299,8 +304,7 @@ fn a_model_library_kept_in_the_project_is_in_the_project_in_every_place() {
 fn the_page_offers_no_technology() {
     let mut libraries = libraries();
     let ctx = offscreen();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let page = app_frame(&ctx, &mut libraries.app, Vec::new());
+    let page = dependency_page(&ctx, &mut libraries.app);
     let rows = ledger_rows(&page);
     assert!(
         !rows.iter().any(|row| row.contains("Kind: Technology, ")),
@@ -362,8 +366,7 @@ fn the_bar_filter_keeps_matching_rows_and_is_lost_with_the_project() {
     let name = libraries.changed.clone();
     app.state.project.project_dependency_selection = Some(DependencyLibrary::model(&name));
     let ctx = offscreen();
-    app_frame(&ctx, app, Vec::new());
-    let nodes = announced(&app_frame(&ctx, app, Vec::new()));
+    let nodes = announced(&dependency_page(&ctx, app));
     assert!(
         table_row(&nodes, &libraries.found, "Model library").is_empty(),
         "the filter hides it"
@@ -480,8 +483,7 @@ pub(super) fn open_menu(
     name: &str,
     kind: &str,
 ) -> egui::FullOutput {
-    app_frame(ctx, app, Vec::new());
-    let page = app_frame(ctx, app, Vec::new());
+    let page = dependency_page(ctx, app);
     app_frame(ctx, app, menu_on(&page, name, kind));
     app_frame(ctx, app, Vec::new())
 }
@@ -519,8 +521,7 @@ fn a_problem_is_found_by_its_words_and_a_sound_status_is_not() {
     let mut libraries = libraries();
     let ctx = offscreen();
     libraries.app.state.project.dependencies.filter = "not found".to_owned();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let rows = ledger_rows(&app_frame(&ctx, &mut libraries.app, Vec::new()));
+    let rows = ledger_rows(&dependency_page(&ctx, &mut libraries.app));
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert!(
         names_row(&rows[0], &libraries.missing, "Model library"),
@@ -532,8 +533,7 @@ fn a_problem_is_found_by_its_words_and_a_sound_status_is_not() {
     );
 
     libraries.app.state.project.dependencies.filter = "in project".to_owned();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let page = app_frame(&ctx, &mut libraries.app, Vec::new());
+    let page = dependency_page(&ctx, &mut libraries.app);
     assert!(ledger_rows(&page).is_empty(), "{:#?}", ledger_rows(&page));
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
@@ -551,8 +551,7 @@ fn each_library_counts_what_it_provides() {
     }
     libraries.app.state.model.library_manager.add_library(parts);
     let ctx = offscreen();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let nodes = announced(&app_frame(&ctx, &mut libraries.app, Vec::new()));
+    let nodes = announced(&dependency_page(&ctx, &mut libraries.app));
     let contents = |name: &str, kind: &str| {
         let row = table_row(&nodes, name, kind);
         assert_eq!(row.len(), 1, "one row names {name}: {nodes:#?}");
@@ -617,8 +616,7 @@ fn a_model_library_states_its_authority_models_and_files_in_the_inspector() {
     libraries.app.state.project.project_dependency_selection =
         Some(DependencyLibrary::model(&name));
     let ctx = offscreen();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let output = app_frame(&ctx, &mut libraries.app, Vec::new());
+    let output = dependency_page(&ctx, &mut libraries.app);
     let nodes = announced(&output);
     // The activity rail's Models is a name with no value, not a row.
     let value = |label: &str| {
@@ -946,8 +944,7 @@ fn a_model_library_removed_from_its_row_comes_back_with_undo() {
 fn enter_on_a_design_library_opens_it_in_the_library_manager() {
     let mut libraries = libraries();
     let ctx = offscreen();
-    app_frame(&ctx, &mut libraries.app, Vec::new());
-    let page = app_frame(&ctx, &mut libraries.app, Vec::new());
+    let page = dependency_page(&ctx, &mut libraries.app);
     let row = press_on(
         &page,
         "cells",
