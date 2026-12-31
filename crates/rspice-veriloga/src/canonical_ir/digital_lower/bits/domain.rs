@@ -2,18 +2,6 @@
 //! Resolve only on demand, independently of process and constant evaluation.
 use super::*;
 
-pub(super) fn two_state_object(lowerer: &ProcessLowerer<'_>, name: &str) -> bool {
-    if lowerer.lookup_local(name).is_none() {
-        if let Some(layout) = lowerer.constants.layouts.get(name) {
-            return layout.two_state;
-        }
-        if let Some((_, ty)) = lowerer.constants.bits.get(name) {
-            return ty.two_state;
-        }
-    }
-    lowerer.two_state_name(name)
-}
-
 // Only the domain of an unevaluated selector or shift count matters.
 // Check the type, never its current value (including a known 4-state
 // constant). Do not traverse the indices of a read or arguments of a call.
@@ -24,7 +12,7 @@ pub(super) fn two_state_control(
 ) -> bool {
     use crate::ast::IntegralCastTarget as Cast;
 
-    let named = |name: &str| two_state_object(lowerer, name);
+    let named = |name: &str| lowerer.two_state_name(name);
     let mut current = Some(control);
     let mut pending = Vec::new();
     while let Some(expr) = current.take().or_else(|| pending.pop()) {

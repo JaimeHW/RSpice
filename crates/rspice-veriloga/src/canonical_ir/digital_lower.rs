@@ -3856,10 +3856,21 @@ impl ProcessLowerer<'_> {
         }
         match self.lookup_local(name) {
             Some(local) => self.locals[usize::from(local)].two_state,
-            None => self
-                .index
-                .get(name)
-                .is_some_and(|&id| self.signals[usize::from(id)].kind.is_two_state()),
+            // Match declared_range_of: an object in scope takes priority
+            // over a parameter. Even when folded into a literal the latter
+            // retains its domain for invalid bit selects (§11.5.1).
+            None => {
+                if let Some(&id) = self.index.get(name) {
+                    self.signals[usize::from(id)].kind.is_two_state()
+                } else if let Some(layout) = self.constants.layouts.get(name) {
+                    layout.two_state
+                } else {
+                    self.constants
+                        .bits
+                        .get(name)
+                        .is_some_and(|(_, ty)| ty.two_state)
+                }
+            }
         }
     }
 

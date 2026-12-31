@@ -1,6 +1,6 @@
 //! Static rank and direction metadata stays out of the runtime signal
 //! representation. Variable dimension indices select among the same facts.
-use super::domain::{two_state_control, two_state_object};
+use super::domain::two_state_control;
 use super::*;
 use crate::ast::ArrayQuery;
 
@@ -158,7 +158,7 @@ fn two_state_element(lowerer: &ProcessLowerer<'_>, value: &Expression) -> bool {
         _ => value,
     };
     match source {
-        Expression::Identifier(id) => two_state_object(lowerer, &id.name),
+        Expression::Identifier(id) => lowerer.two_state_name(&id.name),
         Expression::Digital(DigitalExpr::IntegralCast(cast)) => match &cast.target {
             IntegralCastTarget::TwoStateElement => true,
             IntegralCastTarget::Width(ty) => {

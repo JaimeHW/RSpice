@@ -390,7 +390,8 @@ use smol_str::SmolStr;
 /// Version 276 binds mixed timer and detector controls to incoming digital samples.
 /// Version 277 evaluates live four-state disable expressions on wrapped properties.
 /// Version 278 preserves explicit timer tolerance sites in serialized bytecode.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 278;
+/// Version 279 retains two-state parameter domains on invalid bit selects.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 279;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

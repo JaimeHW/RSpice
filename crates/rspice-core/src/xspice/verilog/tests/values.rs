@@ -5,6 +5,116 @@
 
 use super::*;
 
+/// IEEE 1800-2017 §11.5.1. An invalid single-bit select from bit
+/// yields 0. Even for bit, a part-select fills missing positions with X.
+/// The parameter's declared type survives folding and local shadowing.
+#[test]
+fn invalid_indices_keep_the_domain_of_the_selected_parameter() {
+    let trace = both_sv_orders(
+        r#"module tb;
+  localparam bit [15:8] T = 8'b10011101;
+  localparam logic [15:8] L = T;
+  localparam logic [95:0] W = (96'd1<<65)+8;
+  localparam logic [7:0] F = {T[6],T['x],T[11:6]};
+  localparam logic [7:0] G = {L[6],L['x],L[11:6]};
+  localparam logic [7:0] H = {T[W],T['z],T[W+:6]};
+  bit [15:8] t;
+  logic [15:8] l;
+  logic [95:0] w;
+  integer i;
+  initial begin
+    t=T; l=L; w=W; i=6;
+    $display("%b %b %b", F,G,H);
+    $display("%b %b %b", {T[i],T['x],T[i+:6]}, {L[i],L['x],L[i+:6]}, {T[w],T['z],T[w+:6]});
+    $display("%b %b %b", {t[i],t['x],t[i+:6]}, {l[i],l['x],l[i+:6]}, {t[w],t['z],t[w+:6]});
+    begin : shadow
+      logic [15:8] T;
+      T=0;
+      $display("%b", T[i]);
+    end
+  end
+endmodule"#,
+    );
+    assert_eq!(trace, "001101xx xx1101xx 00xxxxxx\n".repeat(3) + "x\n");
+}
+
+/// A 69-bit vector in both orientations. Ranges 3..8 and 70..75
+/// miss exactly two bits at opposite ends. Number the retained
+/// nibbles from the declared left edge even for the ascending vector.
+#[test]
+fn nonzero_packed_bounds_only_update_the_intersection_of_each_part() {
+    let trace = both_sv_orders(
+        r#"module tb;
+  localparam logic [73:5] D = {4'b1z01,61'b0,4'bx110};
+  localparam logic [5:73] A = D;
+  localparam logic [11:0] F = {D[75:70],A[70:75]};
+  logic [73:5] d;
+  logic [5:73] a;
+  bit [73:5] b;
+  integer i;
+  initial begin
+    d=D; a=A; b=D;
+    $display("%b", F);
+    i=70;
+    $display("%b %b %b", d[i+:6],a[i+:6],b[i+:6]);
+    d[i+:6]=6'b01xz01; a[i+:6]=6'b01xz01; b[i+:6]=6'b01xz01;
+    i=8;
+    $display("%b %b %b", d[i-:6],a[i-:6],b[i-:6]);
+    d[i-:6]=6'b10xz10; a[i-:6]=6'b10xz10; b[i-:6]=6'b10xz10;
+    $display("%b%b %b%b %b%b", d[73:70],d[8:5],a[5:8],a[70:73],b[73:70],b[8:5]);
+    $display("%b %b %b", |d[69:9], |a[9:69], |b[69:9]);
+  end
+endmodule"#,
+    );
+    assert_eq!(
+        trace,
+        "\
+xx1z01x110xx
+xx1z01 x110xx xx1001
+x110xx xx1z01 0110xx
+xz0110xz xz1001xz 00011000
+0 0 0
+"
+    );
+}
+
+/// IEEE 1800-2017 §7.4.6 and Table 7-1. The low bits of a very wide
+/// index may name a valid slot. Only an entirely valid index may use it.
+#[test]
+fn invalid_array_indices_do_not_alias_a_valid_word_or_a_pending_update() {
+    let trace = both_sv_orders(
+        r#"module tb;
+  logic [12:5] a[10:9];
+  bit [5:12] b[-10:-9];
+  logic signed [96:0] index;
+  integer i;
+  initial begin
+    a[9]=8'h96; a[10]=8'h69; b[-9]=8'h96; b[-10]=8'h69;
+    for(i=0;i<6;i++) begin
+      case(i)
+        0:index=8;
+        1:index=11;
+        2:index=(97'd1<<65)+9;
+        3:index=-((97'd1<<68)-10);
+        4:index='x;
+        5:index='z;
+      endcase
+      $display("%b %b %b %b",a[index],a[index][6+:4],b[-index],b[-index][6+:4]);
+      a[index]='1; b[-index]='1;
+      a[index][7]=1; b[-index][7]=1;
+      a[index][6+:4]=0; b[-index][6+:4]=0;
+      a[index][11:8]<='x; b[-index][8:11]<='x;
+    end
+    #1 $display("%h %h %h %h",a[9],a[10],b[-9],b[-10]);
+  end
+endmodule"#,
+    );
+    assert_eq!(
+        trace,
+        "xxxxxxxx xxxx 00000000 0000\n".repeat(6) + "96 69 96 69\n"
+    );
+}
+
 /// IEEE 1800-2017 §§6.12.2, 11.4.1. A real operand promotes division
 /// even inside a compound assignment. The result rounds on assignment.
 #[test]

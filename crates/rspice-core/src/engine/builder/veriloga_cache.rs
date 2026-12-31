@@ -671,7 +671,8 @@ use super::*;
 // Version 262 binds mixed timer and detector controls to incoming digital samples.
 // Version 263 evaluates live four-state disable expressions on wrapped properties.
 // Version 264 preserves explicit timer tolerance sites in serialized bytecode.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 264;
+// Version 265 retains two-state parameter domains on invalid bit selects.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 265;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
