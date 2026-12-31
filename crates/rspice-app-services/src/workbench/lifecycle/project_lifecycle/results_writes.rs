@@ -282,7 +282,7 @@ pub fn start_results_write(state: &mut dyn LifecycleHost, path: &Path) {
     platform.results_save = Some(ResultsSave {
         transaction: TransactionId::new(),
         then: own_write(path),
-        step: ResultsSaveStep::Writing(write),
+        step: ResultsSaveStep::Writing(Box::new(write)),
     });
 }
 
@@ -298,7 +298,6 @@ pub fn take_finished_results_write(
     let ResultsSaveStep::Writing(write) = &platform.results_save.as_ref()?.step else {
         return None;
     };
-    let write = write.clone();
     let written = write
         .shared
         .written
@@ -306,6 +305,9 @@ pub fn take_finished_results_write(
         .unwrap_or_else(PoisonError::into_inner)
         .take()?;
     let save = platform.results_save.take()?;
+    let ResultsSaveStep::Writing(write) = save.step else {
+        unreachable!("the completed file write was just taken")
+    };
     if write.from != version(platform) {
         return Some((save.transaction, Ok(())));
     }

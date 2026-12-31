@@ -1179,7 +1179,7 @@ fn format_length_local(length: Length, unit: LengthUnit) -> String {
     super::format_length(length, unit)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "windows")]
 fn apply_suggested_paper(
     draft: &mut HardcopyDialogState,
     capabilities: &crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot,

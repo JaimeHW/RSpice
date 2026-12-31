@@ -177,6 +177,7 @@ mod tests {
 
     use super::*;
     use crate::engine_bridge::EngineBridge;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::error::SimulationError;
     use crate::live_transient::{LiveTransientPublisher, LiveTransientQueue};
 
@@ -234,6 +235,7 @@ C1 out 0 10n
     }
 
     /// What [`DECK`] leaves in the page when it is stopped at `stop`, and in a desktop's host.
+    #[cfg(not(target_arch = "wasm32"))]
     fn stopped(start_time: f64, stop: f64) -> (Option<PartialRows>, Option<SimulationResult>) {
         let rows = Mutex::new(StreamedRows::from(start_time));
         let slot = crate::partial_transient::PartialTransientSlot::default();
@@ -272,6 +274,7 @@ C1 out 0 10n
 
     /// A run stopped in the browser keeps the rows a desktop run stopped at the same point does:
     /// the same signals, from the same start, each sample the same.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_run_stopped_in_the_browser_keeps_the_rows_the_desktop_keeps() {
         for start_time in [0.0, 33.3e-6] {
@@ -286,6 +289,7 @@ C1 out 0 10n
     }
 
     /// A run stopped before its result starts keeps nothing, as on the desktop.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_run_stopped_in_the_browser_before_its_result_starts_keeps_nothing() {
         let (streamed, desktop) = stopped(33.3e-6, 5e-6);

@@ -256,7 +256,7 @@ pub(crate) fn recent_projects(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NothingListed {
     /// No project was opened yet.
-    NoRecents,
+    EmptyHistory,
     /// Pinned projects alone are shown, and none is pinned.
     NoPinned,
     /// Nothing the filter leaves matches the search.
@@ -274,7 +274,7 @@ impl NothingListed {
             .iter()
             .all(|recent| recent.kind != RecentKind::Project)
         {
-            Self::NoRecents
+            Self::EmptyHistory
         } else if query.trim().is_empty() && filter == ProjectLauncherFilter::Pinned {
             Self::NoPinned
         } else {
@@ -284,7 +284,7 @@ impl NothingListed {
 
     pub(crate) const fn title(self) -> &'static str {
         match self {
-            Self::NoRecents => "No recent projects",
+            Self::EmptyHistory => "No recent projects",
             Self::NoPinned => "No pinned projects",
             Self::NoMatch => "No projects match the search",
         }
@@ -292,7 +292,7 @@ impl NothingListed {
 
     pub(crate) const fn body(self) -> &'static str {
         match self {
-            Self::NoRecents => "Projects you create or open are listed here, most recent first.",
+            Self::EmptyHistory => "Projects you create or open are listed here, most recent first.",
             Self::NoPinned => {
                 "The pin at the end of a project's row keeps it at the top of the list."
             }

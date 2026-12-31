@@ -897,7 +897,7 @@ fn canvas_banner_with_actions(
                 let words = ui.label(message);
                 let mut pressed = None;
                 for (at, (action, refusal)) in actions.iter().enumerate() {
-                    let button = crate::ui::widgets::Button::new(*action)
+                    let button = crate::ui::widgets::Button::new(action)
                         .enabled(refusal.is_none())
                         .show(ui);
                     let button = match refusal {

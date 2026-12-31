@@ -1064,7 +1064,7 @@ fn build_project_entries(cx: &Cx<'_, ProjectFeature>) -> Vec<RecentProject> {
 fn empty_project_list(ui: &mut Ui, nothing: NothingListed, action: &mut Option<LauncherAction>) {
     let t = Tokens::get(ui.ctx());
     let (title, body) = (nothing.title(), nothing.body());
-    let no_recents = nothing == NothingListed::NoRecents;
+    let no_recents = nothing == NothingListed::EmptyHistory;
     let title_font = theme::sans(tokens::FS_2, FontWeight::SemiBold);
     let body_font = theme::sans(tokens::FS_2, FontWeight::Regular);
     let line = |text: &str, font: &egui::FontId| {

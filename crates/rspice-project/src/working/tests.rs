@@ -91,8 +91,10 @@ fn pending_schematic(x: i32) -> Schematic {
 
 #[test]
 fn committed_and_current_captures_use_active_authority_without_consuming_live_edits() {
-    let mut workspace = ProjectWorkspace::default();
-    workspace.project_metadata_dirty = true;
+    let mut workspace = ProjectWorkspace {
+        project_metadata_dirty: true,
+        ..Default::default()
+    };
     workspace.open_views[0].dirty = true;
     let active_key = workspace.active_key();
     let other_key = CellViewRef::new(

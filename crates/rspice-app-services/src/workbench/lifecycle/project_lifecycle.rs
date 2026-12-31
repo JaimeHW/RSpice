@@ -1516,7 +1516,7 @@ pub enum ResultsSaveStep {
     /// The results it names are being kept beside its file.
     Placing(crate::io::result_segments::SegmentPlacement),
     /// The results' own write is writing the file.
-    Writing(ResultsFileWrite),
+    Writing(Box<ResultsFileWrite>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
