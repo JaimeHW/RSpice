@@ -227,6 +227,80 @@ fn stateful_event_placement_is_checked_before_lowering() {
 }
 
 #[test]
+fn unused_analog_functions_still_obey_stateful_placement_rules() {
+    use rspice_veriloga::{CompileError, CompilerOptions, LimexpMode, VerilogACompiler};
+    let source = |body: &str| {
+        format!(
+            "module placement(p); inout p; electrical p;
+         analog function real f; input real x;
+           begin {body} end
+         endfunction
+         analog I(p)<+V(p); endmodule"
+        )
+    };
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        limexp: LimexpMode::Strict,
+        ..Default::default()
+    });
+    for call in [
+        "last_crossing(x,1)",
+        "cross(x,1)",
+        "above(x)",
+        "absdelta(x,0.1)",
+        "timer(x)",
+        "ddt(x)",
+        "idt(x)",
+        "idtmod(x,0,1)",
+        "transition(x,1p,1p)",
+        "slew(x,1.0)",
+        "absdelay(x,1p)",
+        "laplace_nd(x,{1},{1,2})",
+        "zi_nd(x,{1},{1,2},1p)",
+        "limexp(x)",
+    ] {
+        let code = source(&format!("if (0) f={call}; else f=x;"));
+        let Err(CompileError::Semantic(error)) = compiler.compile_runtime(&code, None) else {
+            panic!("accepted an uncalled function containing {call}");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("inside a user-defined analog function"),
+            "{error}"
+        );
+        let span = error.span;
+        assert_eq!(&code[span.start as usize..span.end as usize], call);
+    }
+    for declaration in ["localparam real y=ddt(1.0);", "real y=last_crossing(x);"] {
+        let code = source("f=y;").replace("begin f=y;", &format!("{declaration} begin f=y;"));
+        let Err(CompileError::Semantic(error)) = compiler.compile_runtime(&code, None) else {
+            panic!("accepted {declaration} in an uncalled function");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("inside a user-defined analog function"),
+            "{error}"
+        );
+    }
+    let code = source("@(timer(1p)) f=x;");
+    let Err(CompileError::Semantic(error)) = compiler.compile_runtime(&code, None) else {
+        panic!("accepted a wait inside a function");
+    };
+    assert!(error.to_string().contains("wait on an event"), "{error}");
+    assert_eq!(error.span.start as usize, code.find("@(timer").unwrap());
+    compiler
+        .compile_runtime(&source("f=exp(x);"), None)
+        .unwrap();
+    VerilogACompiler::new(CompilerOptions {
+        limexp: LimexpMode::Legacy,
+        ..Default::default()
+    })
+    .compile_runtime(&source("f=limexp(x);"), None)
+    .unwrap();
+}
+
+#[test]
 fn event_tolerances_require_nonnegative_constants_at_the_source_operand() {
     use rspice_veriloga::{CompileError, CompilerOptions, VerilogACompiler};
     let compiler = VerilogACompiler::new(CompilerOptions {

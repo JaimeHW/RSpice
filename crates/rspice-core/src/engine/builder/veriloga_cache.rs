@@ -676,7 +676,8 @@ use super::*;
 // Version 267 identifies each immediate assertion and assumption for outcome reporting.
 // Version 268 propagates explicit nature tolerances through flattened node bindings.
 // Version 269 records affine absdelta enable margins and binding identities.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 269;
+// Version 270 checks stateful operations in all analog function declarations.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 270;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

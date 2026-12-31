@@ -1785,7 +1785,7 @@ impl SemanticAnalyzer {
             .iter()
             .map(|f| (f.name.clone(), f.clone()))
             .collect();
-        self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
+        self.ordered_functions = function_effects::ordered_functions(module, self.limexp);
         self.function_arrays.clear();
         self.function_array_dependencies.clear();
         self.module_language = module.language;
@@ -3366,6 +3366,9 @@ impl SemanticAnalyzer {
             });
         }
         self.in_analog_initial = false;
+        if let Some(error) = self.ordered_functions.placement_error.take() {
+            return Err(CompileError::Semantic(*error));
+        }
 
         // Phase 12: Analyze analog block
         if let Some(block) = &module.analog_block {
@@ -11065,10 +11068,9 @@ impl SemanticAnalyzer {
             (true, false) => "inside a user-defined analog function",
             (false, true) => "under runtime control flow",
         };
-        Err(CompileError::Semantic(SemanticError::new(
-            SemanticErrorKind::InvalidAnalogOperator(format!(
-                "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS 2.4 and 2023 section 4.5.15)"
-            )),
+        Err(CompileError::Semantic(stateful_placement_error(
+            operator,
+            context,
             self.varying_guard.unwrap_or(span),
         )))
     }
@@ -15381,6 +15383,15 @@ fn is_zi_operator_name(name: &str) -> bool {
     ["zi_zp", "zi_zd", "zi_np", "zi_nd"]
         .iter()
         .any(|operator| name.eq_ignore_ascii_case(operator))
+}
+
+fn stateful_placement_error(operator: &str, context: &str, span: Span) -> SemanticError {
+    SemanticError::new(
+        SemanticErrorKind::InvalidAnalogOperator(format!(
+            "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS 2.4 and 2023 section 4.5.15)"
+        )),
+        span,
+    )
 }
 
 /// Canonical name of a source-level analog operator whose state must be

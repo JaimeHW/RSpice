@@ -12,18 +12,77 @@ pub(super) struct OrderedFunctions {
     /// Calls whose symbolic substitution could copy or discard an operand
     /// or an executed check. They can still appear in constant expressions.
     pub materialize: HashSet<SmolStr>,
+    /// Report after the initializer checks, which can give a more specific
+    /// diagnostic for an operator reached before the simulation starts.
+    pub placement_error: Option<Box<SemanticError>>,
 }
 
-pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> OrderedFunctions {
+pub(super) fn ordered_functions(module: &Module, limexp: crate::LimexpMode) -> OrderedFunctions {
+    let functions = &module.functions;
     let mut callers: HashMap<SmolStr, Vec<SmolStr>> = HashMap::new();
     let mut found = OrderedFunctions::default();
-    for (name, function) in functions {
+    let forbidden = |callee: &str, span| {
+        let operator = stateful_analog_operator_call_name(callee).or_else(|| {
+            (limexp == crate::LimexpMode::Strict && callee == "limexp").then_some("limexp")
+        });
+        if (operator.is_none() && !matches!(callee, "cross" | "above" | "timer" | "absdelta"))
+            || functions.iter().any(|user| user.name == callee)
+            || module
+                .digital_routines
+                .iter()
+                .any(|user| user.is_function() && user.name == callee)
+        {
+            return None;
+        }
+        Some(Box::new(match operator {
+            Some(operator) => {
+                stateful_placement_error(operator, "inside a user-defined analog function", span)
+            }
+            None => SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(format!(
+                    "{callee}() used as a value inside a user-defined analog function. Event functions require @(...) outside the function body (VAMS 2.4 sections 4.7.1 and 5.10.3)"
+                )),
+                span,
+            ),
+        }))
+    };
+    // Reuse the declaration walk, in source order. Inlining alone would
+    // miss unused functions and calls folded out of the Newton body.
+    for function in functions {
+        let name = &function.name;
         let mut effects = Effects::default();
+        for parameter in &function.localparams {
+            // Constant declarations do not add executable function effects.
+            if let Some(value) = &parameter.default {
+                crate::ast::visit_expression_while(value, &mut |node| {
+                    if found.placement_error.is_none()
+                        && let Expression::Call(call) = node
+                    {
+                        found.placement_error = forbidden(&call.name, call.span);
+                    }
+                    found.placement_error.is_none()
+                });
+            }
+        }
         effects.declarations(&function.locals);
         for statement in &function.body.statements {
             effects.statement(statement);
         }
-        for (callee, _) in effects.calls {
+        if let Some(span) = effects.analog_statement {
+            found.placement_error.get_or_insert_with(|| {
+                Box::new(SemanticError::new(
+                    SemanticErrorKind::InvalidAnalogOperator(
+                        "an analog function cannot contribute to a branch or wait on an event"
+                            .into(),
+                    ),
+                    span,
+                ))
+            });
+        }
+        for (callee, span) in effects.calls {
+            if found.placement_error.is_none() {
+                found.placement_error = forbidden(&callee, span);
+            }
             callers.entry(callee).or_default().push(name.clone());
         }
         if effects.ordered
@@ -90,6 +149,7 @@ pub(super) fn argument_may_check(argument: &Expression) -> bool {
 
 #[derive(Default)]
 struct Effects {
+    analog_statement: Option<Span>,
     initialization_error: Option<(Span, &'static str)>,
     ordered: bool,
     materialize: bool,
@@ -208,6 +268,7 @@ impl Effects {
                     AnalogStatement::EventControl(statement) => statement.span,
                     _ => unreachable!(),
                 };
+                self.analog_statement.get_or_insert(span);
                 self.initialization_error
                     .get_or_insert((span, "Contributions and analog events"));
                 match statement {

@@ -395,7 +395,8 @@ use smol_str::SmolStr;
 /// Version 281 identifies each immediate assertion and assumption for outcome reporting.
 /// Version 282 propagates explicit nature tolerances through flattened node bindings.
 /// Version 283 records affine absdelta enable margins and binding identities.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 283;
+/// Version 284 checks stateful operations in all analog function declarations.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 284;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
