@@ -1702,9 +1702,17 @@ endmodule
 /// What one testbench prints under the source start order, after checking
 /// that the reverse start order prints the same.
 fn both_orders(source: &str) -> String {
+    both_orders_in("tb.v", source)
+}
+
+fn both_sv_orders(source: &str) -> String {
+    both_orders_in("tb.sv", source)
+}
+
+fn both_orders_in(name: &str, source: &str) -> String {
     let run = |schedule| {
         stdout(&testbench(
-            &[("tb.v", source)],
+            &[(name, source)],
             &HdlTestbenchOptions {
                 schedule,
                 ..HdlTestbenchOptions::default()

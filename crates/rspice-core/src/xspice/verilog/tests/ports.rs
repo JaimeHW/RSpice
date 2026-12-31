@@ -1,9 +1,41 @@
 //! Port forms end to end.
 //!
 //! Expected text is what Icarus Verilog 13.0 printed for the same source
-//! (`iverilog -g2005`, `vvp -n`) in an RSpice-authored probe.
+//! (`iverilog -g2005`, `vvp -n`) in an RSpice-authored probe, except where noted.
 
 use super::*;
+
+/// IEEE 1800-2017 §§6.5, 6.8, 23.2.2.3. An output with a declared
+/// packed type defaults to a variable. Its untouched low bit contributes
+/// X to the parent wire. Only the explicit wire contributes Z, so only
+/// that parent's separate zero driver resolves to zero. Icarus 13 treats
+/// all three as nets in this case (ivtest br_gh307).
+#[test]
+fn partial_packed_drives_keep_the_kind_of_each_output() {
+    let result = both_sv_orders(
+        r#"typedef struct packed {logic b;} element_t;
+typedef struct packed {element_t hi; element_t lo;} pair_t;
+module typed(output pair_t q); assign q.hi.b = 1'b1; endmodule
+module variable(output var pair_t q); assign q.hi.b = 1'b1; endmodule
+module net(output wire pair_t q); assign q.hi.b = 1'b1; endmodule
+module tb;
+  pair_t c,p;
+  wire pair_t w;
+  wire pair_t qt, qv, qn;
+  typed a(qt); variable b(qv); net d(qn);
+  assign qt.lo.b = 0;
+  assign qv.lo.b = 0;
+  assign qn.lo.b = 0;
+  assign c.hi.b = 1;
+  assign w.hi.b = 1;
+  initial begin
+    p.hi.b = 1;
+    #1 $display("%b %b %b %b %b %b", c,w,p,qt,qv,qn);
+  end
+endmodule"#,
+    );
+    assert_eq!(result, "1x 1z 1x 1x 1x 10\n");
+}
 
 /// `output time` in both port styles (IEEE 1364-2005 section 12.3.3's
 /// output-variable type): an unsigned 64-bit variable that keeps a value past

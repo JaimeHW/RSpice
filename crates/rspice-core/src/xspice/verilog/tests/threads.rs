@@ -5,6 +5,40 @@
 
 use super::*;
 
+/// IEEE 1800-2017 §§6.5, 9.2.2.4. Declaration initialization precedes
+/// the processes. The independent initial writer in br_gh687 is legal
+/// only if its static prefix is disjoint from the flip-flop's storage.
+#[test]
+fn always_ff_writes_one_stage_while_an_initial_block_seeds_the_other() {
+    let source = r#"module tb;
+  logic [1:0] stages = '0;
+  bit clk;
+  always_ff @(posedge clk) stages[1] <= stages[0];
+  initial begin
+    stages[0] = 1;
+    #1 clk=1;
+    #1 $display("%b",stages);
+  end
+endmodule"#;
+    assert_eq!(both_sv_orders(source), "11\n");
+    let conflict = source.replace("stages[0] = 1", "stages[1] = 1");
+    let error = run_digital_testbench(
+        &[("pipe.sv".into(), conflict)],
+        &HdlTestbenchOptions::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    for need in [
+        "pipe.sv:4:",
+        "pipe.sv:5:",
+        "conflicting writers of `stages`",
+        "`always_ff`",
+        "`initial`",
+    ] {
+        assert!(error.contains(need), "missing {need:?}: {error}");
+    }
+}
+
 #[test]
 fn functions_in_event_controls_run_on_entry_and_while_waiting() {
     let source = r#"module top;
