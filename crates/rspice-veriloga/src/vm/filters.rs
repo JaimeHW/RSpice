@@ -590,6 +590,25 @@ mod tests {
     }
 
     #[test]
+    fn verification_leaves_the_solver_room_for_the_original_landing() {
+        let mut detector = CrossDetector::default();
+        let floor = 1e-12;
+        detector.set_analog_step_floor(floor);
+        detector.reset_analysis();
+        detector.eval(-1.0, 0.0, 1).unwrap();
+        detector.commit();
+        let end = 1.0 + 32.0 * f64::EPSILON;
+        assert_eq!(detector.eval(end - 1.0, end, 1), Ok(1.0));
+        let probe = detector.candidate_refinement_time().unwrap();
+        assert!(probe < 1.0 && end - probe >= floor && end - probe <= 4.0 * floor);
+        detector.begin_evaluation();
+        assert_eq!(detector.eval(probe - 1.0, probe, 1), Ok(0.0));
+        detector.commit();
+        assert_eq!(detector.eval(end - 1.0, end, 1), Ok(1.0));
+        assert_eq!(detector.candidate_refinement_time(), None);
+    }
+
+    #[test]
     fn cross_interpolation_is_overflow_safe() {
         let mut extreme = CrossDetector::default();
         extreme.eval(-f64::MAX, 0.0, 1).unwrap();
@@ -617,6 +636,14 @@ mod tests {
         detector.eval(-3.931_437_199_186_094e-4, start, 0).unwrap();
         detector.commit();
         let ulp_of_half = 0.5 * f64::EPSILON;
+        assert_eq!(detector.eval(ulp_of_half, end, 0), Ok(1.0));
+        let probe = detector.candidate_refinement_time().unwrap();
+        let near =
+            ulp_of_half - (end - probe) / (end - start) * (ulp_of_half + 3.931_437_199_186_094e-4);
+        assert!(start < probe && probe < end && near < 0.0);
+        detector.begin_evaluation();
+        assert_eq!(detector.eval(near, probe, 0), Ok(0.0));
+        detector.commit();
         assert_eq!(detector.eval(ulp_of_half, end, 0), Ok(1.0));
         assert_eq!(detector.candidate_refinement_time(), None);
         let last = f64::from_bits(end.to_bits() - 1);
@@ -673,10 +700,17 @@ pub struct CrossDetector {
     sampling: bool,
     /// Absolute time at which the transient solver should retry the current
     /// interval. This is speculative solver guidance, never accepted history.
-    candidate_refinement_time: Option<f64>,
+    /// Every interior target is strictly positive. Keep zero as "none"
+    /// so the solver's clock fits without growing every detector.
+    candidate_refinement_time: f64,
+    step_floor: f64,
 }
 
 impl CrossDetector {
+    pub(crate) fn set_analog_step_floor(&mut self, floor: f64) {
+        self.step_floor = floor;
+    }
+
     pub(crate) fn configure_live_controls(&mut self, direction: bool, enable: bool) {
         self.live_direction = direction;
         self.live_enable = enable;
@@ -777,7 +811,7 @@ impl CrossDetector {
         // Repeated zeros keep the accepted interpolation endpoint. There is
         // no new sample to validate or commit while the plateau continues.
         self.candidate_valid = candidate != self.committed;
-        self.candidate_refinement_time = None;
+        self.candidate_refinement_time = 0.0;
         Ok(candidate.last_crossing_time)
     }
 
@@ -799,7 +833,7 @@ impl CrossDetector {
             return Ok(f64::from(self.candidate_fired));
         }
         self.candidate_fired = false;
-        self.candidate_refinement_time = None;
+        self.candidate_refinement_time = 0.0;
 
         if !self.committed.initialized {
             let side = Self::side(value, 0.0);
@@ -848,23 +882,32 @@ impl CrossDetector {
             enabled: enabled || self.live_enable,
             same_time_static,
         };
-        let mut decision = rspice_veriloga_runtime::decide_crossing(accepted, value, time, rule);
+        let mut decision = rspice_veriloga_runtime::decide_crossing_at_resolution(
+            accepted,
+            value,
+            time,
+            rule,
+            self.step_floor,
+        );
         if (self.live_direction || self.live_enable)
             && decision.fired
             && decision.refinement_time.is_none()
-            && expr_tol > 0.0
+            && time_tol > 0.0
             && !same_time_static
         {
-            // A broad expression tolerance need not keep the landing inside
-            // a narrow control window. Confirm at the ordinary root precision.
-            decision.refinement_time = rspice_veriloga_runtime::decide_crossing(
+            // A flat tail can put the secant at the far endpoint even
+            // inside an explicit time window. Verify the physical root
+            // at clock precision before sampling a live control.
+            decision.refinement_time = rspice_veriloga_runtime::decide_crossing_at_resolution(
                 accepted,
                 value,
                 time,
                 rspice_veriloga_runtime::CrossingRule {
+                    time_tol: 0.0,
                     expr_tol: 0.0,
                     ..rule
                 },
+                self.step_floor,
             )
             .refinement_time;
         }
@@ -873,7 +916,7 @@ impl CrossDetector {
         let fired =
             decision.fired && enabled && (direction == 0 || direction == crossing_direction);
         self.candidate_fired = fired;
-        self.candidate_refinement_time = decision.refinement_time;
+        self.candidate_refinement_time = decision.refinement_time.unwrap_or_default();
 
         let stable_side = Self::side(value, 0.0);
         let side = if stable_side != 0 {
@@ -938,7 +981,7 @@ impl CrossDetector {
 
     /// Absolute interior root estimate produced by the latest evaluation.
     pub(crate) fn candidate_refinement_time(&self) -> Option<f64> {
-        self.candidate_refinement_time
+        (self.candidate_refinement_time > 0.0).then_some(self.candidate_refinement_time)
     }
 
     /// Whether the accepted history holds an event this detector fired at or
@@ -957,7 +1000,7 @@ impl CrossDetector {
         self.candidate_valid = false;
         self.candidate_fired = false;
         self.sampling = false;
-        self.candidate_refinement_time = None;
+        self.candidate_refinement_time = 0.0;
     }
 
     /// A deferred assignment can change the expression of a later detector.
@@ -987,6 +1030,7 @@ impl CrossDetector {
         *self = Self {
             live_enable: self.live_enable,
             live_direction: self.live_direction,
+            step_floor: self.step_floor,
             ..Self::default()
         };
     }

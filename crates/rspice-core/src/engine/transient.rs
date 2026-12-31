@@ -15162,6 +15162,16 @@ impl Engine {
             // every accepted point, by an amount of the order of the step, and
             // no instant of its own is there to be resolved
             // (`ModelDiscontinuity::SampledHold`).
+            // The near-side verification of a root can leave the previous
+            // rejected endpoint as the next proposal. If the crossing
+            // fires there, no new cut is needed. It is still a landing:
+            // carry the original approach across the edge instead of
+            // doubling the tiny verification interval.
+            let resolved_upper_bound = !landed_device_event
+                && veriloga_chase_root_bound == Some(t)
+                && !circuit.veriloga_landing_left_root_unresolved(accepted_from);
+            let landed_device_event = landed_device_event || resolved_upper_bound;
+            hit_breakpoint |= resolved_upper_bound;
             let restarts_step =
                 hit_breakpoint || model_discontinuity == crate::circuit::ModelDiscontinuity::Step;
             if !restarts_step {
@@ -15678,7 +15688,7 @@ impl Engine {
                     trap_order = xyce_startup_or_restart_order(xyce_min_order);
                 }
                 if let Some(trial) = trapezoidal_order_trial
-                    && !(landing_resume.is_some() && growth_ceiling_of_an_event_cut(trial.limit))
+                    && !growth_ceiling_of_an_event_cut(trial.limit)
                 {
                     Self::hold_next_step_to(&mut timestep, trial.limit);
                 }

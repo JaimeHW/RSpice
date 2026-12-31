@@ -200,12 +200,14 @@ pub fn validate_generated_cross_state(state: GeneratedCrossState) -> Result<(), 
     Ok(())
 }
 
+const DEFAULT_RELATIVE_WINDOW: Value = 64.0 * Value::EPSILON;
+
 #[inline]
 fn generated_event_effective_tolerance(requested: Value, scale: Value) -> Value {
     if requested > 0.0 {
         requested
     } else {
-        (64.0 * Value::EPSILON * scale).max(Value::MIN_POSITIVE)
+        (DEFAULT_RELATIVE_WINDOW * scale).max(Value::MIN_POSITIVE)
     }
 }
 
@@ -233,6 +235,58 @@ fn generated_refinement_time_past(
         }
     }
     generated_refinement_time(start, estimate, end)
+}
+
+/// Ask for a real solve before an apparently late secant. A probe lies
+/// on a half-integer grid measured from the accepted point. If it is
+/// still past the root we can recognize its width and make geometric
+/// progress, without carrying speculative state between trials.
+#[inline]
+fn default_crossing_probe(
+    start: Value,
+    estimate: Value,
+    end: Value,
+    minimum_step: Value,
+) -> Option<Value> {
+    let width = end - start;
+    let clock = generated_event_effective_tolerance(0.0, end);
+    let resolution = clock.max(minimum_step);
+    let roundoff = Value::EPSILON * end;
+    let close = end - estimate <= clock;
+    if width <= 2.0 * (resolution + roundoff) || (!close && end - estimate >= width * 0.125) {
+        return None;
+    }
+    // A chord still converging gets a coarser probe based on the
+    // second-order error of interpolation. A candidate that would fire
+    // always gets a clock-scale check, even at large absolute times.
+    let coarse = end * DEFAULT_RELATIVE_WINDOW.sqrt();
+    let spacing = if !close && width > coarse {
+        (coarse / 16.0).max(resolution * 0.5)
+    } else {
+        resolution * 0.5
+    };
+    let block = Value::from_bits(spacing.to_bits() & (0x7ff_u64 << 52)).max(Value::MIN_POSITIVE);
+    let midpoint = |span: Value| ((span / block).floor() + 0.5) * block;
+    let target = if (width - midpoint(width)).abs() <= roundoff {
+        // If this point is instead accepted, the remaining width is
+        // an integer number of blocks. The next try checks the secant
+        // again, even when the original endpoint was already aligned.
+        start + midpoint(width * 0.75)
+    } else {
+        // Leave room for a solve at the original endpoint. When close,
+        // the gap is one to one and a half clock intervals.
+        let span = if close { width } else { estimate - start };
+        start + midpoint(span - resolution.max(block) - 0.5 * block)
+    };
+    if target <= start
+        || target >= end
+        || target - start < minimum_step
+        || end - target < minimum_step
+    {
+        Some(start + width * 0.5)
+    } else {
+        Some(target)
+    }
 }
 
 /// Where an unconverged crossing in `(start, end)` is resolved next, or `None`
@@ -343,9 +397,9 @@ pub struct CrossingDecision {
 /// expression's two values instead shrinks with the bracket and not with time,
 /// so once a step is shorter than about a hundredth of the time it ends at, it
 /// asks for a landing nearer the root than time can be written, and every
-/// chase ran on to the float grid. A candidate with no float between it and
-/// the root estimate is the first instant past the root that time can write,
-/// and resolves the crossing whatever the tolerances ask
+/// chase ran on to the float grid. A default crossing apparently on a
+/// distant endpoint first verifies the near side. Inside that local
+/// bracket the first float beyond the root resolves the crossing
 /// ([`generated_refinement_time`]).
 ///
 /// An accepted point that reads the threshold itself — the previous landing
@@ -357,11 +411,24 @@ pub struct CrossingDecision {
 /// it had the chase creep up to that root one solver floor per accepted point.
 /// A sweep point at the same time has no root to refine and keeps the closed
 /// comparison.
+#[inline]
 pub fn decide_crossing(
     accepted: CrossingAccepted,
     value: Value,
     time: Value,
     rule: CrossingRule,
+) -> CrossingDecision {
+    decide_crossing_at_resolution(accepted, value, time, rule, 0.0)
+}
+
+/// A crossing evaluated by a solver with a positive minimum step. A
+/// default probe must leave room for the solver to reach the event.
+pub fn decide_crossing_at_resolution(
+    accepted: CrossingAccepted,
+    value: Value,
+    time: Value,
+    rule: CrossingRule,
+    minimum_step: Value,
 ) -> CrossingDecision {
     let (rising, falling) = if rule.same_time_static {
         (
@@ -445,6 +512,15 @@ pub fn decide_crossing(
                 target
             };
             (target > accepted.time && target < time).then_some(target)
+        } else if (time - rule.time_tol == time || !resolved)
+            && accepted.value != 0.0
+            && let Some(target) =
+                default_crossing_probe(accepted.time, crossing_time, time, minimum_step)
+        {
+            // Regula falsi can stall on a flat tail, even inside an
+            // explicit time window if the expression is unresolved.
+            // At clock precision it can round to the endpoint itself.
+            Some(target)
         } else if resolved {
             None
         } else {
@@ -949,7 +1025,17 @@ mod tests {
                 tolerance,
             );
             assert!(located.fired);
-            assert_eq!(located.refinement_time, None, "tolerance {tolerance:e}");
+            // A wide secant reaching the last float is ambiguous.
+            // One real near-side point must verify the ramp, and
+            // the event itself must still land on this exact float.
+            let probe = located.refinement_time.unwrap();
+            let near = ulp_of_half
+                - (end - probe) / (end - start) * (ulp_of_half + 3.931_437_199_186_094e-4);
+            assert!(start < probe && probe < end && near < 0.0);
+            let verified = cross(near, probe, ulp_of_half, end, tolerance);
+            assert!(verified.fired);
+            assert_eq!(verified.refinement_time, None);
+            assert!((previous(end)..=end).contains(&verified.time));
             assert!(
                 (previous(end)..=end).contains(&located.time),
                 "{:e}",
@@ -1034,8 +1120,17 @@ mod tests {
             5.800_000_000_002_369_5e-6,
             rule,
         );
-        assert_eq!(tried.len(), 2, "tried {tried:?}");
-        assert!(landed.is_empty(), "accepted {landed:?}");
+        // A single near-side solve verifies the secant. The original
+        // requested landing still fires on the first attempt, without
+        // any intermediate steps along the floating-point grid.
+        assert_eq!(tried.len(), 4, "tried {tried:?}");
+        assert_eq!(landed, [tried[1]]);
+        assert!(landed[0] < root && tried[2] == tried[0]);
+        assert_eq!(fired_at, root + 32.0 * Value::EPSILON * root);
+        let (verified, extra, confirmed) = chase(expression, landed[0], tried[0], rule);
+        assert_eq!(verified, [tried[0], fired_at]);
+        assert!(extra.is_empty());
+        assert_eq!(confirmed, fired_at);
         assert!(
             fired_at > root && fired_at - root <= 64.0 * Value::EPSILON * root,
             "fired at {fired_at:e}"
@@ -1044,7 +1139,7 @@ mod tests {
 
     /// A `time_tol` finer than the spacing of time at the root cannot be met
     /// by any landing; the first instant past the root that time can write
-    /// resolves the crossing, with no point accepted on the way.
+    /// resolves the crossing without a walk over the float grid.
     ///
     /// Under a tight `expr_tol`, bracketing that instant by the float before
     /// it stepped the chase back one float per trial while the samples read
@@ -1071,12 +1166,14 @@ mod tests {
                 5.800_000_000_002_369_5e-6,
                 rule,
             );
-            assert_eq!(tried.len(), 2, "expr_tol {expr_tol:e}: tried {tried:?}");
-            assert!(
-                landed.is_empty(),
-                "expr_tol {expr_tol:e}: accepted {landed:?}"
-            );
+            assert_eq!(tried.len(), 4, "expr_tol {expr_tol:e}: tried {tried:?}");
+            assert_eq!(landed, [tried[1]]);
+            assert!(landed[0] < root && tried[2] == tried[0]);
             assert_eq!(fired_at, Value::from_bits(root.to_bits() + 1));
+            let (verified, extra, confirmed) = chase(expression, landed[0], tried[0], rule);
+            assert_eq!(verified, [tried[0], fired_at]);
+            assert!(extra.is_empty());
+            assert_eq!(confirmed, fired_at);
         }
     }
 
@@ -1129,6 +1226,103 @@ mod tests {
             "{tried:?}"
         );
         assert!(tried.len() < 64, "{tried:?}");
+    }
+
+    #[test]
+    fn a_rounded_secant_cannot_hide_a_saturated_crossing_at_default_precision() {
+        // The far sample differs from zero, but that difference can be
+        // much less than one ulp of the near sample. For a secant alone
+        // the estimated crossing then coincides with the far sample.
+        for (rate, tail) in [(2500.0, 1e-20_f64), (400.0, 1e-20_f64), (2000.0, 1e-46_f64)] {
+            let root = 0.25 - tail.ln() / rate;
+            for direction in [1, -1] {
+                let rule = CrossingRule {
+                    direction,
+                    time_tol: 0.0,
+                    expr_tol: if direction > 0 { 0.0 } else { 1e-3 },
+                    enabled: true,
+                    same_time_static: false,
+                };
+                for end in [0.3072, 0.3536, 0.6144, 1.0] {
+                    if end <= root {
+                        continue;
+                    }
+                    let expression = |t: Value| {
+                        Value::from(direction) * (tail - (-rate * (t - 0.25).max(0.0)).exp())
+                    };
+                    let (tried, _, actual) = chase(expression, 0.1536, end, rule);
+                    assert!(
+                        actual >= root && actual - root <= 64.0 * Value::EPSILON * root,
+                        "{rate}, {tail:e}, {end}, {direction}: {actual:e} vs {root:e}, {tried:?}"
+                    );
+                    assert!(tried.len() <= 96, "{tried:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_clock_cannot_hide_a_fast_saturating_crossing() {
+        let rule = CrossingRule {
+            direction: 1,
+            time_tol: 0.0,
+            expr_tol: 0.0,
+            enabled: true,
+            same_time_static: false,
+        };
+        let root = 1.0 + (0.25 + 1e20_f64.ln() / 2500.0) * 1e-9;
+        let expression = |t: Value| 1e-20 - (-2500.0 * ((t - 1.0) * 1e9 - 0.25).max(0.0)).exp();
+        let (tried, _, actual) = chase(expression, 1.0, 1.0 + 1e-9, rule);
+        assert!(
+            actual >= root && actual - root <= 64.0 * Value::EPSILON * root,
+            "{actual:e}, expected {root:e}: {tried:?}"
+        );
+        assert!(tried.len() <= 64, "{tried:?}");
+    }
+
+    #[test]
+    fn a_default_linear_crossing_does_not_walk_the_clock() {
+        let rule = CrossingRule {
+            direction: 1,
+            time_tol: 0.0,
+            expr_tol: 0.0,
+            enabled: true,
+            same_time_static: false,
+        };
+        let root = 0.456;
+        let (tried, landed, actual) = chase(|t| t - root, 0.0, 1.0, rule);
+        assert!(actual > root && actual - root <= 64.0 * Value::EPSILON * root);
+        assert!(tried.len() <= 4 && landed.len() <= 1, "{tried:?}");
+
+        // An exactly aligned clock must not cause a ladder of
+        // successively smaller steps on the near side.
+        for end in [1.0, 1.0 + 16.0 * Value::EPSILON, 1.5] {
+            let root = end.next_down();
+            let (tried, landed, actual) = chase(|t| t - root, 0.0, end, rule);
+            assert_eq!(actual, end);
+            assert!(tried.len() <= 5 && landed.len() <= 2, "{tried:?}");
+        }
+
+        // An exact zero already verifies the landing. No extra check
+        // may delay the event that resolves its direction.
+        let start = CrossingAccepted {
+            side: -1,
+            value: -root,
+            time: 0.0,
+        };
+        let zero = decide_crossing(start, 0.0, root, rule);
+        assert!(!zero.fired && zero.refinement_time.is_none());
+        let at_root = CrossingAccepted {
+            side: -1,
+            value: 0.0,
+            time: root,
+        };
+        let crossing = decide_crossing(at_root, 1000.0 - root, 1000.0, rule);
+        assert!(crossing.fired);
+        let target = root + 32.0 * Value::EPSILON * root;
+        assert_eq!(crossing.refinement_time, Some(target));
+        let landed = decide_crossing(at_root, target - root, target, rule);
+        assert!(landed.fired && landed.refinement_time.is_none());
     }
 
     #[test]

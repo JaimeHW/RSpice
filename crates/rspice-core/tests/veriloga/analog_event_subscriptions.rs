@@ -2936,6 +2936,48 @@ fn local_event_operands_do_not_capture_shadowed_electrical_nodes() {
     }
 }
 
+/// An apparent landing across a whole nanosecond can be a rounded
+/// secant on a flat tail. Reject that trial, solve the one near-side
+/// probe requested for this ramp and return the remaining interval.
+/// The original endpoint must then be accepted without further cuts.
+fn verify_stair_landing(
+    host: &mut rspice_core::xspice::verilog::MixedSignalHost,
+    time: f64,
+    level: f64,
+) -> f64 {
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    let start = time - 1e-9;
+    let floor = rspice_veriloga_runtime::GENERATED_DDT_TIMESTEP_FLOOR;
+    host.begin_trial(
+        time,
+        1e-9,
+        IntegrationCoefficients::inactive(),
+        false,
+        false,
+    )
+    .unwrap();
+    settle_standalone_observer(host, &[level]);
+    let error = host.accept_trial().unwrap_err().to_string();
+    assert!(error.contains("refinement boundary"), "{error}");
+    let near = host
+        .boundary_refinement_time(floor, false)
+        .unwrap()
+        .expect("verify the broad chord");
+    assert!(near > start && (floor..=2.0 * floor).contains(&(time - near)));
+    host.reject_trial().unwrap();
+    host.begin_trial(
+        near,
+        near - start,
+        IntegrationCoefficients::inactive(),
+        false,
+        false,
+    )
+    .unwrap();
+    settle_standalone_observer(host, &[level * (near / time)]);
+    host.accept_trial().unwrap();
+    time - near
+}
+
 #[test]
 fn local_event_operands_retract_counter_without_replaying_and_survive_rejection() {
     use rspice_core::xspice::event_scheduler::SchedulerLimits;
@@ -2961,6 +3003,7 @@ endmodule
         SchedulerLimits::default(),
     )
     .unwrap();
+    host.set_analog_step_floor(rspice_veriloga_runtime::GENERATED_DDT_TIMESTEP_FLOOR);
     let begin = |host: &mut MixedSignalHost, time, dt| {
         host.begin_trial(
             time,
@@ -2981,8 +3024,10 @@ endmodule
     // default tolerance: one on the threshold has not crossed it (VAMS-LRM
     // 2.4 5.10.3.1).
     let past = |threshold: f64| threshold * (1.0 + 8.0 * f64::EPSILON);
+    let dt = verify_stair_landing(&mut host, 1e-9, past(0.25));
+    assert_eq!(count(&host), 0);
     for reject in [true, false] {
-        begin(&mut host, 1e-9, 1e-9);
+        begin(&mut host, 1e-9, dt);
         settle_standalone_observer(&mut host, &[past(0.25)]);
         assert_eq!(count(&host), 1);
         if reject {
@@ -2997,7 +3042,13 @@ endmodule
         if replay == 1 {
             host.restore(&checkpoint).unwrap();
         }
-        begin(&mut host, 2e-9, 1e-9);
+        assert_eq!(
+            host.analog_step_floor(),
+            rspice_veriloga_runtime::GENERATED_DDT_TIMESTEP_FLOOR
+        );
+        let dt = verify_stair_landing(&mut host, 2e-9, past(0.5));
+        assert_eq!(count(&host), 1);
+        begin(&mut host, 2e-9, dt);
         settle_standalone_observer(&mut host, &[past(0.5)]);
         host.accept_trial().unwrap();
         assert_eq!(count(&host), 2);
@@ -3025,6 +3076,8 @@ endmodule
 "#;
     let mut host =
         MixedSignalHost::compile(source, None, "stair", &[1], SchedulerLimits::default()).unwrap();
+    // A standalone host can run without a circuit publishing a step floor.
+    // Its retries must still leave a usable model integration interval.
     let read = |host: &MixedSignalHost, name| {
         u32::from_str_radix(&host.read_digital(name).unwrap(), 2).unwrap()
     };
@@ -3033,8 +3086,8 @@ endmodule
     settle_standalone_observer(&mut host, &[0.0]);
     host.accept_trial().unwrap();
     // Each timepoint lands just past the next threshold, inside the
-    // crossing's default tolerance (64 ulps of the expression's scale), so it
-    // fires there without a refinement: a sample on the threshold has not
+    // crossing's default tolerance (64 ulps of the clock's scale). A
+    // verified landing fires there, but a sample on the threshold has not
     // crossed it (VAMS-LRM 2.4 5.10.3.1). Every one is a crossing only if the
     // previous one's write is already in the guard.
     let past = |threshold: f64| threshold * (1.0 + 8.0 * f64::EPSILON);
@@ -3043,14 +3096,10 @@ endmodule
         .enumerate()
     {
         let time = (index + 1) as f64 * 1e-9;
-        host.begin_trial(
-            time,
-            1e-9,
-            IntegrationCoefficients::inactive(),
-            false,
-            false,
-        )
-        .unwrap();
+        let dt = verify_stair_landing(&mut host, time, level);
+        assert_eq!(read(&host, "count"), count - 1);
+        host.begin_trial(time, dt, IntegrationCoefficients::inactive(), false, false)
+            .unwrap();
         settle_standalone_observer(&mut host, &[level]);
         host.accept_trial().unwrap();
         assert_eq!(read(&host, "count"), count, "count at {time}");

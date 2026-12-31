@@ -4351,6 +4351,12 @@ impl VerilogADevice {
                 facts.in_place_steps(&model).live_timer_enables.clone();
         }
         if !context.cross_detectors.is_empty() {
+            // Standalone hosts can start before a circuit publishes a
+            // floor. Even their final interval must support integration.
+            for detector in &mut context.cross_detectors {
+                detector
+                    .set_analog_step_floor(rspice_veriloga_runtime::GENERATED_DDT_TIMESTEP_FLOOR);
+            }
             for (&site, &(direction, enable)) in
                 &facts.in_place_steps(&model).live_detector_controls
             {
@@ -6527,9 +6533,18 @@ impl VerilogADevice {
         self.facts.runtime_layout(&self.model).max_timer.is_some()
     }
 
-    /// Publish the solver's minimum step to clocks and sampled filters.
+    /// Whether a threshold monitor can request a new analog solve.
+    pub fn has_cross_detectors(&self) -> bool {
+        !self.context.cross_detectors.is_empty()
+    }
+
+    /// Publish the solver's minimum step to clocks, detectors and sampled filters.
     pub fn set_analog_step_floor(&mut self, floor: f64) {
         self.context.timer_firings.step_floor = floor;
+        let crossing_floor = floor.max(rspice_veriloga_runtime::GENERATED_DDT_TIMESTEP_FLOOR);
+        for detector in &mut self.context.cross_detectors {
+            detector.set_analog_step_floor(crossing_floor);
+        }
         for filter in &mut self.context.zi_filters {
             filter.set_analog_step_floor(floor);
         }

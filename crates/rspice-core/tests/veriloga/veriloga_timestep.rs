@@ -1123,6 +1123,80 @@ fn saturated_crossing_timestamps_remain_inside_both_windows() {
 }
 
 #[test]
+fn default_cross_and_above_do_not_accept_a_rounded_far_endpoint() {
+    let root_ns = 0.25 + 1e20_f64.ln() / 2500.0;
+    let monitor = "1e-20-exp(-2500.0*max(V(a)-0.25,0.0))";
+    for (i, event) in [
+        format!("cross({monitor},1)"),
+        format!("cross(-({monitor}),-1,0,1m)"),
+        format!("cross({monitor},1,1e-30,1m)"),
+        format!("above({monitor})"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let model = write_model(
+            &format!("flat_cross_{i}_{}.va", std::process::id()),
+            &format!(
+                "module flat(a,q,n);
+            input a; output q,n; electrical a,q,n;
+            parameter real offset=0; real stamp; integer hits;
+            analog begin
+              @({event}) begin stamp=$abstime-offset; hits=hits+1; end
+              V(q)<+stamp*1e9;
+              V(n)<+hits;
+            end endmodule"
+            ),
+        );
+        let observe = |run: &rspice_core::engine::TransientResult| {
+            let final_voltage = |name: &str| {
+                let node = run
+                    .node_names
+                    .iter()
+                    .position(|s| s.eq_ignore_ascii_case(name))
+                    .unwrap();
+                *run.voltages[node].last().unwrap()
+            };
+            assert_eq!(final_voltage("n"), 1.0, "{event}");
+            final_voltage("q")
+        };
+        let deck = Netlist::parse(&format!(
+            "default event tolerance\nV1 a 0 PWL(0 0 1n 1)\n\
+             X1 a q n flat\n.va \"{model}\" flat\n.end\n"
+        ))
+        .unwrap();
+        for step in [1e-9, 300e-12, 100e-12, 20e-12] {
+            let run = Engine::default().run_tran(&deck, 1e-9, step).unwrap();
+            let stamp = observe(&run);
+            // The solver's minimum step dominates the default clock
+            // window on this scale.
+            assert!(
+                (root_ns - 1e-15..=root_ns + 1e-11 * step * 1e9 + 1e-14).contains(&stamp),
+                "{event}, {step:e}: {stamp:e} ns vs {root_ns:e}"
+            );
+        }
+        let late = Netlist::parse(&format!(
+            "late default event\nV1 a 0 PWL(0 0 1 0 1.000000001 1)\n\
+             X1 a q n flat offset=1\n.va \"{model}\" flat\n.end\n"
+        ))
+        .unwrap();
+        for step in [0.1_f64, 0.001] {
+            let stop = 1.000000001_f64;
+            let run = Engine::default().run_tran(&late, stop, step).unwrap();
+            let actual = observe(&run) * 1e-9;
+            let expected = (stop - 1.0) * root_ns;
+            let error = actual - expected;
+            let window = (1e-11 * step).max(64.0 * f64::EPSILON);
+            assert!(
+                (-f64::EPSILON..=window + f64::EPSILON).contains(&error),
+                "late {event}, {step:e}: error {error:e}, window {window:e}"
+            );
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
+#[test]
 fn nearby_opposite_crossings_resume_from_verified_brackets() {
     let model = write_model(
         &format!("near_cross_{}.va", std::process::id()),
@@ -1176,7 +1250,20 @@ fn live_cross_and_above_controls_are_sampled_at_the_root() {
     // 1 V/ns through a 2 uV window: every tested ceiling can straddle
     // both ends, and a disabled trial endpoint is inconclusive.
     let gate = "(V(a)>0.450999 && V(a)<0.451001)";
+    // The same root, with a monitor saturated inside the declared
+    // 1 ps window. Its time and expression tolerances alone cannot
+    // guarantee that direction and enable were read at the crossing.
+    let knee = 0.451 - 1e20_f64.ln() / 250_000.0;
+    let flat = format!("1e-20-exp(-250000.0*max(V(a)-{knee:.17},0.0))");
     for (kind, control, expected) in [
+        ("flat", format!("cross({flat},1,1p,10n,{gate})"), 1.0),
+        ("tight", format!("cross({flat},1,1p,1e-25)"), 1.0),
+        ("flat_inverse", format!("above({flat},1p,10n,!{gate})"), 0.0),
+        (
+            "flat_direction",
+            format!("cross({flat},{gate}?1:-1,1p)"),
+            1.0,
+        ),
         ("enabled", format!("cross(V(a)-0.451,1,1p,10n,{gate})"), 1.0),
         ("above", format!("above(V(a)-0.451,1p,10n,{gate})"), 1.0),
         (
@@ -1207,7 +1294,9 @@ fn live_cross_and_above_controls_are_sampled_at_the_root() {
         ))
         .unwrap();
         for step in [300e-12, 5e-12, 0.5e-12] {
-            let result = Engine::default().run_tran(&deck, 0.9e-9, step).unwrap();
+            let result = Engine::default()
+                .run_tran(&deck, 0.9e-9, step)
+                .unwrap_or_else(|error| panic!("{kind} {step:e}: {error}"));
             let final_value = |name: &str| {
                 let node = result
                     .node_names
@@ -1227,6 +1316,10 @@ fn live_cross_and_above_controls_are_sampled_at_the_root() {
                 (0.451 - 1e-15..=0.451 + 1e-8).contains(&stamp),
                 "{kind} {step} -> {stamp}"
             );
+            if kind == "tight" {
+                let value = 1e-20 - (-250_000.0 * (stamp - knee)).exp();
+                assert!(value.abs() <= 1e-25, "{step:e}: residual {value:e}");
+            }
             let point = result
                 .time
                 .iter()
