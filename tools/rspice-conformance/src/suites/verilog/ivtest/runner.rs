@@ -890,6 +890,11 @@ mod tests {
             check("module top; initial @; endmodule"),
             RunEnd::CompileError { .. }
         ));
+        assert_ne!(check("// no module\n"), RunEnd::Compiled);
+        let mut wrong_top = spec.clone();
+        wrong_top.top_module = Some("missing".into());
+        fs::write(dir.path().join(&spec.source), "module top; endmodule").unwrap();
+        assert_ne!(execute(&wrong_top).end, RunEnd::Compiled);
     }
 
     #[test]

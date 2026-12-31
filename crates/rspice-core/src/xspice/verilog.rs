@@ -951,9 +951,15 @@ pub fn compile_digital_testbench(
     options: &HdlTestbenchOptions,
     control: TestbenchControl<'_>,
 ) -> Result<(), DigitalRunError> {
-    match prepare_testbench(sources, options, &control) {
-        Ok(_) | Err(DigitalRunError::NoDigitalContent { .. }) => Ok(()),
-        Err(error) => Err(error),
+    prepare_testbench(sources, options, &control).map(|_| ())
+}
+
+fn no_testbench_content(sources: &[(std::path::PathBuf, String)]) -> DigitalRunError {
+    DigitalRunError::NoDigitalContent {
+        module: sources
+            .first()
+            .map(|(path, _)| path.display().to_string())
+            .unwrap_or_default(),
     }
 }
 
@@ -971,7 +977,7 @@ fn prepare_testbench(
     sources: &[(std::path::PathBuf, String)],
     options: &HdlTestbenchOptions,
     control: &TestbenchControl<'_>,
-) -> Result<CanonicalDigitalPlan, DigitalRunError> {
+) -> Result<Option<CanonicalDigitalPlan>, DigitalRunError> {
     check_cancelled(control)?;
     let compiler = VerilogACompiler::new(CompilerOptions {
         include_paths: options.include_dirs.clone(),
@@ -1052,7 +1058,9 @@ fn prepare_testbench(
     // only the absence of a module is the absence of a design.
     if declared.is_empty() {
         match prepared.compile(None) {
-            Err(rspice_veriloga::CompileError::ModuleSelection(_)) | Ok(_) => {}
+            Err(rspice_veriloga::CompileError::ModuleSelection(_)) | Ok(_) => {
+                return Err(no_testbench_content(sources));
+            }
             Err(error) => return Err(compile_error(error)),
         }
     }
@@ -1104,12 +1112,9 @@ fn prepare_testbench(
         .filter(|(module, plan)| !instantiated.contains(module) && plan.has_executable_content())
         .collect();
     if roots.is_empty() {
-        return Err(DigitalRunError::NoDigitalContent {
-            module: sources
-                .first()
-                .map(|(path, _)| path.display().to_string())
-                .unwrap_or_default(),
-        });
+        // A declared module with no executable behavior compiled, in
+        // contrast to an input with no modules at all.
+        return Ok(None);
     }
     // A name into another top-level module is joined to it by linking, which
     // refuses one whose module is not a root here.
@@ -1140,7 +1145,7 @@ fn prepare_testbench(
             })?
             .plan
     };
-    Ok(plan)
+    Ok(Some(plan))
 }
 
 fn execute_testbench(
@@ -1148,7 +1153,8 @@ fn execute_testbench(
     options: &HdlTestbenchOptions,
     control: &TestbenchControl<'_>,
 ) -> Result<HdlTestbenchReport, DigitalRunError> {
-    let plan = prepare_testbench(sources, options, control)?;
+    let plan = prepare_testbench(sources, options, control)?
+        .ok_or_else(|| no_testbench_content(sources))?;
     let poll = || check_cancelled(control);
     let resolution = TimeResolution::new(plan.timing.precision_exponent)?;
     let ceiling = match (options.tick_ceiling, control.end_tick) {
