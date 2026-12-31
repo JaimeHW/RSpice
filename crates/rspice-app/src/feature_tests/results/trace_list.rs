@@ -214,10 +214,15 @@ fn a_family_alike_at_every_step_is_one_entry_with_one_value() {
     session.cursor_strip = Some(desk.analysis.0);
     desk.settle();
     assert_eq!(
-        desk.painted(|text| text.contains("1.000 V")),
+        desk.painted(|text| text.starts_with("IN · ") && text.ends_with("1.000 V")),
         1,
-        "one value for the input: {:?}",
+        "one legend value for the input: {:?}",
         desk.words()
+    );
+    assert_eq!(
+        desk.painted(|text| text == "1.000 V"),
+        1,
+        "one cursor value for the input"
     );
     for step in ["1k ", "2k ", "4k "] {
         assert_eq!(

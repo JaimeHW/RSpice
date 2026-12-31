@@ -516,7 +516,8 @@ fn a_narrowing_choice_reaches_the_deck_and_changes_what_is_stored() {
     let power = e.run();
     let deck = executed_deck(e, &power);
     assert!(
-        deck.lines().any(|line| line == ".SAVE ALL P(**)"),
+        deck.lines()
+            .any(|line| line == ".SAVE ALL P(**) V(in) V(mid) V(out)"),
         "the deck's save list adds each device's power:\n{deck}"
     );
     let names = held(&power, AnalysisType::Transient);

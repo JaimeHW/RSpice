@@ -113,6 +113,16 @@ pub(super) fn said_about(app: &mut RSpiceApp, library: &DependencyLibrary) -> (O
     app.state.project.project_dependency_selection = Some(library.clone());
     let ctx = offscreen();
     app_frame(&ctx, app, Vec::new());
+    // The first frame starts the disk check. Its completion is independent
+    // of frame rate, so wait for it before reading either status.
+    let started = std::time::Instant::now();
+    while app.state.model.follow_model_files_look() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "checking model files"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let output = app_frame(&ctx, app, Vec::new());
     let nodes = announced(&output);
 

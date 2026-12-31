@@ -521,8 +521,7 @@ fn the_inspector_drops_the_family_reference_and_the_edit_impact_block() {
 #[test]
 fn the_inspector_says_when_no_stimulus_is_selected() {
     let mut app = RSpiceApp::test_instance();
-    library(&mut app.state);
-    app.state.design.selected_stimulus_definition = None;
+    app.state.workbench.activate(Workspace::Stimulus);
     let published = inspector(&mut app);
     assert!(
         published.contains(&"No stimulus is selected".to_owned()),

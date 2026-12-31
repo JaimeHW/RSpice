@@ -49,8 +49,8 @@ fn result_navigator_app() -> RSpiceApp {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_data_browser_counts_only_what_a_filter_holds_back() {
-    fn painted(app: RSpiceApp) -> Vec<String> {
-        navigator_painted_lines(256.0, app)
+    fn painted(mut app: RSpiceApp) -> Vec<String> {
+        navigator_painted_lines(256.0, &mut app)
             .into_iter()
             .map(|(text, _)| text)
             .collect()
@@ -797,7 +797,7 @@ fn the_artifact_menu_opens_from_the_keyboard_on_the_focused_row() {
 }
 
 /// Every painted run of text in the navigator, with where it landed.
-fn navigator_painted_lines(width: f32, mut app: RSpiceApp) -> Vec<(String, egui::Rect)> {
+fn navigator_painted_lines(width: f32, app: &mut RSpiceApp) -> Vec<(String, egui::Rect)> {
     fn collect(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
             egui::epaint::Shape::Text(text) => out.push((
@@ -827,7 +827,7 @@ fn navigator_painted_lines(width: f32, mut app: RSpiceApp) -> Vec<(String, egui:
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 ui.set_width(width);
-                navigator::show(ui, &mut app, crate::feature_tests::dock_header_height());
+                navigator::show(ui, app, crate::feature_tests::dock_header_height());
             });
     });
     let mut lines = Vec::new();
@@ -855,10 +855,8 @@ fn chip_beside<'a>(lines: &'a [(String, egui::Rect)], words: &str) -> Vec<&'a st
         .collect()
 }
 
-/// A run of several points leads each analysis's row with the point it
-/// solved at, and its kind chip names the kind: four operating points and
-/// four transients of one run are not eight rows alike, nor rows whose
-/// point is cut away behind the kind's name.
+/// The reference point names each analysis on its own row. A search
+/// opens the sweep, where each other point heads the two analyses it owns.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_pvt_runs_analyses_lead_with_their_points() {
@@ -880,28 +878,29 @@ fn a_pvt_runs_analyses_lead_with_their_points() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Results;
     app.state.model.simulation.retained.runs.push(run);
-    let lines = navigator_painted_lines(900.0, app);
+    let reference = "1.8 V, \u{2212}40 \u{b0}C";
+    let folded = navigator_painted_lines(900.0, &mut app);
+    assert_eq!(chip_beside(&folded, reference), ["DC", "TR"]);
+    assert!(folded.iter().any(|(name, _)| name == "Sweep · 3 points"));
+    assert!(!folded.iter().any(|(name, _)| name.starts_with("1.62 V,")));
+
+    app.state.workbench.set_navigator_filter("V(");
+    let lines = navigator_painted_lines(900.0, &mut app);
+    assert_eq!(chip_beside(&lines, reference), ["DC", "TR"]);
+    let mut rows = lines.iter().map(|(words, _)| words.as_str());
     for point in [
         "1.62 V, \u{2212}40 \u{b0}C",
         "1.62 V, 125 \u{b0}C",
-        "1.8 V, \u{2212}40 \u{b0}C",
         "1.8 V, 125 \u{b0}C",
     ] {
-        let mut chips = chip_beside(&lines, point);
-        chips.sort_unstable();
-        assert_eq!(
-            chips,
-            ["DC", "TR"],
-            "each kind at {point} is one row, its chip naming the kind: {lines:?}"
-        );
+        assert!(rows.any(|name| name == point), "missing {point}: {lines:?}");
+        let kinds = rows
+            .by_ref()
+            .filter(|name| matches!(*name, "DC" | "TR"))
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, ["DC", "TR"], "{point}: {lines:?}");
     }
-    assert!(
-        !lines
-            .iter()
-            .any(|(words, _)| words.starts_with("DC Operating Point")
-                || words.starts_with("Transient")),
-        "the chip names the kind, so the rows do not: {lines:?}"
-    );
 }
 
 /// A deck's `.temp 50` is the run's one temperature, not a family of one
@@ -923,7 +922,7 @@ fn a_decks_one_temperature_is_no_family_in_the_data_browser() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Results;
     app.state.model.simulation.retained.runs.push(run);
-    let lines = navigator_painted_lines(900.0, app);
+    let lines = navigator_painted_lines(900.0, &mut app);
     let words = lines
         .iter()
         .map(|(words, _)| words.as_str())

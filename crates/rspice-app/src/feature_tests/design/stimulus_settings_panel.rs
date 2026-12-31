@@ -247,7 +247,19 @@ fn every_type_has_all_its_fields_down_the_panel_in_one_column() {
                 if !matches!(control.role, Role::TextInput | Role::ComboBox) {
                     continue;
                 }
-                let rect = control.rect;
+                // The file picker shares the last part of the file field.
+                let mut rect = control.rect;
+                if let Some(picker) = drawn.controls.iter().find(|button| {
+                    button.role == Role::Button
+                        && button.label == "Choose a data file…"
+                        && (button.center.y - control.center.y).abs() < 1.0
+                }) {
+                    assert!(
+                        rect.right() <= picker.rect.left(),
+                        "{at}: the picker overlaps the field"
+                    );
+                    rect = rect.union(picker.rect);
+                }
                 let column = *column.get_or_insert(rect);
                 assert!(
                     (rect.left() - column.left()).abs() < 0.6

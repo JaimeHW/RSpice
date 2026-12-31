@@ -1417,23 +1417,23 @@ fn a_printed_net_label_carries_its_mark_and_a_connector_its_flag() {
 
     // CLK leaves the sheet from (200, 240): a flag with a flat edge there
     // and its point at the far end, its name inside, stroked as a symbol is.
-    // Three glyphs of 6.7 wu at 11, lettered at 9, with 2.25 wu round them,
-    // 13.5 wu high.
+    // Three glyphs of 6.7 wu at 11, lettered at 8, with 2 wu round them,
+    // 10.4 wu high.
     let flag = |x: f64, y: f64, near: f64, far: f64| {
-        let end = near + 3.0 * 6.7 * 9.0 / 11.0 + 2.0 * 2.25;
+        let end = near + 3.0 * 6.7 * 8.0 / 11.0 + 2.0 * 2.0;
         [
             (0.0, 0.0),
-            (near, -6.75),
-            (end, -6.75),
+            (near, -5.2),
+            (end, -5.2),
             (end + far, 0.0),
-            (end, 6.75),
-            (near, 6.75),
+            (end, 5.2),
+            (near, 5.2),
         ]
         .map(|(along, across)| compiled.at(x + along, y + across))
         .to_vec()
     };
     let outlines = polylines_at(&compiled, 250);
-    for expected in [flag(200.0, 240.0, 0.0, 6.75), flag(320.0, 240.0, 6.75, 0.0)] {
+    for expected in [flag(200.0, 240.0, 0.0, 5.2), flag(320.0, 240.0, 5.2, 0.0)] {
         assert!(outlines.contains(&expected), "{expected:?} in {outlines:?}");
     }
     // What lies under a flag does not run through its name, which is drawn
@@ -1458,9 +1458,9 @@ fn a_printed_net_label_carries_its_mark_and_a_connector_its_flag() {
     assert_eq!(flags.len(), 2);
     assert!(named("CLK").iter().all(|name| flags[0] < *name));
     let (x, y, anchor, size) = compiled.text("CLK");
-    assert_eq!((anchor, size), (TextAnchor::Start, 2_250));
+    assert_eq!((anchor, size), (TextAnchor::Start, 2_000));
     // Its capitals are centred on the wire's line.
-    assert_eq!((x, y), compiled.at(202.25, 240.0 + 9.0 * 0.698 / 2.0));
+    assert_eq!((x, y), compiled.at(202.0, 240.0 + 8.0 * 0.698 / 2.0));
 }
 
 #[test]
@@ -1545,9 +1545,8 @@ fn a_printed_imported_ground_is_its_tools_triangle() {
     assert_eq!(outlines, [triangle]);
 }
 
-/// A port's name is an electrical name, printed in the type a connector's
-/// name is: Plex Mono Medium, 11 wu, in the net ink (D1 section 1). It was
-/// set as an instance value, in 9-wu Plex Sans and the value ink.
+/// A port uses the full net name size. A connector uses the same face and
+/// ink at the smaller size that fits its flag.
 #[test]
 fn a_printed_port_name_is_set_as_a_net_name() {
     let compiled = compile(&review_sheet());
@@ -1567,17 +1566,16 @@ fn a_printed_port_name_is_set_as_a_net_name() {
             })
             .unwrap_or_else(|| panic!("{wanted:?} is printed"))
     };
-    let connector = set_in("CLK");
-    assert_eq!(
-        connector,
+    let net_name = |size| {
         (
             SceneFont::MonospaceMedium,
-            2_750,
-            SemanticColor::Exact(Rgb8::new(0x7D, 0x52, 0x00))
+            size,
+            SemanticColor::Exact(Rgb8::new(0x7D, 0x52, 0x00)),
         )
-    );
+    };
+    assert_eq!(set_in("CLK"), net_name(2_000));
     for port in ["IN", "OUT"] {
-        assert_eq!(set_in(port), connector, "{port} is set as a net name");
+        assert_eq!(set_in(port), net_name(2_750), "{port} is set as a net name");
     }
 }
 
@@ -1640,9 +1638,14 @@ fn a_printed_sheet_draws_in_the_export_inks_and_weights() {
         .iter()
         .filter(|stroke| stroke.0 == 250)
         .collect::<Vec<_>>();
-    assert!(!symbols.is_empty());
+    // The two connector flags use the same pen width in the net ink.
+    let net = SemanticColor::Exact(Rgb8::new(0x7D, 0x52, 0x00));
+    assert_eq!(symbols.iter().filter(|stroke| stroke.1 == net).count(), 2);
+    assert!(symbols.len() > 2);
     assert!(
-        symbols.iter().all(|stroke| stroke.1 == symbol),
+        symbols
+            .iter()
+            .all(|stroke| stroke.1 == symbol || stroke.1 == net),
         "{symbols:?}"
     );
     // A junction is a 1.5-wu dot in the wire ink.

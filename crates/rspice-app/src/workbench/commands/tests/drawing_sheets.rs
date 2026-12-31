@@ -51,6 +51,11 @@ fn sheet_properties_never_fall_back_to_symbol_hardcopy_media() {
             "amp",
             "symbol",
         ));
+    app.state.workbench.documents.activate(
+        rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId::CellView(
+            app.state.model.workspace.content.active_view.clone(),
+        ),
+    );
     assert!(active_symbol_editor(&app));
     assert!(
         rspice_app_hardcopy::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available(

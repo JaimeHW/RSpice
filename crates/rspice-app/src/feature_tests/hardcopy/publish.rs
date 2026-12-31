@@ -97,7 +97,7 @@ fn publication_reuses_only_the_exact_sealed_preview_plan() {
     assert!(
         current_plan(&hardcopy_parts(&mut app), &resolved)
             .expect_err("unpreviewed settings must fail closed")
-            .contains("sealed preview plan")
+            .contains("Check the preview and try again")
     );
 }
 

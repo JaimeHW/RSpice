@@ -334,7 +334,7 @@ fn a_blocked_pass_over_a_checked_design_keeps_no_verdict_once_the_rules_change()
     assert!(
         app.state.model.log_buffer.entries().any(|entry| entry
             .message
-            .starts_with("Run did not start: The design changed")),
+            .starts_with("Run did not start: The design-check rules changed")),
         "the staleness is stated"
     );
 }

@@ -630,7 +630,7 @@ fn the_inspector_states_the_name_and_rename_is_the_one_way_to_change_it() {
     let all = nodes(&output);
     assert!(
         all.iter()
-            .any(|node| node.value == "Reference hierarchy" || node.label == "Reference hierarchy"),
+            .any(|node| node.label == "Configuration: Reference hierarchy"),
         "the name is stated"
     );
     assert!(

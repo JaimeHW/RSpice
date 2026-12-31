@@ -178,7 +178,10 @@ fn a_volume_that_fills_during_a_run_stops_it_in_words_and_leaves_the_project_who
     assert!(
         words.starts_with("Stopped at t = ")
             && words.contains(" filled; ")
-            && words.contains(&format!("; {kept} points kept (")),
+            && words.contains(&format!(
+                "; {} points kept (",
+                rspice_results::number_format::grouped_count(kept)
+            )),
         "{words}"
     );
     let logged: Vec<&str> = filled

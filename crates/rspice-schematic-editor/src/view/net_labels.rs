@@ -850,9 +850,20 @@ mod tests {
             connector.side = side;
             let layout = screen_layout(&ctx, &viewport, &connector, color);
             let flag = Rect::from_points(&layout.flag.expect("a connector is a flag"));
+            // The line box includes blank leading, rounded up to a whole
+            // pixel. The glyphs themselves must stay inside the flag.
+            let LabelText::Shaped(galley) = &layout.text else {
+                panic!("the name is legible at this zoom");
+            };
+            let ink = if let Some(corner) = layout.upward_about {
+                let upright = corner - vec2(0.0, galley.size().y);
+                upward_rect(corner, galley.mesh_bounds.translate(upright.to_vec2()))
+            } else {
+                galley.mesh_bounds.translate(layout.text_rect.min.to_vec2())
+            };
             assert!(
-                flag.contains_rect(layout.text_rect),
-                "{side:?}: the name is inside"
+                flag.contains_rect(ink),
+                "{side:?}: {ink:?} outside {flag:?}"
             );
             assert_eq!(
                 layout.decoration_rect,

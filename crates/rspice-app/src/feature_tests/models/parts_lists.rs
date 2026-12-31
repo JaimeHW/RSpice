@@ -72,10 +72,7 @@ fn an_idle_frame_lists_no_part_again_and_a_change_shows_at_once() {
     library.add_model(card);
     let found = replay.frames(Vec::new());
     assert!(lists(&found, "QN0042A") && !lists(&found, "QN0042"));
-    // The parts beside the part in hand stand as wide as every part the
-    // scope lists needs, whatever is typed, so those are listed once more
-    // to be measured.
-    assert_eq!(listed(), 2, "a card renamed is listed once, and once whole");
+    assert_eq!(listed(), 1, "a rename refreshes the filtered list once");
     for _ in 0..IDLE_FRAMES {
         replay.frame(Vec::new());
     }

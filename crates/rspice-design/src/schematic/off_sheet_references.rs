@@ -262,9 +262,9 @@ mod tests {
         let centre = TextEdge::Center;
         let level = [connector(1, (0, 0), NetLabelSide::Right)];
         let (behind, over, under) = (
-            ((60, -100), (60, 100)),
-            ((-50, -20), (150, -20)),
-            ((-50, 20), (150, 20)),
+            ((45, -100), (45, 100)),
+            ((-50, -13), (150, -13)),
+            ((-50, 13), (150, 13)),
         );
         assert_eq!(places(&level, &[], 10), [Some(Behind)]);
         assert_eq!(places(&level, &[behind], 10), [Some(Over(centre))]);
@@ -286,8 +286,8 @@ mod tests {
     #[test]
     fn a_reference_moves_along_its_flag_to_a_free_place() {
         let level = [connector(1, (0, 0), NetLabelSide::Right)];
-        let behind = ((60, -100), (60, 100));
-        let across_the_point = ((5, -100), (5, -8));
+        let behind = ((45, -100), (45, 100));
+        let across_the_point = ((3, -100), (3, -8));
         assert_eq!(
             places(&level, &[behind, across_the_point], 10),
             [Some(Over(TextEdge::End))]
@@ -300,7 +300,7 @@ mod tests {
     fn a_reference_gives_way_to_another_connector_and_its_reference() {
         let facing = [
             connector(1, (0, 0), NetLabelSide::Right),
-            connector(2, (120, 0), NetLabelSide::Left),
+            connector(2, (90, 0), NetLabelSide::Left),
         ];
         assert_eq!(
             places(&facing, &[], 10),
@@ -308,10 +308,10 @@ mod tests {
         );
         let across = [
             connector(1, (0, 0), NetLabelSide::Right),
-            connector(2, (70, 0), NetLabelSide::Above),
+            connector(2, (45, 0), NetLabelSide::Above),
         ];
         assert_eq!(
-            places(&across, &[((70, 0), (180, 0))], 10),
+            places(&across, &[((45, 0), (180, 0))], 10),
             [Some(Over(TextEdge::Center)), Some(Behind)]
         );
     }

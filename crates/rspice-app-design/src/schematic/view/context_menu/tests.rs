@@ -291,6 +291,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
             ("Draw wire", Some(DesignCommand::PlaceWire.key())),
             ("Place net label", Some(DesignCommand::PlaceLabel.key())),
             ("Place text or note…", Some(DesignCommand::PlaceText.key())),
+            ("Paste here", Some(ids::PASTE)),
             ("New Verilog-A device…", Some(ids::NEW_VERILOGA_DEVICE)),
             (
                 "Create symbol from schematic",
@@ -305,7 +306,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
             ("Operating-point table", Some(ids::RESULT_OPERATING_POINT)),
         ],
     );
-    assert_eq!((catalog_of(&canvas).len(), separators_in(&canvas)), (10, 3));
+    assert_eq!((catalog_of(&canvas).len(), separators_in(&canvas)), (11, 4));
 
     // A schematic instance: its edits, its master's rows, Descend first.
     let mut resistor = DesignTestHost::default();
@@ -745,7 +746,7 @@ fn using_a_stimulus_on_five_selected_sources_is_one_undo_step() {
 }
 
 #[test]
-fn a_bare_canvas_menu_names_nothing_and_offers_paste_from_a_filled_clipboard() {
+fn a_bare_canvas_menu_offers_paste_from_the_system_or_schematic_clipboard() {
     let mut state = state_with_selected_source(false);
     assert!(
         menu_summary(&state, ContextTarget::Canvas).is_some(),
@@ -754,7 +755,8 @@ fn a_bare_canvas_menu_names_nothing_and_offers_paste_from_a_filled_clipboard() {
 
     state.model.schematic.session.editor.selection = Default::default();
     assert_eq!(menu_summary(&state, ContextTarget::Canvas), None);
-    assert!(!labels_of(&menu_entries(&state, ContextTarget::Canvas)).contains(&"Paste here"));
+    // The system clipboard is read only once the user asks to paste.
+    assert!(labels_of(&menu_entries(&state, ContextTarget::Canvas)).contains(&"Paste here"));
 
     state
         .design
