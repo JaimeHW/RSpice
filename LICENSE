@@ -1,5 +1,5 @@
 RSPICE LICENSE
-Version 2.0
+Version 2.1
 
 Copyright (c) 2026 James Whitfield. All rights not granted below are reserved.
 
@@ -7,13 +7,9 @@ Copyright (c) 2026 James Whitfield. All rights not granted below are reserved.
 IN SHORT
 (This summary is not part of the license. The numbered terms below govern.)
 
-- The standard analyses are free for everyone, companies of any size included,
-  for any purpose.
-- The advanced analyses are free for individuals, for schools and universities,
-  and for organizations with fewer than 250 employees and less than
-  US$10 million in annual revenue. People at larger organizations can evaluate
-  them free for 60 days; after that, the organization needs a commercial
-  license.
+- You can run every RSpice analysis locally for free, including for
+  commercial work, regardless of the size of your organization.
+- Optional RSpice Cloud services have separate terms and may carry fees.
 - You own everything you make with RSpice.
 - Building RSpice into another product, offering it to others as a service, or
   distributing modified copies needs a separate agreement.
@@ -43,28 +39,7 @@ bind it too.
     with it. "Control" means owning more than half of an entity's voting
     interests, or having the power to direct its management.
 
-(e) A "Small Organization" is an organization that, counted that way, has
-    fewer than 250 employees and had less than US$10,000,000 (or the
-    equivalent in another currency) in revenue in its last full financial
-    year. Every other organization is a "Large Organization".
-
-(f) An "Educational Institution" is a school, college or university that is
-    accredited or recognized by the relevant public authority.
-
-(g) "Advanced Features" are:
-    (i)  every analysis that finds a periodic or quasi-periodic steady state,
-         by shooting, harmonic balance or any other method, and every analysis
-         performed about such a steady state, including periodic AC, periodic
-         transfer function, periodic noise, periodic S-parameter and periodic
-         stability or loop-gain analyses, but not stopping a transient
-         analysis once it detects that the circuit has settled; and
-    (ii) any other feature that the documentation of a released version names
-         as an Advanced Feature at the time of that release.
-
-(h) "Standard Features" are every part of the software that is not an
-    Advanced Feature, including its Verilog-A compiler.
-
-(i) "Your Work" means the circuits, schematics, symbols, netlists, models,
+(e) "Your Work" means the circuits, schematics, symbols, netlists, models,
     simulation results, reports, data and designs that you create with the
     software or put into it.
 
@@ -75,8 +50,7 @@ Use of the software for an organization's work counts as that organization's
 use, whoever installs or runs it. An employee's use for their employer counts
 as the employer's use. A contractor's use for a client counts as the client's
 use when the contractor works on the client's systems or with a copy the
-client provides; otherwise it counts as the contractor's own. Research done
-under contract for a Large Organization counts as that organization's use.
+client provides. Otherwise it counts as the contractor's own use.
 
 
 4. FREE LICENSE
@@ -85,36 +59,26 @@ Subject to these terms, the licensor grants you a worldwide, royalty-free,
 non-exclusive, non-transferable license, under the licensor's copyrights and
 patents, to install, run, copy and modify the software as follows.
 
-(a) Anyone may use the Standard Features for any purpose, commercial or not,
-    whatever the size of their organization.
+(a) Individuals and organizations of any size may use all features of the
+    software free of charge for any purpose, including commercial work.
+    This grant covers every analysis you run locally.
 
-(b) The Advanced Features may be used free of charge:
-    (i)   by an individual for personal purposes;
-    (ii)  by a Small Organization for any purpose;
-    (iii) by an Educational Institution, its staff and its students, for
-          teaching, learning and academic research; and
-    (iv)  by a person working for a Large Organization, to evaluate them for
-          that organization, for 60 days from that person's first use of any
-          Advanced Feature.
-
-(c) You may modify the software for your own use or, for an organization, for
+(b) You may modify the software for your own use or, for an organization, for
     its internal use. You may not distribute modified versions.
 
 
-5. COMMERCIAL LICENSE
+5. OPTIONAL CLOUD SERVICES
 
-A Large Organization that uses Advanced Features beyond the evaluation in
-section 4(b)(iv) needs a commercial license from the licensor. Prices and
-terms are available from jameswhitfield65@gmail.com. They are not part of this
-license and may change. Where a commercial license differs from this license,
-the commercial license governs for the organization that holds it.
+Access to RSpice Cloud services such as hosted simulations, publishing and
+live collaboration is subject to separate terms and may require payment.
+You can run every analysis locally without a cloud subscription.
 
 
-6. AN ORGANIZATION THAT GROWS
+6. SEPARATE AGREEMENTS
 
-A Small Organization that becomes a Large Organization may keep using the
-Advanced Features for 90 days after it does. After that, it needs a commercial
-license to keep using them.
+If you and the licensor have a separate written agreement covering use of
+the software, that agreement takes precedence for those uses where its terms
+differ from this license.
 
 
 7. SHARING COPIES
@@ -153,8 +117,7 @@ with the licensor to:
 9. YOUR WORK IS YOURS
 
 The licensor claims no rights in Your Work. You may use, publish and sell Your
-Work, and build products from it, for any purpose, work made under the free
-license included.
+Work, and build products from it, for any purpose.
 
 
 10. MODELS, LIBRARIES AND EXAMPLES FOR RSPICE
@@ -224,5 +187,5 @@ SOFTWARE OR ITS USE, EVEN IF TOLD OF THEIR POSSIBILITY.
 
 If any term is unenforceable, the rest remain in effect, and that term applies
 as far as the law allows. These terms are governed by the laws of
-the State of Texas, USA, excluding its conflict-of-laws rules. For questions and
-commercial licenses, contact jameswhitfield65@gmail.com.
+the State of Texas, USA, excluding its conflict-of-laws rules. For questions
+or separate agreements, contact jameswhitfield65@gmail.com.

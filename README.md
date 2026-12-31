@@ -567,13 +567,13 @@ xattr -dr com.apple.quarantine rspice-*-apple-darwin
 
 ## License
 
-RSpice is source-available under the [RSpice License](LICENSE). The standard
-analyses are free for everyone, companies included. The periodic steady-state
-and harmonic-balance analyses are free for individuals, schools and
-universities, and organizations with fewer than 250 employees and less than
-US$10 million in annual revenue; larger organizations can evaluate them for 60
-days and then need a commercial license. See [NOTICE](NOTICE) for third-party
-attributions and [SECURITY.md](SECURITY.md) for vulnerability reporting.
+RSpice is source-available under the [RSpice License](LICENSE). All local
+analyses are free for everyone, including businesses of any size. This covers
+periodic steady-state and harmonic balance analyses. Optional RSpice Cloud
+services have separate terms and may carry fees.
+
+See [NOTICE](NOTICE) for third-party attributions and [SECURITY.md](SECURITY.md)
+for vulnerability reporting.
 
 ## Acknowledgments
 

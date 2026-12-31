@@ -824,7 +824,7 @@ tree against `manifest.txt` and fails on a missing, modified or untracked file.
 documents the generator: subset generation, discovery markers and the digest
 inputs.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).
 "#;
 
 fn render_model_catalog_readme(

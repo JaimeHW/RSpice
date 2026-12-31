@@ -699,19 +699,6 @@ mod tests {
             "{:?}",
             definition.text
         );
-        // "(i)  " is padded to line its text up with "(ii) " below it; its
-        // wrapped lines, indented to that text, still join it.
-        let padded = blocks
-            .iter()
-            .flatten()
-            .find(|block| block.text.starts_with("every analysis that finds"))
-            .expect("the first Advanced Feature");
-        assert_eq!((padded.indent, padded.marker.as_str()), (4, "(i)  "));
-        assert!(
-            padded.text.ends_with("the circuit has settled; and"),
-            "{:?}",
-            padded.text
-        );
         assert!(
             blocks
                 .iter()
@@ -730,6 +717,24 @@ mod tests {
                 .join(" ");
             assert_eq!(words(&blocks), words(source));
         }
+    }
+
+    #[test]
+    fn legal_items_keep_their_padded_markers_and_wrapped_text() {
+        let items = super::legal_blocks(concat!(
+            "    (i)  A long item has enough words to wrap onto a second line\n",
+            "         aligned with its first word.\n",
+            "    (ii) Another item.",
+        ));
+        let [Some(first), Some(second)] = items.as_slice() else {
+            panic!("expected two legal items, got {items:?}");
+        };
+        assert_eq!((first.indent, first.marker.as_str()), (4, "(i)  "));
+        assert_eq!((second.indent, second.marker.as_str()), (4, "(ii) "));
+        assert_eq!(
+            first.text,
+            "A long item has enough words to wrap onto a second line aligned with its first word."
+        );
     }
 
     use super::*;

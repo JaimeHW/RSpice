@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "fcbcec84b1ce17419f0e9c6a63d8a6e2a5ca86d5242712d7d23afd3d0fc5ca46",
-  "generator_digest": "fb622e54cb3b63ffbc6e84d46bfa5b9fce45b803f6e19207e35d79a4bdcf6716",
-  "bundle_digest": "108d2837c91d9439de2e27ac90957a7509117ddc99a5b305020350d5224d70c7",
+  "generator_digest": "a56dafa6a1a34f8cd154abd5c642b54dae12e7f30da84dddd172d745475cfae8",
+  "bundle_digest": "d5d944eff2c47583c4561ef3b4bbcf6e52e791a9acd35b3d0c046cf6aa9db190",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 53100967,
+  "source_bytes": 53100954,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -1697,8 +1697,8 @@
     },
     {
       "relative_path": "README.md",
-      "bytes": 6226,
-      "blake3": "6223f660785e67d61dbbb621457ce2d84e8aeea45653456f1fbca0fa0764579a"
+      "bytes": 6213,
+      "blake3": "a733b29fb0e7c0bcd085a20cc637809a38e7b13d7eaed3b39d05eae0e8aa7113"
     },
     {
       "relative_path": "models/angelov-gan/.rspice-veriloga-model-package",
