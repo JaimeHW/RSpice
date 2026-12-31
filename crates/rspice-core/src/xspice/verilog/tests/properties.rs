@@ -16,6 +16,38 @@ fn exercise(body: &str, check: impl Fn(&HdlTestbenchReport)) {
 }
 
 #[test]
+fn nested_format_calls_preserve_failure_arguments_and_do_not_reinterpret_text() {
+    exercise(
+        r#"module m;
+  integer i;
+  initial begin
+    i=3;
+    hit: assume (i==4) else $error("fail=%s n=%0d", $sformatf("i=%0d %%m %s/%m",i, $sformatf("%02h",8'h3f)), i);
+    $display($sformatf("literal: %%s %%m"), " ok");
+    $strobe("later=%s", $sformatf("i=%0d",i));
+    i=5;
+  end
+endmodule"#,
+        |r| {
+            let messages: Vec<_> = r.records.iter().map(|m| m.text.as_str()).collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|s| s.contains("fail=i=3 %m 3f/m.hit n=3")),
+                "{r:?}"
+            );
+            assert!(
+                messages.iter().any(|s| s.contains("literal: %s %m ok")),
+                "{r:?}"
+            );
+            assert!(messages.iter().any(|s| s.contains("later=i=5")), "{r:?}");
+            assert_eq!(r.properties.len(), 1);
+            assert_eq!(r.properties[0].failed, 1);
+        },
+    );
+}
+
+#[test]
 fn generated_property_scopes_bind_local_clocks_signals_and_action_arguments() {
     exercise(
         r#"module leaf #(parameter bit Active=0)(input logic c,ack,input logic [1:0] requests);

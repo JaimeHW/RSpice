@@ -54,6 +54,8 @@ pub enum FormatArgument<'a> {
     /// A string literal: a format specification where it stands, text where a
     /// `%s` consumes it.
     Literal(&'a str),
+    /// An evaluated string is data even when it contains a percent sign.
+    Text(&'a str),
     /// An evaluated value and whether it is signed.
     Value(&'a DigitalScalar, bool),
     /// A value that names a whole net, with the text `%v` prints for its
@@ -91,6 +93,7 @@ pub fn format(arguments: &[FormatArgument<'_>], context: &FormatContext<'_>) -> 
             FormatArgument::Literal(text) => {
                 next = interpret(text, arguments, next, &mut out, context);
             }
+            FormatArgument::Text(text) => out.push_str(text),
             FormatArgument::Empty => out.push(' '),
             FormatArgument::Value(value, signed) | FormatArgument::Net(value, signed, _) => {
                 let spec = Spec::natural(match context.radix {
@@ -405,7 +408,7 @@ fn render(
             out.push(' ');
             return;
         }
-        FormatArgument::Literal(text) => {
+        FormatArgument::Literal(text) | FormatArgument::Text(text) => {
             if spec.conversion == 's' {
                 // A literal printed as text keeps every character, and its
                 // NULs print as a value's NUL bytes do.

@@ -914,6 +914,7 @@ pub fn link_digital_plans(
                     DigitalSystemArgument::Alias(alias) => *alias += layout.tables.aliases,
                     DigitalSystemArgument::Empty
                     | DigitalSystemArgument::String(_)
+                    | DigitalSystemArgument::Format { .. }
                     | DigitalSystemArgument::Value { .. }
                     | DigitalSystemArgument::RealTime { .. }
                     | DigitalSystemArgument::Output { .. } => {}

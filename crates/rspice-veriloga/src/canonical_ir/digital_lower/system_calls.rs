@@ -556,6 +556,29 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    fn append_input(
+        &mut self,
+        block: BlockId,
+        argument: &Expression,
+        operands: &mut Vec<ValueId>,
+        arguments: &mut Vec<DigitalSystemArgument>,
+        formats: bool,
+    ) {
+        if formats
+            && let Expression::SystemFunction(f) = argument
+            && f.name == "$sformatf"
+        {
+            for nested in &f.args {
+                self.append_input(block, nested, operands, arguments, true);
+            }
+            arguments.push(DigitalSystemArgument::Format {
+                inputs: f.args.len() as u32,
+            });
+        } else {
+            arguments.push(self.input_argument(block, argument, operands, formats));
+        }
+    }
+
     /// An input argument: an empty position, a string literal, or a value.
     /// `formats` says the call formats its arguments, where a bare
     /// `$realtime` has a default format of its own.
@@ -899,9 +922,13 @@ impl ProcessLowerer<'_> {
                     });
                 }
                 DigitalArgumentUse::Input => {
-                    let argument =
-                        self.input_argument(block, argument, &mut operands, kind.formats());
-                    arguments.push(argument);
+                    self.append_input(
+                        block,
+                        argument,
+                        &mut operands,
+                        &mut arguments,
+                        kind.formats(),
+                    );
                 }
                 DigitalArgumentUse::Reference
                     if kind == DigitalSystemCallKind::Dumpvars
@@ -1067,8 +1094,13 @@ impl ProcessLowerer<'_> {
         let mut arguments = Vec::with_capacity(task.args.len());
         self.calls.observing = true;
         for argument in &task.args {
-            let argument = self.input_argument(entry, argument, &mut operands, kind.formats());
-            arguments.push(argument);
+            self.append_input(
+                entry,
+                argument,
+                &mut operands,
+                &mut arguments,
+                kind.formats(),
+            );
         }
         self.calls.observing = false;
         self.builder.push(

@@ -2611,6 +2611,21 @@ impl DigitalSystemCallKind {
         )
     }
 
+    /// First operand allowed to supply text through a nested $sformatf.
+    /// Descriptors, destinations and $sformat's format are separate.
+    pub(crate) const fn format_start(self) -> Option<usize> {
+        match self {
+            Self::Fdisplay(_)
+            | Self::Fwrite(_)
+            | Self::Fstrobe(_)
+            | Self::Fmonitor(_)
+            | Self::Swrite(_) => Some(1),
+            Self::Sformat => Some(2),
+            _ if self.formats() => Some(0),
+            _ => None,
+        }
+    }
+
     /// Ends the calling thread (IEEE 1364-2005 section 17.4; 1800 section
     /// 20.10 for `$fatal`).
     pub const fn halts(self) -> bool {
@@ -2711,6 +2726,9 @@ pub enum DigitalSystemArgument {
     Empty,
     /// A string literal, escapes already decoded (a format or text argument).
     String(SmolStr),
+    /// Fold the preceding inputs, including a literal format, into one
+    /// string operand. Postfix order keeps nested calls in evaluation order.
+    Format { inputs: u32 },
     /// An evaluated operand. `operand` indexes the call node's arguments.
     Value {
         operand: u32,

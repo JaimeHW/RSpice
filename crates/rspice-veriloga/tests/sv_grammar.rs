@@ -191,6 +191,20 @@ fn property_grouping_preserves_expression_precedence_and_rejects_invalid_actions
 }
 
 #[test]
+fn malformed_nested_string_formats_fail_at_the_call() {
+    let files = Sources::new();
+    for argument in ["$sformatf()", "$sformatf(42)", "$sformatf(fmt,1)"] {
+        files.write(
+            "bad.sv",
+            &format!("module m; integer fmt;\ninitial $display(\"%s\", {argument}); endmodule"),
+        );
+        let d = files.refusal(&["bad.sv"], "m");
+        assert_eq!(d.line, Some(2), "{d:?}");
+        assert!(d.message.contains("literal format string"), "{d:?}");
+    }
+}
+
+#[test]
 fn selected_guard_precedes_the_oversize_width_that_it_diagnoses() {
     let files = Sources::new();
     let leaf = r#"module count #(parameter int unsigned N=8)(input logic [N-1:0] data);

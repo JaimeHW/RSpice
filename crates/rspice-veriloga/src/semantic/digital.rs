@@ -5070,6 +5070,32 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn check_format_input(
+        &mut self,
+        argument: &Expression,
+        signals: &[AnalyzedDigitalSignal],
+        index: &HashMap<SmolStr, usize>,
+    ) {
+        if let Expression::SystemFunction(f) = argument
+            && f.name == "$sformatf"
+            && self.module_language == SourceLanguage::SystemVerilog
+        {
+            if !matches!(f.args.first(), Some(Expression::StringLit(_))) {
+                self.record_error_at(
+                    SemanticErrorKind::UnsupportedFeature(
+                        "an output call's $sformatf requires a literal format string".into(),
+                    ),
+                    f.span,
+                );
+            }
+            for arg in f.args.iter().skip(1) {
+                self.check_format_input(arg, signals, index);
+            }
+        } else {
+            self.check_digital_expression(argument, signals, index);
+        }
+    }
+
     /// Check a system task enable (`task`) or a system function call in an
     /// expression against design P2 section 1.3's subset.
     ///
@@ -5246,6 +5272,11 @@ impl SemanticAnalyzer {
         }
         for (position, argument) in call.args.iter().enumerate() {
             match kind.argument_use(position) {
+                DigitalArgumentUse::Input
+                    if kind.format_start().is_some_and(|start| position >= start) =>
+                {
+                    self.check_format_input(argument, signals, index);
+                }
                 DigitalArgumentUse::Input => {
                     self.check_digital_expression(argument, signals, index)
                 }

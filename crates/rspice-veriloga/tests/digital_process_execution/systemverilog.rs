@@ -1768,6 +1768,29 @@ fn dynamic_packed_rows_capture_the_clipped_slice_in_a_memory_nba() {
 }
 
 #[test]
+fn nested_format_sites_reject_corrupted_operand_windows() {
+    use rspice_veriloga::canonical_ir::digital::DigitalSystemArgument as Arg;
+    let h = fixture(r#"integer i; initial $display("%s %0d",$sformatf("i=%0d",i),4);"#);
+    let decoded: CanonicalDigitalPlan =
+        serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    decoded.validate().unwrap();
+    for invalid in [0, 1, 4, u32::MAX] {
+        let mut plan = decoded.clone();
+        let inputs = plan.system_calls[0]
+            .arguments
+            .iter_mut()
+            .find_map(|arg| match arg {
+                Arg::Format { inputs } => Some(inputs),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(*inputs, 2);
+        *inputs = invalid;
+        assert!(plan.validate().is_err());
+    }
+}
+
+#[test]
 fn dynamic_field_origins_validate_against_the_record_stride() {
     use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::IndexedOrigin};
     let mut h = fixture(

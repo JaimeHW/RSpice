@@ -997,11 +997,48 @@ impl HdlEffects {
                 (net.operand, text)
             })
             .collect();
-        let mut arguments = Vec::with_capacity(site.arguments.len() + 1);
+        let scope = plan.scopes.get(site.scope.index());
+        let context = FormatContext {
+            radix,
+            scope: scope.map_or("", |scope| scope.path.as_str()),
+            module: scope.map_or("", |scope| scope.module.as_str()),
+            time_unit: site.time_scale.unit_exponent(),
+            time_format: &self.time_format,
+        };
+        let inputs = &site.arguments[first.min(site.arguments.len())..];
+        // Fixed slots keep borrowed texts stable while evaluating nested
+        // calls. Ordinary output sites need no string storage here.
+        let count = inputs
+            .iter()
+            .filter(|arg| matches!(arg, DigitalSystemArgument::Format { .. }))
+            .count();
+        let mut texts = vec![String::new(); count];
+        let mut slots = texts.iter_mut();
+        let mut arguments = Vec::with_capacity(inputs.len() + 1);
         if let Some(leading) = leading {
             arguments.push(FormatArgument::Literal(leading));
         }
-        for argument in &site.arguments[first.min(site.arguments.len())..] {
+        for argument in inputs {
+            if let DigitalSystemArgument::Format { inputs } = argument {
+                let start = arguments
+                    .len()
+                    .checked_sub(*inputs as usize)
+                    .ok_or_else(|| DigitalEvalError::SystemCallFailed {
+                        site: site.id,
+                        detail: "nested format input count is out of range".into(),
+                    })?;
+                let slot = slots.next().expect("one slot per nested format");
+                *slot = format::format(
+                    &arguments[start..],
+                    &FormatContext {
+                        radix: DigitalRadix::Decimal,
+                        ..context
+                    },
+                );
+                arguments.truncate(start);
+                arguments.push(FormatArgument::Text(slot));
+                continue;
+            }
             arguments.push(match argument {
                 DigitalSystemArgument::Empty => FormatArgument::Empty,
                 DigitalSystemArgument::String(text) => FormatArgument::Literal(text.as_str()),
@@ -1037,17 +1074,7 @@ impl HdlEffects {
                 _ => FormatArgument::Empty,
             });
         }
-        let scope = plan.scopes.get(site.scope.index());
-        Ok(format::format(
-            &arguments,
-            &FormatContext {
-                radix,
-                scope: scope.map_or("", |scope| scope.path.as_str()),
-                module: scope.map_or("", |scope| scope.module.as_str()),
-                time_unit: site.time_scale.unit_exponent(),
-                time_format: &self.time_format,
-            },
-        ))
+        Ok(format::format(&arguments, &context))
     }
 
     /// Perform a system task enable. `store` is the design's signals, which

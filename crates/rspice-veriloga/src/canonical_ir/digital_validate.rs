@@ -2146,6 +2146,32 @@ impl CanonicalDigitalPlan {
                     "digital system call finish level is invalid for its kind",
                 ));
             }
+            let nested = site
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, DigitalSystemArgument::Format { .. }));
+            if nested {
+                let start = site
+                    .kind
+                    .format_start()
+                    .ok_or_else(|| error("nested formatting requires an output call"))?;
+                let mut literal = Vec::new();
+                for (n, arg) in site.arguments.iter().enumerate() {
+                    if let DigitalSystemArgument::Format { inputs } = arg {
+                        let at = literal
+                            .len()
+                            .checked_sub(*inputs as usize)
+                            .ok_or_else(|| error("nested format input count is out of range"))?;
+                        if literal.get(at) != Some(&true) {
+                            return Err(error("nested formatting needs a literal format string"));
+                        }
+                        literal.truncate(at);
+                    }
+                    if n >= start {
+                        literal.push(matches!(arg, DigitalSystemArgument::String(_)));
+                    }
+                }
+            }
             let mut outputs = 0u32;
             for argument in &site.arguments {
                 match argument {
@@ -2211,6 +2237,7 @@ impl CanonicalDigitalPlan {
                     }
                     DigitalSystemArgument::Empty
                     | DigitalSystemArgument::String(_)
+                    | DigitalSystemArgument::Format { .. }
                     | DigitalSystemArgument::Value { .. } => {}
                 }
             }
