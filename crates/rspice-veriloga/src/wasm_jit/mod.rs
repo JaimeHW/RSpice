@@ -2220,6 +2220,9 @@ endmodule
                     .family_len(crate::canonical_ir::state::CanonicalStateFamily::CrossDetector),
                 Default::default,
             );
+            context.timer_firings.configure(
+                state_layout.family_len(crate::canonical_ir::CanonicalStateFamily::TimerEvent),
+            );
             context.laplace_filters = report.model.laplace_filters.clone();
             context.zi_filters = report.model.zi_filters.clone();
             context.lookup_tables = report.model.lookup_tables.clone().into();
@@ -2589,27 +2592,47 @@ endmodule
                 .unwrap()
                 .to_owned();
             for attempt in 0..2 {
-                harness.reset();
-                let ctx = harness.store.data_mut().context_mut();
-                ctx.analysis_type = 2;
-                ctx.time = 1.0;
-                ctx.set_timestep(1.0);
-                ctx.start_event_pass();
-                ctx.begin_stateful_evaluation();
-                // The worker lends the VM's variable array to the kernel.
-                // Wasmi owns separate memory. Restore each trial's accepted
-                // variables there too, including the counter's origin.
-                let variables = ctx.variables.to_vec();
-                for (slot, value) in variables.into_iter().enumerate() {
-                    harness.write_f64(FusedKernelHarness::VARIABLES as usize + slot * 8, value);
+                // The first pass solves the incoming state and records
+                // timer eligibility. Only its deferred replay publishes.
+                for deferred in [false, true] {
+                    harness.reset();
+                    let ctx = harness.store.data_mut().context_mut();
+                    ctx.analysis_type = 2;
+                    ctx.time = 1.0;
+                    ctx.set_timestep(1.0);
+                    if deferred {
+                        ctx.start_event_pass();
+                    } else {
+                        ctx.preview_explicit_events(false);
+                    }
+                    ctx.begin_stateful_evaluation();
+                    // The worker lends the VM's variable array to the kernel.
+                    // Wasmi owns separate memory. Restore each trial's accepted
+                    // variables there too, including the counter's origin.
+                    let variables = ctx.variables.to_vec();
+                    for (slot, value) in variables.into_iter().enumerate() {
+                        harness.write_f64(FusedKernelHarness::VARIABLES as usize + slot * 8, value);
+                    }
+                    harness.write_f64(super::abi::FRAME_TIME_OFFSET as usize, 1.0);
+                    assert_eq!(
+                        harness.call(&kernel),
+                        0,
+                        "postfix={postfix}, attempt={attempt}: {:?}",
+                        harness.store.data_mut().take_error()
+                    );
+                    let ctx = harness.store.data_mut().context_mut();
+                    if !deferred {
+                        assert!(ctx.deferred_an_event());
+                        assert!(
+                            ctx.analog_occurrences
+                                .as_ref()
+                                .unwrap()
+                                .records()
+                                .unwrap()
+                                .is_empty()
+                        );
+                    }
                 }
-                harness.write_f64(super::abi::FRAME_TIME_OFFSET as usize, 1.0);
-                assert_eq!(
-                    harness.call(&kernel),
-                    0,
-                    "postfix={postfix}, attempt={attempt}: {:?}",
-                    harness.store.data_mut().take_error()
-                );
                 let ctx = harness.store.data_mut().context_mut();
                 let events = ctx.analog_occurrences.as_ref().unwrap().records().unwrap();
                 assert_eq!(events.len(), 1, "postfix={postfix}");

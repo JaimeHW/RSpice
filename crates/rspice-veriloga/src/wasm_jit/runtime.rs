@@ -2038,6 +2038,38 @@ mod tests {
     }
 
     #[test]
+    fn timer_helper_replays_only_valid_incoming_sites() {
+        let mut context = VmContext::default();
+        context.timer_firings.configure(2);
+        context.analysis_type = 2;
+        context.time = 1.125;
+        context.try_set_timestep(1.125).unwrap();
+        context.begin_stateful_evaluation_with_tasks(true);
+        let mut session = WasmJitRuntimeSession::new(context);
+        let sample = |session: &mut WasmJitRuntimeSession, site, start, enable| {
+            evaluate_helper_with_session(
+                422,
+                site,
+                0,
+                0,
+                [start, 0.0, 0.0, enable, 0.0],
+                &[],
+                Some(session),
+            )
+        };
+        assert_eq!(sample(&mut session, 0, 1.125, 1.0), Ok(0.0));
+        assert_eq!(sample(&mut session, 1, 1.0, 0.0), Ok(0.0));
+        session.context_mut().start_event_pass();
+        session
+            .context_mut()
+            .begin_stateful_evaluation_with_tasks(true);
+        assert_eq!(sample(&mut session, 0, 1.125, 0.0), Ok(1.0));
+        assert_eq!(sample(&mut session, 1, 1.0, 1.0), Ok(0.0));
+        assert!(sample(&mut session, 2, 1.0, 1.0).is_err());
+        assert!(session.take_error().unwrap().contains("timer slot"));
+    }
+
+    #[test]
     fn timer_helper_is_inactive_outside_transient() {
         for analysis_type in [0, 1, 3, 4] {
             let mut context = VmContext::default();
