@@ -84,6 +84,41 @@ pub(super) fn shown_is_sweep(simulation: &SimulationState) -> bool {
         .is_some_and(|(run, index)| sweep_table::has_sweep_table(&run.analyses, index))
 }
 
+/// The swept quantity on the sheet's X and the values of it the plot shows,
+/// `rload 360 … 4.14k`; `None` where the sheet draws no plot.
+pub(super) fn drawn_span(state: ResultsReads<'_>) -> Option<String> {
+    let plan = state.results.plans.sweep.as_ref()?;
+    let session = &state.results.session;
+    let (output, x) = view::resolve(&plan.table, &session.sweep);
+    let (_, x) = output.zip(x)?;
+    let axis = &plan.table.axes[x];
+    let (drawn, _) = session.drawn_axes.get(&ResultViewer::Sweep)?;
+    let shown = session.plot_view(ResultViewer::Sweep, 0).x;
+    let range = super::axis_range::format_axis_range(shown.unwrap_or(*drawn), &axis.unit);
+    Some(format!("{} {range}", axis.name))
+}
+
+/// The analysis of the shown run that holds the point the reader selected,
+/// while the sheet or the table that marks the point is shown.
+pub(crate) fn selected_analysis(context: &mut SheetContext<'_>) -> Option<usize> {
+    let session = &context.results.session;
+    let marked = match session.viewer {
+        ResultViewer::Sweep => true,
+        ResultViewer::Table => session.table.points,
+        _ => false,
+    };
+    if !marked || session.sweep.selected.is_none() {
+        return None;
+    }
+    let plan = plan(context)?;
+    let row = selected_row(
+        context.simulation,
+        &plan.table,
+        &context.results.session.sweep,
+    )?;
+    plan.table.analyses.get(row).copied()
+}
+
 pub(super) fn domain_bar(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
     let plan = plan(context);
     set_on_bar(context, |state| {

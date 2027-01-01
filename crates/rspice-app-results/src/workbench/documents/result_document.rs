@@ -2943,6 +2943,12 @@ pub(crate) fn restore_quick_view_viewer(results: &mut ResultsState) {
     }
 }
 
+/// The analysis of the shown run that holds the point of a sweep the reader
+/// selected, while the sheet that marks it is shown.
+pub(crate) fn selected_sweep_point(state: &mut ResultsParts<'_>) -> Option<usize> {
+    sweep::selected_analysis(&mut SheetContext::of(state))
+}
+
 /// Record what a single-canvas sheet's axes just spanned.
 ///
 /// Called by the sheet that drew, because only it knows which plot on the

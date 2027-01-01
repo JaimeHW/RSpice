@@ -15,7 +15,7 @@ use crate::workbench::documents::result_document::analysis_evidence_failure;
 use crate::workbench::documents::result_document::manifest::active_manifest;
 use crate::workbench::documents::result_document::operational_state::RunMark;
 use crate::workbench::documents::result_document::{
-    AnalysisPresentationKey, ResultsParts, ResultsReads, output_job,
+    AnalysisPresentationKey, ResultsParts, ResultsReads, output_job, selected_sweep_point,
 };
 use rspice_results_ui::session::{AxisRangeDraft, AxisRangePlot, PaneAxis};
 
@@ -142,13 +142,18 @@ fn solved_point(
 }
 
 /// The active analysis's saved outputs, under the run that holds them, and the
-/// materialization the reader asked for from them. A deferred output's
+/// materialization the reader asked for from them; those of the point of a
+/// sweep the reader selected on its sheet, while one is. A deferred output's
 /// samples are evaluated from the run's retained data on request, by a job.
 fn saved_outputs(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    let selected = selected_sweep_point(state);
     let Some(run) = state.model.simulation.active_run() else {
         return;
     };
-    let Some(analysis) = state.model.simulation.active_analysis() else {
+    let Some(analysis) = selected
+        .and_then(|selected| run.analyses.get(selected))
+        .or_else(|| state.model.simulation.active_analysis())
+    else {
         return;
     };
     let (run_id, analysis_id) = (run.run_id, analysis.id);
