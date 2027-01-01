@@ -159,9 +159,23 @@ fn encirclement_row(count: EncirclementCount) -> String {
     match count {
         EncirclementCount::Counted(n) => n.to_string(),
         EncirclementCount::TouchesCriticalPoint => "on −1 + j0".to_owned(),
-        EncirclementCount::Unresolved { turns } => format!("unresolved ({turns:+.2} turns)"),
+        EncirclementCount::Unresolved { .. } => "not known".to_owned(),
         EncirclementCount::NotFinite => "non-finite locus".to_owned(),
     }
+}
+
+/// How far the curve goes round the critical point, clockwise-positive.
+fn turns_in_words(turns: f64) -> String {
+    let size = format!("{:.2}", turns.abs());
+    if size == "0.00" {
+        return "does not go round −1".to_owned();
+    }
+    let way = if turns > 0.0 {
+        "clockwise"
+    } else {
+        "counter-clockwise"
+    };
+    format!("goes {size} times round −1, {way}")
 }
 
 /// The criterion, written out for the count this locus actually has.
@@ -182,11 +196,10 @@ fn criterion_note(count: EncirclementCount) -> String {
     let Some(n) = count.counted() else {
         return match count {
             EncirclementCount::Unresolved { turns } => format!(
-                "{turns:+.2} turns about −1 + j0, and nothing certifies them as a winding: both \
-                 ends of the contour are chords rather than measurements, and they only stand for \
-                 the loop once |L| has fallen well below 1 at the top of the sweep and the locus \
-                 is back on the real axis at the bottom. Widen the sweep — no encirclement count, \
-                 and so no verdict, follows from this locus."
+                "Over this sweep the curve {}, but the sweep is too narrow to show how the curve \
+                 closes, so neither the number of encirclements nor whether the loop is stable is \
+                 known. Start the sweep lower and end it higher.",
+                turns_in_words(turns)
             ),
             _ => "The contour has no encirclement count, so the criterion Z = N + P cannot be \
                   applied to it."
@@ -592,7 +605,7 @@ mod tests {
         );
         assert_eq!(
             encirclement_row(EncirclementCount::Unresolved { turns: 0.37 }),
-            "unresolved (+0.37 turns)"
+            "not known"
         );
     }
 
@@ -611,15 +624,21 @@ mod tests {
     }
 
     /// A winding the closure guard would not certify gets the reason, not a
-    /// verdict: the sweep did not settle at its ends, so the chords that close
-    /// the contour are the counter's own invention.
+    /// verdict: the sweep did not settle at its ends, so how the contour
+    /// closes is the counter's own invention.
     #[test]
     fn an_uncertified_winding_names_the_unsettled_sweep_instead_of_a_verdict() {
         let note = criterion_note(EncirclementCount::Unresolved { turns: -1.0 });
-
-        assert!(note.contains("-1.00 turns"), "{note}");
-        assert!(note.contains("real axis"), "{note}");
-        assert!(!note.contains("stable"), "{note}");
+        assert!(
+            note.contains("goes 1.00 times round −1, counter-clockwise"),
+            "{note}"
+        );
+        assert!(
+            note.contains("nor whether the loop is stable is known"),
+            "{note}"
+        );
+        let still = criterion_note(EncirclementCount::Unresolved { turns: 0.001 });
+        assert!(still.contains("the curve does not go round −1"), "{still}");
     }
 
     /// The sheet opens on the critical point and the unit circle whatever
