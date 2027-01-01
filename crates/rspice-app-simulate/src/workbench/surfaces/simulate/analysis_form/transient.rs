@@ -1,6 +1,7 @@
 //! The transient form: the window the run walks, whether it starts from the
-//! deck's initial conditions rather than the operating point, and whether it
-//! stops once the circuit reaches its periodic steady state.
+//! deck's initial conditions rather than the operating point and with its
+//! supplies at zero, and whether it stops once the circuit reaches its
+//! periodic steady state.
 //!
 //! Max step is the one row with two spellings. `auto` is a word rather than a
 //! time, so it is edited as text and only a stated bound is normalized as a
@@ -17,8 +18,8 @@ use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::drafts::TranSteadyState;
 
 use super::{
-    FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell, input_row,
-    placeholder_input, quantity_input_row, switch_row, value_width,
+    FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell,
+    hinted_switch_row, input_row, placeholder_input, quantity_input_row, switch_row, value_width,
 };
 use crate::ui::widgets::select;
 use crate::workbench::surfaces::simulate::drafts;
@@ -49,6 +50,12 @@ pub(super) fn fields(
     window_fields(ui, setup, policy, locale);
     accuracy_row(ui, setup, accuracy);
     switch_row(ui, "Use initial conditions", &mut setup.uic);
+    hinted_switch_row(
+        ui,
+        "Ramp supplies from zero",
+        &mut setup.ramp_supplies,
+        "over the first 20 \u{b5}s",
+    );
     steady_rows(ui, &mut setup.steady, names, policy, locale);
     let held = setup
         .checkpoint

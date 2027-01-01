@@ -287,6 +287,9 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             if tran.uic {
                 runs.next().value("initial conditions");
             }
+            if tran.ramp_supplies {
+                runs.next().value("supplies from zero");
+            }
         }
         AnalysisDraft::Ac(ac) => {
             match &ac.over {
@@ -678,11 +681,13 @@ mod tests {
             tran.max_step = "auto".to_owned();
             tran.noise.enabled = true;
             tran.noise.fmax = "10G".to_owned();
+            tran.ramp_supplies = true;
         }
         let runs = settings_runs(&draft, &no_variable);
         assert_eq!(
             text(&runs),
-            "0 \u{2013} 2 \u{00b5}s \u{b7} step 1 ns \u{b7} noise to 10 GHz"
+            "0 \u{2013} 2 \u{00b5}s \u{b7} step 1 ns \u{b7} noise to 10 GHz \u{b7} \
+             supplies from zero"
         );
         assert!(runs.contains(&TextRun::Value("2".to_owned())));
         assert!(runs.contains(&TextRun::Muted(" \u{00b5}s".to_owned())));
