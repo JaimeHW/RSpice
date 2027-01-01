@@ -25,7 +25,8 @@ use super::flattener::SubcircuitInstanceNames;
 use super::{
     AnalysisCommand, Element, ElementKind, FftAnalysis, FftOutput, Flattener, FlattenerConfig,
     InstanceBodies, MeasureStatement, Netlist, NetlistSourceLocation, ParseError,
-    ParseWithAbortError, ensure_parse_not_aborted, poll_parse_abort, poll_parse_text,
+    ParseWithAbortError, ensure_parse_not_aborted, flat_instance_path, poll_parse_abort,
+    poll_parse_text,
 };
 use crate::abort_signal::AbortSignal;
 use std::borrow::Cow;
@@ -1791,7 +1792,12 @@ pub fn validate_output_symbols_with_abort(
                         false
                     }
                 } else {
+                    // A save may name a subcircuit's device as ngspice
+                    // flattens it, `v.xlf.vdd` for `xlf.vdd`.
                     namespace_matches(namespace, &canonical)
+                        || (request.directive == OutputDirectiveKind::Save
+                            && flat_instance_path(&canonical)
+                                .is_some_and(|path| namespace_matches(namespace, path)))
                 }
             };
             let noise_of_a_port = matches!(
@@ -4979,6 +4985,39 @@ R1 out ref 1k\n\
         };
         assert!(current("R1"), "I(*) names a top-level device");
         assert!(!current("X1.R2"), "I(*) stays on the top level");
+    }
+
+    /// `v.xlf.vdd#branch` is how ngspice names the current of `vdd` inside
+    /// `xlf`, and the name a deck written for it saves.
+    #[test]
+    fn a_save_names_a_subcircuit_device_as_ngspice_flattens_it() {
+        let deck = |save: &str| {
+            format!(
+                "flat names\nV1 in 0 1\nXlf in lf\n.subckt lf p\nvdd p q 0\nR1 q 0 1k\n.ends\n\
+                 {save}\n.TRAN 1n 10n\n.END\n"
+            )
+        };
+        for save in [
+            ".SAVE v.xlf.vdd#branch",
+            ".SAVE I(v.xlf.vdd)",
+            ".SAVE I(xlf.vdd)",
+        ] {
+            let netlist = Netlist::parse_validated(&deck(save)).expect(save);
+            assert!(netlist.saves.selects("i(xlf.vdd)"), "{save}");
+        }
+        for save in [
+            ".SAVE I(v.xlf.vss)",
+            ".SAVE I(r.xlf.vdd)",
+            ".SAVE I(v.xno.vdd)",
+        ] {
+            assert!(
+                matches!(
+                    Netlist::parse_validated(&deck(save)),
+                    Err(ParseError::OutputSymbolValidation(_))
+                ),
+                "{save}"
+            );
+        }
     }
 
     #[test]
