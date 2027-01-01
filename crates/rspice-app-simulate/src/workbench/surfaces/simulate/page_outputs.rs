@@ -349,6 +349,14 @@ fn take_picks(cx: &mut Cx<'_, SimulateFeature>, plan: Option<SimulationPlanId>) 
     }
 }
 
+/// The page's actions in Simulate's bar.
+#[derive(Clone, Copy)]
+enum BarVerb {
+    Add,
+    Pick,
+    Save,
+}
+
 /// The page's controls in Simulate's bar: the filter, Add output, Pick on
 /// schematic and the Save menu. Returns what was pressed, which
 /// [`hold_presses`] keeps for the page to apply after its table.
@@ -362,35 +370,37 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .changed()
         .then_some(query);
     let no_plan = (!plan).then_some(NO_PLAN);
-    // The Save menu opens a panel of its own, so it stays on the bar, and the
-    // buttons before it fold where the bar has no room for them.
     let menu = save_panel::SaveMenu::of(ui, cx);
-    let room = ui.available_width() - menu.width(ui) - ui.spacing().item_spacing.x;
-    let (mut add, mut pick) = (false, false);
-    ui.allocate_ui_with_layout(
-        egui::vec2(room.max(bar_actions_least(ui)), ui.available_height()),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            let verbs = [
-                ("Add output", ""),
-                (
-                    "Pick on schematic",
-                    "Each wire or pin you click on the schematic adds its voltage, and each \
-                     part its current, until you press Escape",
-                ),
-            ];
-            bar_actions(ui, "outputs actions", &[0_usize, 1], |ui, verb, place| {
-                let (label, hover) = verbs[verb];
-                let button = bar_button(ui, place, label, no_plan);
+    let (mut add, mut pick, mut save_button) = (false, false, None);
+    let verbs = [BarVerb::Add, BarVerb::Pick, BarVerb::Save];
+    bar_actions(
+        ui,
+        "outputs actions",
+        &verbs,
+        |ui, verb, place| match verb {
+            BarVerb::Add => add |= bar_button(ui, place, "Add output", no_plan).clicked(),
+            BarVerb::Pick => {
+                let button = bar_button(ui, place, "Pick on schematic", no_plan);
                 let button = match place {
-                    ActionPlace::Bar if !hover.is_empty() => button.on_hover_text(hover),
-                    _ => button,
+                    ActionPlace::Bar => button.on_hover_text(
+                        "Each wire or pin you click on the schematic adds its voltage, and each \
+                     part its current, until you press Escape",
+                    ),
+                    ActionPlace::Menu => button,
                 };
-                *[&mut add, &mut pick][verb] |= button.clicked();
-            });
+                pick |= button.clicked();
+            }
+            BarVerb::Save => save_button = menu.button(ui, place),
         },
     );
-    let save = menu.show(ui, cx);
+    // Folded into the More menu, the Save button's panel opens under that
+    // menu's button, the last control here.
+    let anchor = save_button.unwrap_or_else(|| {
+        let mut at = ui.min_rect();
+        at.min.x = at.max.x - bar_actions_least(ui);
+        ui.interact(at, ui.id().with("save panel"), egui::Sense::hover())
+    });
+    let save = menu.panel(ui, &anchor, cx);
     BarPresses {
         filter,
         add,

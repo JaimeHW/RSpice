@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use rspice_simulation::output_contract::selection::{OccurrenceNets, occurrences_inside_range};
 use rspice_simulation_contract::output_policy::{
     HdlSignals, KeptPoints, OutputSelectionMode, SavedCurrents, SavedPrecision,
@@ -28,8 +28,8 @@ use rspice_vocabulary::quantity::engineering::{
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    AnchoredPanel, Button, CheckState, SWITCH_WIDTH, SegmentedWidth, SizeEdit, SizeField,
-    name_control, paint_check_box, paint_switch, search_field, segmented,
+    ActionPlace, AnchoredPanel, Button, CheckState, SWITCH_WIDTH, SegmentedWidth, SizeEdit,
+    SizeField, bar_button, name_control, paint_check_box, paint_switch, search_field, segmented,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -68,6 +68,9 @@ const METER_WIDTH: f32 = 96.0;
 /// The widest the Blocks table grows before it scrolls inside the panel.
 const BLOCK_ROWS_SHOWN: f32 = 7.0;
 
+/// The panel, opened from the button or from its row in the More menu.
+const PANEL: AnchoredPanel<'static> = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH);
+
 /// The bar's Save button and what it and its panel read this frame.
 pub(super) struct SaveMenu {
     policy: SimulationSavePolicy,
@@ -99,34 +102,46 @@ impl SaveMenu {
         save_label(&self.policy, &self.rules, self.over)
     }
 
-    /// The width the button takes on the bar.
-    pub(super) fn width(&self, ui: &Ui) -> f32 {
-        let warned = self.over != OverLimit::No;
-        Button::new(self.label())
-            .menu()
-            .warn(warned)
-            .measured_width(ui)
+    /// Draw the button where the bar places it: as a button, or as a row of
+    /// the bar's More menu, which opens the panel in the menu's place.
+    /// Returns what the panel opens under, where the button is on the bar.
+    pub(super) fn button(&self, ui: &mut Ui, place: ActionPlace) -> Option<Response> {
+        let label = self.label();
+        match place {
+            ActionPlace::Bar => Some(
+                Button::new(label)
+                    .menu()
+                    .warn(self.over != OverLimit::No)
+                    .show(ui)
+                    .on_hover_text(save_hover(&self.policy)),
+            ),
+            ActionPlace::Menu => {
+                if bar_button(ui, place, label, None).clicked() {
+                    PANEL.open(ui.ctx());
+                }
+                None
+            }
+        }
     }
 
-    /// Draw the button and, while it is open, its panel. Returns the choice
-    /// made in the panel this frame.
-    pub(super) fn show(self, ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
-        let label = self.label();
+    /// Draw the panel under `anchor` while it is open. Returns the choice
+    /// made in it this frame.
+    pub(super) fn panel(
+        self,
+        ui: &Ui,
+        anchor: &Response,
+        cx: &Cx<'_, SimulateFeature>,
+    ) -> Option<SaveChoice> {
         let Self {
             policy,
             rules,
             estimate,
             room,
-            over,
+            ..
         } = self;
-        let response = Button::new(label)
-            .menu()
-            .warn(over != OverLimit::No)
-            .show(ui)
-            .on_hover_text(save_hover(&policy));
-        let shown = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH).show(
+        let shown = PANEL.show(
             ui,
-            &response,
+            anchor,
             |ui| size_strip(ui, estimate.as_deref(), &room),
             |ui| {
                 let mut choice = None;
