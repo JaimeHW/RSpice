@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 
 use crate::analysis_result::AnalysisResult;
+use crate::analysis_type::AnalysisType;
 use crate::family_measurements::FamilyMemberId;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::number_format::{spice_coordinate, swept_device_unit};
@@ -161,7 +162,8 @@ pub struct SweepTable {
     pub axes: Vec<SweptAxis>,
     pub outputs: Vec<SweepOutput>,
     /// The X axis an expanded member's signals are drawn against: `time`
-    /// with its unit `s`. `None` for an in-analysis family.
+    /// with its unit `s`. `None` for an in-analysis family, and for operating
+    /// points, whose signals are one value each.
     pub signal_axis: Option<(String, String)>,
 }
 
@@ -609,20 +611,24 @@ fn expanded_table<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
             values: Vec::new(),
         });
     }
-    let axis = first.sweep_axis();
+    let signal_axis = (first.analysis_type != AnalysisType::DcOp).then(|| {
+        let axis = first.sweep_axis();
+        (axis.noun().into_owned(), axis.unit)
+    });
     Some(SweepTable {
         rows,
         analyses: members,
         axes,
         outputs,
-        signal_axis: Some((axis.noun().into_owned(), axis.unit)),
+        signal_axis,
     })
 }
 
 /// Each row's value of signal `name` at `at` on the member's own X axis, or
 /// at the end of its record when `at` is `None`: `V(out)` at 10 ms of each
-/// stepped transient. A row whose member retained no such signal, or has no
-/// sample there, reads `None`.
+/// stepped transient. Where the signals have no axis, each is its one value.
+/// A row whose member retained no such signal, or has no sample there, reads
+/// `None`.
 #[must_use]
 pub fn signal_values<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
     analyses: &[A],
@@ -630,6 +636,7 @@ pub fn signal_values<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
     name: &str,
     at: Option<f64>,
 ) -> Vec<Option<f64>> {
+    let at = at.filter(|_| table.signal_axis.is_some());
     table
         .analyses
         .iter()
