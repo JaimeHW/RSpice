@@ -4,6 +4,7 @@
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
 
+use crate::workbench::documents::result_document::view_edits::{self, Step};
 use crate::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultsTestHost, restore_kept_in_results,
 };
@@ -189,12 +190,25 @@ fn a_kept_expression_is_named_and_saved_with_the_project() {
     parts.calculator.read_kept(&parts.results.kept_expressions);
     let twice = parts.calculator.written_out(&parts.model.simulation);
     parts.results.keep_expression(&twice);
-    super::super::results_kept::rename(&mut parts, "output", "vout").unwrap();
+    view_edits::rename_kept_expression(&mut parts, "output", "vout").unwrap();
     parts.calculator.read_kept(&parts.results.kept_expressions);
     assert_eq!(parts.results.kept_expressions.pop().unwrap().text, twice);
     assert_eq!(parts.calculator.expression, "vout*2");
     assert_eq!(parts.calculator.history, ["vout - V(x1.a)"]);
     assert_eq!(parts.calculator.written_out(&parts.model.simulation), twice);
+
+    // Undo and Redo take the new name back and give it again, in the
+    // calculator too. A name given again unchanged is no step.
+    view_edits::rename_kept_expression(&mut parts, "vout", " vout ").unwrap();
+    for (direction, name) in [(Step::Undo, "output"), (Step::Redo, "vout")] {
+        view_edits::step_shown_view(&mut parts, direction);
+        assert_eq!(parts.results.kept_expressions[0].name, name);
+        assert_eq!(parts.calculator.expression, format!("{name}*2"));
+    }
+    assert!(!view_edits::shown_view_can_step(
+        parts.results_reads(),
+        Step::Redo
+    ));
 
     let saved = host.results.results.kept_in_results();
     let mut reopened = hierarchical_run();

@@ -139,6 +139,18 @@ fn kept_expressions_stand_on_the_expressions_tab_and_recent_ones_in_the_field() 
     replay.press_at(row);
     assert_eq!(held(&replay), "max(V(out))");
 
+    // The press put the keyboard in the calculator's field. F2 opens the
+    // name of the row it selected all the same, and again once it is renamed.
+    for name in ["peak", "highest"] {
+        replay.key(egui::Key::F2, egui::Modifiers::NONE);
+        replay.type_text(name);
+        replay.key(egui::Key::Enter, egui::Modifiers::NONE);
+        replay.frames(Vec::new());
+        let kept = &replay.app.state.results.results.kept_expressions;
+        assert_eq!(kept[0].name, name);
+    }
+    assert_eq!(held(&replay), "max(V(out))", "nothing was typed there");
+
     let row = kept_row(&mut replay).expect("it stays listed");
     replay.press_with(row, egui::PointerButton::Secondary, egui::Modifiers::NONE);
     replay.click("Remove", Role::Button);

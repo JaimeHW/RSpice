@@ -13,9 +13,10 @@
 //! what its edit changed, so undo grows with the edits made, not with the
 //! size of the view times the steps.
 //!
-//! Renaming, duplicating and deleting a saved document are steps too, kept
-//! beside the views' own. Undo and Redo take whichever is latest: the shown
-//! view's step or the documents' step.
+//! Renaming, duplicating and deleting a saved document are steps too, and so
+//! is renaming a kept expression: the project's steps, kept beside the
+//! views' own. Undo and Redo take whichever is latest: the shown view's step
+//! or the project's.
 //!
 //! A transaction, or a step taken, moves the view's revision, which names
 //! what it leaves behind, and not the workspace's stamp: whether the project
@@ -34,13 +35,14 @@ use crate::state::workspace::VisualizationDocumentPersistenceError;
 use super::{ResultsParts, ResultsReads};
 
 /// The undo and redo steps of every view the session has edited, and of
-/// the saved documents renamed, duplicated or deleted.
+/// what the project keeps of Results: the saved documents renamed,
+/// duplicated or deleted, and the kept expressions renamed.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ViewHistories {
     views: HashMap<ResultDocumentId, ViewHistory>,
-    documents: History<DocumentStep>,
+    project: History<ProjectStep>,
     /// Counts the steps recorded and taken, so Undo and Redo take the
-    /// latest of the shown view's steps and the documents' steps.
+    /// latest of the shown view's steps and the project's.
     clock: u64,
 }
 
@@ -89,10 +91,12 @@ impl<T> History<T> {
 
 type ViewHistory = History<ViewStep>;
 
-/// What taking a document step does: each step taken leaves the step that
-/// reverses it on the other stack.
+/// What taking a step of the project's does: each step taken leaves the
+/// step that reverses it on the other stack.
 #[derive(Debug, Clone)]
-enum DocumentStep {
+enum ProjectStep {
+    /// Give the expression kept as `name` the name `to`.
+    RenameKept { name: String, to: String },
     /// Give the document `document` the title `to`.
     Rename {
         document: ResultDocumentId,
@@ -337,12 +341,13 @@ pub(crate) fn shown_view(state: ResultsReads<'_>) -> Option<ResultDocumentId> {
 enum NextStep {
     /// The shown view's own.
     View(ResultDocumentId),
-    /// A saved document's rename, duplicate or delete.
-    Document,
+    /// The project's: a saved document's rename, duplicate or delete, or a
+    /// kept expression's rename.
+    Project,
 }
 
 /// The step Undo or Redo takes next in Results: the latest of the shown
-/// view's and the documents'.
+/// view's and the project's.
 fn next_step(state: ResultsReads<'_>, direction: Step) -> Option<NextStep> {
     let histories = &state.results.view_edits;
     let shown = shown_view(state);
@@ -361,12 +366,12 @@ fn next_step(state: ResultsReads<'_>, direction: Step) -> Option<NextStep> {
             .and_then(|history| history.latest(direction))
             .map(|stamp| (stamp, NextStep::View(document_id)))
     });
-    let document = histories
-        .documents
+    let project = histories
+        .project
         .latest(direction)
-        .map(|stamp| (stamp, NextStep::Document));
+        .map(|stamp| (stamp, NextStep::Project));
     view.into_iter()
-        .chain(document)
+        .chain(project)
         .max_by_key(|(stamp, _)| *stamp)
         .map(|(_, next)| next)
 }
@@ -376,14 +381,14 @@ pub(crate) fn shown_view_can_step(state: ResultsReads<'_>, direction: Step) -> b
     next_step(state, direction).is_some()
 }
 
-/// Take one undo or redo step in Results, the shown view's or a saved
-/// document's, saying in a notice why when it cannot.
+/// Take one undo or redo step in Results, the shown view's or the
+/// project's, saying in a notice why when it cannot.
 pub(crate) fn step_shown_view(state: &mut ResultsParts<'_>, direction: Step) {
     // Ticks waiting for the next frame are the reader's latest change.
     super::working_view::keep_waiting(state);
     let outcome = match next_step(state.results_reads(), direction) {
         Some(NextStep::View(document_id)) => step(state, document_id, direction),
-        Some(NextStep::Document) => step_document(state, direction),
+        Some(NextStep::Project) => step_project(state, direction),
         None => return,
     };
     if let Err(refused) = outcome {
@@ -398,12 +403,41 @@ pub(crate) fn step_shown_view(state: &mut ResultsParts<'_>, direction: Step) {
     }
 }
 
-/// Note a document step the reader took, as one Undo takes back.
-fn record(state: &mut ResultsParts<'_>, reverse: DocumentStep) {
+/// Note a step of the project's the reader took, as one Undo takes back.
+fn record(state: &mut ResultsParts<'_>, reverse: ProjectStep) {
     let stamp = state.results.view_edits.tick();
-    let documents = &mut state.results.view_edits.documents;
-    documents.undo.push((stamp, reverse));
-    documents.redo.clear();
+    let project = &mut state.results.view_edits.project;
+    project.undo.push((stamp, reverse));
+    project.redo.clear();
+}
+
+/// Give the expression kept as `name` the name `typed`, a step Undo takes
+/// back, and return the name it has now.
+pub(crate) fn rename_kept_expression(
+    state: &mut ResultsParts<'_>,
+    name: &str,
+    typed: &str,
+) -> Result<String, String> {
+    let given = rename_kept(state, name, typed)?;
+    if given != name {
+        record(
+            state,
+            ProjectStep::RenameKept {
+                name: given.clone(),
+                to: name.to_owned(),
+            },
+        );
+    }
+    Ok(given)
+}
+
+/// Keep the expression kept as `name` under the name `typed`, and read it by
+/// that name in the calculator.
+fn rename_kept(state: &mut ResultsParts<'_>, name: &str, typed: &str) -> Result<String, String> {
+    let given = state.results.rename_kept_expression(name, typed)?;
+    let simulation = &state.model.simulation;
+    state.calculator.rename_kept(name, &given, simulation);
+    Ok(given)
 }
 
 /// Give the saved document `document_id` the title `title`, a step Undo
@@ -429,7 +463,7 @@ pub(crate) fn rename_document(
         .map_err(|error| error.to_string())?;
     record(
         state,
-        DocumentStep::Rename {
+        ProjectStep::Rename {
             document: document_id,
             to: from,
         },
@@ -447,7 +481,7 @@ pub(crate) fn add_duplicate(
     let document = create(state, copy).map_err(|error| error.to_string())?;
     record(
         state,
-        DocumentStep::Remove {
+        ProjectStep::Remove {
             document,
             show: Some(of),
         },
@@ -475,7 +509,7 @@ fn take_out(
     state: &mut ResultsParts<'_>,
     document_id: ResultDocumentId,
     then: Option<ResultDocumentId>,
-) -> Result<DocumentStep, String> {
+) -> Result<ProjectStep, String> {
     let content = &mut state.model.workspace.content;
     let at = content
         .visualization_documents
@@ -486,7 +520,7 @@ fn take_out(
     let changed_at = content.visualization_document_changed_at(document_id);
     content.remove_visualization_document(document_id);
     let history = state.results.view_edits.views.remove(&document_id);
-    Ok(DocumentStep::Insert {
+    Ok(ProjectStep::Insert {
         document,
         at,
         history,
@@ -495,27 +529,21 @@ fn take_out(
     })
 }
 
-/// Take the documents' next step in `direction`, leave the step that
+/// Take the project's next step in `direction`, leave the step that
 /// reverses it on the other stack, and show the document it leaves in
 /// front. A step that can no longer be taken is dropped and the reason
 /// returned.
-fn step_document(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), StepRefused> {
-    let Some((_, next)) = state
-        .results
-        .view_edits
-        .documents
-        .stack_mut(direction)
-        .pop()
-    else {
+fn step_project(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), StepRefused> {
+    let Some((_, next)) = state.results.view_edits.project.stack_mut(direction).pop() else {
         return Ok(());
     };
     let (reverse, show) =
-        take_document_step(state, next).map_err(|error| StepRefused::by_store(direction, error))?;
+        take_project_step(state, next).map_err(|error| StepRefused::by_store(direction, error))?;
     let stamp = state.results.view_edits.tick();
     state
         .results
         .view_edits
-        .documents
+        .project
         .stack_mut(direction.other())
         .push((stamp, reverse));
     if let Some(document_id) = show {
@@ -528,13 +556,21 @@ fn step_document(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), St
 }
 
 /// Do what `step` says, and return the step that reverses it with the
-/// document to show after it.
-fn take_document_step(
+/// document to show after it, if it is a document's.
+fn take_project_step(
     state: &mut ResultsParts<'_>,
-    step: DocumentStep,
-) -> Result<(DocumentStep, Option<ResultDocumentId>), String> {
+    step: ProjectStep,
+) -> Result<(ProjectStep, Option<ResultDocumentId>), String> {
     match step {
-        DocumentStep::Rename { document, to } => {
+        ProjectStep::RenameKept { name, to } => {
+            let given = rename_kept(state, &name, &to)?;
+            let reverse = ProjectStep::RenameKept {
+                name: given,
+                to: name,
+            };
+            Ok((reverse, None))
+        }
+        ProjectStep::Rename { document, to } => {
             let content = &mut state.model.workspace.content;
             let from = content
                 .visualization_document(document)
@@ -544,10 +580,10 @@ fn take_document_step(
             content
                 .rename_visualization_document(document, &to)
                 .map_err(|error| error.to_string())?;
-            Ok((DocumentStep::Rename { document, to: from }, Some(document)))
+            Ok((ProjectStep::Rename { document, to: from }, Some(document)))
         }
-        DocumentStep::Remove { document, show } => Ok((take_out(state, document, show)?, show)),
-        DocumentStep::Insert {
+        ProjectStep::Remove { document, show } => Ok((take_out(state, document, show)?, show)),
+        ProjectStep::Insert {
             document,
             at,
             history,
@@ -564,7 +600,7 @@ fn take_document_step(
                 state.results.view_edits.views.insert(document_id, history);
             }
             Ok((
-                DocumentStep::Remove {
+                ProjectStep::Remove {
                     document: document_id,
                     show: then,
                 },

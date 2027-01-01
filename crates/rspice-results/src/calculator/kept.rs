@@ -22,10 +22,13 @@ pub fn kept_name<'a>(
         Ok(CalculatorExpr::WaveformRef { signal, dataset: None }) if signal == name
     );
     if !reads || name.contains('(') {
-        return Err(format!(
-            "An expression cannot read the name {name}. Start it with a letter and use only \
-             letters, digits and underscores."
-        ));
+        let spelled = name.starts_with(char::is_alphabetic)
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        return Err(if spelled {
+            format!("{name} already has a meaning in expressions.")
+        } else {
+            "Use only letters, digits and underscores, and start with a letter.".to_owned()
+        });
     }
     if others.any(|other| other.eq_ignore_ascii_case(name)) {
         return Err(format!("Another kept expression is named {name}."));
@@ -164,6 +167,16 @@ mod tests {
         ] {
             assert!(name(refused).is_err(), "{refused:?} was taken");
         }
+        for misspelled in ["2nd", "loop gain", "V(out)"] {
+            assert_eq!(
+                name(misspelled).unwrap_err(),
+                "Use only letters, digits and underscores, and start with a letter."
+            );
+        }
+        assert_eq!(
+            name("time").unwrap_err(),
+            "time already has a meaning in expressions."
+        );
         let carried = vec![
             kept("a", "V(a)"),
             kept("A", "V(b)"),

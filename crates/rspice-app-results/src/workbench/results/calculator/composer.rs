@@ -158,7 +158,7 @@ impl Evaluation {
 impl CalculatorPanel {
     /// The expression field's id, one for every home, so the caret and the
     /// text stay where they were when the calculator moves.
-    pub(super) fn expression_id() -> egui::Id {
+    pub(in crate::workbench) fn expression_id() -> egui::Id {
         egui::Id::new("rspice.calculator.expression")
     }
 
