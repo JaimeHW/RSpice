@@ -3326,9 +3326,10 @@ endmodule
 /// would average into the interval and carry on past it. Of two events at one
 /// instant the more cautious decides.
 ///
-/// The order is read off a resistor and capacitor beside the modules: over a
-/// step h the backward Euler rule leaves 1 / (1 + h/RC) of the charge still to
-/// come and the trapezoidal rule (1 - h/2RC) / (1 + h/2RC).
+/// Read the order at left limits off a resistor and capacitor beside the
+/// modules. Over a step h the backward Euler rule leaves 1 / (1 + h/RC) of
+/// the charge still to come and the trapezoidal rule (1 - h/2RC) / (1 + h/2RC).
+/// For an in-place change, read it off the current into a known capacitance.
 #[test]
 fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_it() {
     // Producers whose change is in the landing solve, and when they act.
@@ -3391,7 +3392,8 @@ fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_i
             ),
         );
         deck.push_str(&format!(
-            "X{name} in {name} va_{name}\n.va \"{}\" va_{name}\n",
+            "X{name} in {name} va_{name}\n.va \"{}\" va_{name}\n\
+             Vsense_{name} {name} sense_{name} 0\nCsense_{name} sense_{name} 0 1f\n",
             deck_path(&file)
         ));
         files.push(file);
@@ -3449,9 +3451,34 @@ fn a_step_onto_an_analog_event_drops_its_order_only_where_the_event_can_act_in_i
         );
     }
     for (name, instant, _) in in_place {
-        let (order_two, before, at) = landing(name, instant);
-        assert!(!order_two, "{name}: the landing kept order two");
-        assert_eq!((before, at), (0.0, 1.0), "{name}: the change is landed on");
+        // A near-side verification point can precede the crossing by
+        // attoseconds. The RC voltage cannot distinguish the orders on
+        // that interval. At the actual 1 V step, I*h/C is 1 with backward
+        // Euler and 2 with trapezoidal integration, even on the tiny step.
+        let output = node_series(&result.node_names, &result.voltages, name);
+        let at = output.iter().position(|&v| v != 0.0).expect(name);
+        assert!(at > 0, "{name} already high at startup");
+        assert!(
+            (times[at] - instant).abs() <= 2.0e-12,
+            "{name}: {}",
+            times[at]
+        );
+        assert_eq!((output[at - 1], output[at]), (0.0, 1.0), "{name}");
+        if name == "found_crossing" {
+            let input = node_series(&result.node_names, &result.voltages, "in");
+            assert!(input[at - 1] <= 0.679999999999999 && input[at] > 0.679999999999999);
+        }
+        let current = node_series(
+            &result.branch_names,
+            &result.branch_currents,
+            &format!("Vsense_{name}"),
+        );
+        assert_eq!(current[at - 1], 0.0, "{name}: current before the step");
+        let jump = current[at] * result.step_sizes[at] / 1e-15;
+        assert!(
+            (jump - 1.0).abs() < 1e-8,
+            "{name}: normalized current {jump}"
+        );
     }
     let (_, _, late) = landing("late", 65.0e-6);
     assert_eq!(late, 0.0, "a timer's own value waits beside a condition's");
