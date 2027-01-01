@@ -2,10 +2,10 @@
 //! anything goes.
 //!
 //! The command used to delete every retained run on one click, with nothing
-//! to undo it. It now counts the runs first. Pinned golden baselines and the
-//! runs a saved result document reads stay unless the reader turns on
-//! deleting them as well. What it deletes waits in a holding area until the
-//! project closes, and the dialog offers to restore it.
+//! to undo it. It now counts the runs first. Pinned runs, the tests'
+//! reference runs and the runs a saved result document reads stay unless the
+//! reader turns on deleting them as well. What it deletes waits in a holding
+//! area until the project closes, and the dialog offers to restore it.
 
 use std::collections::HashSet;
 
@@ -26,18 +26,19 @@ const TITLE: &str = "Clear result history";
 /// go too.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClearHistoryDialog {
-    /// Delete pinned golden baselines and the runs saved result documents
+    /// Delete pinned runs, reference runs and the runs saved result documents
     /// read, as well as the rest of the history.
     pub delete_protected: bool,
 }
 
 /// The retained runs, by what clearing does with each. A run that is both
-/// pinned and read by a document counts once, as pinned.
+/// pinned, or a test's reference, and read by a document counts once, as
+/// pinned.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClearHistoryCounts {
     /// The rest of the history, which clearing always deletes.
     pub ordinary: usize,
-    /// Pinned golden baselines.
+    /// Runs the reader pinned, and the tests' reference runs.
     pub pinned: usize,
     /// Runs a saved result document reads.
     pub read_by_documents: usize,
@@ -56,7 +57,7 @@ impl ClearHistoryCounts {
             ..Self::default()
         };
         for run in &model.simulation.retained.runs {
-            if run.retention().is_pinned() {
+            if model.run_is_kept(run) {
                 counts.pinned += 1;
             } else if read_by_documents.contains(&run.dataset_id) {
                 counts.read_by_documents += 1;
@@ -83,9 +84,10 @@ impl ClearHistoryCounts {
     }
 }
 
-/// Whether clearing keeps this run unless the reader asks otherwise.
-pub(crate) fn is_protected(run: &SimulationRun, read_by_documents: &HashSet<DatasetId>) -> bool {
-    run.retention().is_pinned() || read_by_documents.contains(&run.dataset_id)
+/// Whether clearing keeps this run unless the reader asks otherwise: it is
+/// pinned, or its dataset is one of those `in_use`.
+pub(crate) fn is_protected(run: &SimulationRun, in_use: &HashSet<DatasetId>) -> bool {
+    run.retention().is_pinned() || in_use.contains(&run.dataset_id)
 }
 
 /// Show the question while it is open, and clear as answered.
@@ -100,8 +102,9 @@ pub(super) fn show(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context) {
     let held = retained.deleted_runs.len() + retained.deleted_left_out_runs.len();
     let mut question = Dialog::new(TITLE, delete_label(deleted))
         .description(
-            "Delete the runs in this project's result history. Pinned golden baselines \
-             and runs a saved result document reads are kept unless you delete them too.",
+            "Delete the runs in this project's result history. Pinned runs, the tests' \
+             reference runs and the runs a saved result document reads are kept unless you \
+             delete them too.",
         )
         .size(DialogSize::Confirmation);
     if held > 0 {
@@ -144,7 +147,7 @@ fn body(ui: &mut Ui, counts: ClearHistoryCounts, executing: bool, dialog: &mut C
         }
     };
     kv_row(ui, "Other runs", &format!("{} deleted", counts.ordinary));
-    kv_row(ui, "Pinned golden baselines", &fate(counts.pinned));
+    kv_row(ui, "Pinned or a test's reference", &fate(counts.pinned));
     kv_row(
         ui,
         "Read by saved result documents",
@@ -161,7 +164,7 @@ fn body(ui: &mut Ui, counts: ClearHistoryCounts, executing: bool, dialog: &mut C
         ui.add_space(6.0);
         switch_row(
             ui,
-            "Also delete pinned runs and runs saved documents read",
+            "Also delete pinned and reference runs and the runs saved documents read",
             &mut dialog.delete_protected,
         );
     }

@@ -572,15 +572,10 @@ fn choosing_a_reference_commits_it() {
             .and_then(|payload| payload.regression_baseline_run),
         Some(reference)
     );
-    assert!(
-        harness
-            .model
-            .simulation
-            .retained
-            .run_by_stable_id(reference)
-            .expect("the reference stays retained")
-            .retention()
-            .is_pinned()
+    assert_eq!(
+        harness.model.tests_comparing_with(reference).len(),
+        1,
+        "the run is kept as the test's reference"
     );
     assert_eq!(plan_revision(&harness).get(), before.get() + 1);
     assert!(comparison(&harness).tally().is_some());

@@ -35,6 +35,7 @@ mod part_definition;
 mod plan_model_files;
 mod plan_outcome;
 mod redrawn_parts;
+mod reference_runs;
 mod run_specifications;
 mod schematic_sync;
 mod section_clashes;
@@ -467,10 +468,10 @@ impl Model {
         }
     }
 
-    /// Restate which runs the saved result documents read, so that pruning
-    /// keeps them. Called before anything that may prune.
-    pub fn hold_document_datasets(&mut self) {
-        self.simulation.retained.held_by_documents = self.document_read_datasets();
+    /// Restate which runs the project stands on, so that pruning keeps them.
+    /// Called before anything that may prune.
+    pub fn hold_datasets_in_use(&mut self) {
+        self.simulation.retained.datasets_in_use = self.datasets_in_use();
     }
 
     /// Report a failure of something the user asked for, as

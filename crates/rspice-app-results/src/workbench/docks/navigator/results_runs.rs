@@ -120,22 +120,23 @@ pub fn write_run_note(
     Ok(())
 }
 
-/// Why the run cannot be released from its pin, if it cannot: the plan's
-/// regression checks compare against it.
-pub(super) fn release_refusal(
-    state: &ResultsParts<'_>,
-    run: &SimulationRun,
-) -> Option<&'static str> {
-    let plan = run.prepared_receipt()?.simulation_plan_id()?;
-    let baseline = state
-        .model
-        .workspace
-        .content
-        .plan_data(plan)?
-        .regression_baseline_run?;
-    (baseline == run.run_id).then_some(
-        "This run is the test's regression baseline; choose another in Verify to release it.",
-    )
+/// Why the run cannot be released from its pin, if it cannot: a test
+/// compares others against it.
+pub(super) fn release_refusal(state: &ResultsParts<'_>, run: &SimulationRun) -> Option<String> {
+    reference_refusal(state, run, "unpin")
+}
+
+/// Why `run` stays while a test compares others against it, and what lets
+/// the reader do what `verb` says.
+fn reference_refusal(state: &ResultsParts<'_>, run: &SimulationRun, verb: &str) -> Option<String> {
+    let tests = state.model.tests_comparing_with(run.run_id);
+    (!tests.is_empty()).then(|| {
+        format!(
+            "This run is the reference of {}. Choose another reference on Verify > Reference to \
+             {verb} it.",
+            tests.join(", ")
+        )
+    })
 }
 
 /// Pin the run, so retention never discards it, or release it.
@@ -146,7 +147,7 @@ pub fn set_run_pinned(
 ) -> Result<(), String> {
     let run = run(state, dataset)?;
     if !pinned && let Some(reason) = release_refusal(state, run) {
-        return Err(reason.to_owned());
+        return Err(reason);
     }
     let run_id = run.run_id;
     let retention = if pinned {
@@ -164,10 +165,11 @@ pub fn delete_refusal(state: &ResultsParts<'_>, dataset: DatasetId) -> Option<St
         return Some(RUNNING.to_owned());
     }
     match run(state, dataset) {
-        Ok(run) if run.retention().is_pinned() => {
-            Some("The run is pinned; unpin it to delete it.".to_owned())
-        }
-        Ok(_) => None,
+        Ok(run) => reference_refusal(state, run, "delete").or_else(|| {
+            run.retention()
+                .is_pinned()
+                .then(|| "The run is pinned; unpin it to delete it.".to_owned())
+        }),
         Err(error) => Some(error),
     }
 }
@@ -307,7 +309,7 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     let (name, note, pinned) = (
         row.name().to_owned(),
         row.note.clone(),
-        row.retention().is_pinned(),
+        state.model.run_is_kept(row),
     );
     let run_id = row.run_id;
     let states =
@@ -329,6 +331,7 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     ));
     let overlaid = state.model.simulation.is_dataset_overlaid(dataset);
     let release = pinned.then(|| release_refusal(state, row)).flatten();
+    let release = release.as_deref();
     let mut said: Option<Result<String, String>> = None;
 
     if item(ui, "Show", in_view.then_some("Results shows this run.")) {

@@ -209,15 +209,10 @@ fn selecting_a_golden_regression_baseline_pins_its_dataset_atomically() {
 
     commit_regression_baseline(&mut harness.cx(), baseline_id).expect("baseline commits");
 
-    assert!(
-        harness
-            .model
-            .simulation
-            .retained
-            .run_by_stable_id(baseline_id)
-            .expect("baseline remains retained")
-            .retention()
-            .is_pinned()
+    assert_eq!(
+        harness.model.tests_comparing_with(baseline_id).len(),
+        1,
+        "the run is kept as the test's reference"
     );
     assert_eq!(
         harness

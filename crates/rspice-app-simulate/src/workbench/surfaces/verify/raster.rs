@@ -1082,7 +1082,7 @@ fn step_analysis(
 pub fn seed_reference(model: &mut Model) {
     use crate::state::{
         RegressionComparisonMethod, RegressionComparisonWindow, RegressionSpecificationPolicy,
-        RegressionTargetKind, RegressionTargetSelector, RegressionToleranceRule, RunRetention,
+        RegressionTargetKind, RegressionTargetSelector, RegressionToleranceRule,
     };
 
     let plan = model
@@ -1154,11 +1154,6 @@ pub fn seed_reference(model: &mut Model) {
     payload.specification_policy.regression = RegressionSpecificationPolicy::LimitAndWaveform;
     payload.regression_baseline_run = Some(reference_id);
     model.simulation.retained.runs = vec![reference, current].into();
-    assert!(
-        model
-            .simulation
-            .set_run_retention(reference_id, RunRetention::GoldenBaseline)
-    );
     assert!(model.simulation.select_run(1));
 }
 
@@ -1176,8 +1171,6 @@ pub(super) fn seed_reference_at_points(
     reference: &[Solved<'_>],
     current: &[Solved<'_>],
 ) {
-    use crate::state::RunRetention;
-
     let plan = model
         .sim_setup
         .stable_analysis_plan_mut()
@@ -1253,11 +1246,6 @@ pub(super) fn seed_reference_at_points(
         .ensure_active_plan_data(plan_id)
         .regression_baseline_run = Some(reference_id);
     model.simulation.retained.runs = vec![reference, current].into();
-    assert!(
-        model
-            .simulation
-            .set_run_retention(reference_id, RunRetention::GoldenBaseline)
-    );
     assert!(model.simulation.select_run(1));
 }
 

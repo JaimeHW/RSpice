@@ -236,7 +236,10 @@ fn run_row(
     // before anything about its data.
     let unread = retained.and_then(crate::state::SimulationRun::unread_results);
     let checking = retained.and_then(crate::state::SimulationRun::checking_results);
-    let pinned = retained.is_some_and(|retained| retained.retention().is_pinned());
+    let pinned = retained.is_some_and(|retained| state.model.run_is_kept(retained));
+    let release = retained
+        .filter(|_| pinned)
+        .and_then(|retained| super::results_runs::release_refusal(state, retained));
     let checking_meta;
     let run_meta = if let Some((done, total)) = checking {
         checking_meta = match done.saturating_mul(100).checked_div(total) {
@@ -268,14 +271,7 @@ fn run_row(
         run_active,
         run_meta,
         overlaid,
-        retained.map(|retained| {
-            (
-                pinned,
-                pinned
-                    .then(|| super::results_runs::release_refusal(state, retained))
-                    .flatten(),
-            )
-        }),
+        retained.map(|_| (pinned, release.as_deref())),
         mark.as_ref().map(|mark| mark.width(ui)),
     );
     let mut on_mark = false;

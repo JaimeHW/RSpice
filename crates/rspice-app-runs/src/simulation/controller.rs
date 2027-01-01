@@ -862,7 +862,7 @@ impl SimulationController {
         // under the one Preferences sets when the project names none.
         let model = state.model_mut();
         model.simulation.retained.preferred_dataset_limit = Some(model.preferences.runs_kept());
-        model.hold_document_datasets();
+        model.hold_datasets_in_use();
         // Allocate before changing controller queues, cross-probe mappings, or
         // manual-deck publication state: exhaustion must leave no partial batch.
         let filled = self.open_to_run_again(model, again.as_ref(), &dispatch)?;
@@ -1042,7 +1042,7 @@ impl SimulationController {
         };
         if filled.is_none() {
             let model = state.model_mut();
-            model.hold_document_datasets();
+            model.hold_datasets_in_use();
             match (
                 dispatched_plan_id,
                 dispatched_save_policy.retained_dataset_limit(),

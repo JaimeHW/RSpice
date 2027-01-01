@@ -366,20 +366,15 @@ pub(super) fn commit_regression_baseline(
 
     let mut workspace = cx.model.workspace.clone();
     let mut setup = cx.model.sim_setup.clone();
-    let mut simulation = cx.model.simulation.clone();
     workspace
         .content
         .ensure_active_plan_data(plan_id)
         .regression_baseline_run = Some(run_id);
-    if !simulation.set_run_retention(run_id, crate::state::RunRetention::GoldenBaseline) {
-        return Err("That run is no longer in the project.".to_owned());
-    }
     setup
         .commit_active_plan_configuration_change(format!("chose run {run_id} as the reference"))
         .map_err(|error| format!("{error}."))?;
     cx.model.workspace = workspace;
     cx.model.sim_setup = setup;
-    cx.model.simulation = simulation;
     invalidate_plan_bound_preflight(cx);
     cx.state.verification.regression_baseline_run = Some(run_id);
     cx.state.verification.reference_edit = None;

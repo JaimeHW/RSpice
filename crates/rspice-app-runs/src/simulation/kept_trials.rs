@@ -98,7 +98,7 @@ pub fn import(model: &mut Model, name: &str, text: &str) -> Result<String, Strin
         .collect::<Result<Vec<_>, _>>()?;
 
     let previous = model.simulation.clone();
-    model.hold_document_datasets();
+    model.hold_datasets_in_use();
     let added = (|| {
         let run = model.simulation.start_imported_run()?;
         run.job_id = None;

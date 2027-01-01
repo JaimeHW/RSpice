@@ -6,6 +6,39 @@ use super::super::results_runs::{
     restore_refusal, set_run_pinned, take_exported_trials, write_run_note,
 };
 use super::browser::hierarchical_run;
+use crate::workbench::documents::result_document::test_host::ResultsTestHost;
+
+/// A run a test compares others against stays, and its row says which test
+/// and where to choose another; once no test names it, it can go.
+#[test]
+fn a_tests_reference_run_stays_until_no_test_names_it() {
+    let mut host = hierarchical_run();
+    let run = &host.model.simulation.retained.runs[0];
+    let (dataset, run_id) = (run.dataset_id, run.run_id);
+    let plan = host.model.sim_setup.stable_analysis_plan().unwrap().id();
+    let refer = |host: &mut ResultsTestHost, run| {
+        host.model
+            .workspace
+            .content
+            .ensure_active_plan_data(plan)
+            .regression_baseline_run = run;
+    };
+    refer(&mut host, Some(run_id));
+    for refused in [
+        delete_run(&mut host.results_parts(), dataset).unwrap_err(),
+        set_run_pinned(&mut host.results_parts(), dataset, false).unwrap_err(),
+    ] {
+        assert!(refused.contains("is the reference of"), "{refused}");
+    }
+    assert!(
+        !host.model.simulation.retained.runs[0]
+            .retention()
+            .is_pinned(),
+        "the reader did not pin it"
+    );
+    refer(&mut host, None);
+    delete_run(&mut host.results_parts(), dataset).expect("nothing holds the run");
+}
 
 #[test]
 fn a_runs_row_names_notes_pins_deletes_and_restores_it() {

@@ -185,9 +185,8 @@ impl ExecutionTarget {
 /// Whether retention pruning is allowed to discard a run.
 ///
 /// A named classification rather than a flag: pruning reads it as a policy
-/// decision, and a golden baseline is a claim about the dataset — this is the
-/// result a regression is signed off against — not a UI preference about
-/// which row to keep.
+/// decision. It is the reader's own: a run a test compares others against is
+/// kept because the test names it, and is not classified for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunRetention {
@@ -195,8 +194,8 @@ pub enum RunRetention {
     /// limit discards.
     #[default]
     Pruneable,
-    /// A regression baseline. Retention never discards one, so the reference a
-    /// sign-off is measured against cannot be lost to routine iteration.
+    /// Pinned by the reader. Retention never discards one, so it cannot be
+    /// lost to routine iteration.
     GoldenBaseline,
 }
 

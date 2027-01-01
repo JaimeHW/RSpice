@@ -105,8 +105,8 @@ impl ResultKey {
                     // the test and the design, all persisted.
                     kept_setups: _,
                     // Runtime: the model restates it from the saved
-                    // documents before anything that may prune.
-                    held_by_documents: _,
+                    // documents and the tests before anything that may prune.
+                    datasets_in_use: _,
                     // Runtime: the Console says it on the next frame.
                     dropped_by_limit: _,
                     // Runtime: restorable until the project closes, never saved.

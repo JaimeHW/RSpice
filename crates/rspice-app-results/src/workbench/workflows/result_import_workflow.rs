@@ -1019,7 +1019,7 @@ fn insert_kept_import(state: &mut ResultsParts<'_>, kept: KeptResultImport) -> R
     let previous_workbench = state.workbench.clone();
 
     let (run_sequence, dataset_id) = {
-        state.model.hold_document_datasets();
+        state.model.hold_datasets_in_use();
         let run = state.model.simulation.start_imported_run()?;
         run.job_id = None;
         run.execution_target = None;

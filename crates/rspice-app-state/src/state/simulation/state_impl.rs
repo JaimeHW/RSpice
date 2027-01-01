@@ -1017,12 +1017,13 @@ impl SimulationState {
     /// kept runs. A test's runs are counted against its own limit, as its
     /// next run starts.
     ///
-    /// Four runs are never discarded: a golden baseline, a run a saved result
-    /// document reads, the run on screen, and the newest run in the history. When those alone
-    /// exceed the limit the history stays over it, because the alternative is
-    /// destroying a signed-off baseline, a document's data, what the reader is
-    /// looking at or the dataset a run has just produced, and none is what
-    /// "retain fewer" asks for.
+    /// Five runs are never discarded: one the reader pinned, one a test
+    /// compares others against, one a saved result document reads, the run on
+    /// screen, and the newest run in the history. When those alone exceed the
+    /// limit the history stays over it, because the alternative is destroying
+    /// a reference, a document's data, what the reader is looking at or the
+    /// dataset a run has just produced, and none is what "retain fewer" asks
+    /// for.
     pub fn prune_runs_outside_tests(&mut self) {
         let limit = self.retained.effective_retained_dataset_limit();
         let held = self.runs_never_pruned();
@@ -1033,11 +1034,11 @@ impl SimulationState {
         self.prune_yield_evidence_provenance();
     }
 
-    /// The datasets no limit on kept runs may drop: those saved documents
-    /// read and those on screen.
+    /// The datasets no limit on kept runs may drop: those the project stands
+    /// on and those on screen.
     fn runs_never_pruned(&self) -> std::collections::HashSet<DatasetId> {
         self.retained
-            .held_by_documents
+            .datasets_in_use
             .iter()
             .copied()
             .chain(self.runs_on_screen())
@@ -1597,7 +1598,7 @@ mod tests {
         let mut state = SimulationState::default();
         let read = state.start_run();
         let (read_run, read_dataset) = (read.run_id, read.dataset_id);
-        state.retained.held_by_documents.insert(read_dataset);
+        state.retained.datasets_in_use.insert(read_dataset);
         let second = state.start_run().run_id;
         for _ in 0..MAX_RUN_HISTORY - 1 {
             state.start_run();
@@ -1620,7 +1621,7 @@ mod tests {
         let mut state = SimulationState::default();
         let read = state.start_prepared_run(plan_receipt(plan, 1)).unwrap();
         let (read_run, read_dataset) = (read.run_id, read.dataset_id);
-        state.retained.held_by_documents.insert(read_dataset);
+        state.retained.datasets_in_use.insert(read_dataset);
         state.start_prepared_run(plan_receipt(plan, 21)).unwrap();
         state.start_prepared_run(plan_receipt(plan, 41)).unwrap();
 
