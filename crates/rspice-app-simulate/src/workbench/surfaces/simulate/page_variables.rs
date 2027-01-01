@@ -24,7 +24,7 @@ use egui::Ui;
 use rspice_app_workbench::workbench::app::reveal;
 use rspice_project::SimulationConfigurationError;
 use rspice_simulation_contract::design_variable_quantity::{
-    number_written_with_unit, quantity_written, read_number,
+    number_written_with_unit, quantity_written, read_number, typed_text,
 };
 use rspice_simulation_contract::design_variable_resolution::Unresolved;
 use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
@@ -188,7 +188,41 @@ enum Row {
 struct NewRow {
     name: String,
     value: String,
+    /// The quantity whose unit the value was typed with.
+    quantity: Option<DesignVariableQuantity>,
     shared: bool,
+}
+
+/// What was typed for a value or a bound: the text the variable holds, and
+/// the quantity whose unit it was typed with, which then labels it.
+struct TypedValue {
+    text: String,
+    quantity: Option<DesignVariableQuantity>,
+}
+
+impl TypedValue {
+    /// `typed` as a variable labelled `label` holds it, in the reader's units
+    /// and with their decimal mark, or how to write a number that can be
+    /// read in two ways.
+    fn read(
+        cx: &Cx<'_, SimulateFeature>,
+        label: DesignVariableQuantity,
+        typed: &str,
+    ) -> Result<Self, String> {
+        let policy = cx.model.preferences.quantity_presentation_policy();
+        Ok(Self {
+            text: typed_text(typed, label, policy, cx.wb.number_locale)?,
+            quantity: quantity_written(typed),
+        })
+    }
+
+    /// A name or a description, kept as it was typed.
+    fn words(typed: &str) -> Self {
+        Self {
+            text: typed.to_owned(),
+            quantity: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1574,19 +1608,22 @@ fn close_cell(
     plan_id: SimulationPlanId,
     cell: OpenCell,
 ) -> Result<(), String> {
-    let text = match cell.col {
-        Col::Value | Col::Min | Col::Max => cx
-            .model
-            .preferences
-            .quantity_presentation_policy()
-            .deck_spelling(&cell.text),
-        _ => cell.text.clone(),
+    let read = match cell.col {
+        Col::Value | Col::Min | Col::Max => {
+            let label = match cell.row {
+                Row::Stored(id) => variable(cx.model, id).map(|variable| variable.quantity),
+                Row::Awaiting(_) | Row::New => None,
+            };
+            let label = label.unwrap_or(DesignVariableQuantity::Dimensionless);
+            TypedValue::read(cx, label, &cell.text)
+        }
+        _ => Ok(TypedValue::words(&cell.text)),
     };
-    let applied = match cell.row {
-        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &text),
-        Row::Awaiting(at) => apply_awaiting(cx, plan_id, at, &text),
-        Row::New => apply_new(cx, plan_id, cell.col, &text),
-    };
+    let applied = read.and_then(|typed| match cell.row {
+        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &typed),
+        Row::Awaiting(at) => apply_awaiting(cx, plan_id, at, &typed),
+        Row::New => apply_new(cx, plan_id, cell.col, &typed),
+    });
     match applied {
         Ok(()) => {
             let page = &mut cx.state.variables;
@@ -1620,9 +1657,9 @@ fn apply_new(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: SimulationPlanId,
     col: Col,
-    text: &str,
+    typed: &TypedValue,
 ) -> Result<(), String> {
-    let text = text.trim().to_owned();
+    let text = typed.text.trim().to_owned();
     let Some(mut adding) = cx.state.variables.adding.clone() else {
         return Ok(());
     };
@@ -1652,7 +1689,10 @@ fn apply_new(
             }
             adding.name = text;
         }
-        Col::Value => adding.value = text,
+        Col::Value => {
+            adding.value = text;
+            adding.quantity = typed.quantity;
+        }
         _ => return Ok(()),
     }
     let page = &mut cx.state.variables;
@@ -1692,9 +1732,10 @@ fn add_new(
     let NewRow {
         name,
         value,
+        quantity,
         shared,
     } = adding;
-    let quantity = quantity_written(&value).unwrap_or(DesignVariableQuantity::Dimensionless);
+    let quantity = quantity.unwrap_or(DesignVariableQuantity::Dimensionless);
     let variable = DesignVariable::new(name.clone(), value, quantity, "", None, false)
         .map_err(|reason| sentence(&reason))?;
     if shared {
@@ -1738,16 +1779,18 @@ fn apply_awaiting(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: SimulationPlanId,
     at: usize,
-    text: &str,
+    typed: &TypedValue,
 ) -> Result<(), String> {
-    let text = text.trim();
+    let text = typed.text.trim();
     let Some(name) = cx.state.variables.view.awaiting.get(at).cloned() else {
         return Ok(());
     };
     if text.is_empty() {
         return Ok(());
     }
-    let quantity = quantity_written(text).unwrap_or(DesignVariableQuantity::Dimensionless);
+    let quantity = typed
+        .quantity
+        .unwrap_or(DesignVariableQuantity::Dimensionless);
     let variable = DesignVariable::new(name.clone(), text, quantity, "", None, false)
         .map_err(|reason| sentence(&reason))?;
     let detail = format!("Created design variable {name}.");
@@ -1765,12 +1808,13 @@ fn apply_cell(
     plan_id: SimulationPlanId,
     id: DesignVariableId,
     col: Col,
-    text: &str,
+    typed: &TypedValue,
 ) -> Result<(), String> {
     let Some(stored) = variable(cx.model, id).cloned() else {
         return Err("The variable is no longer in this test.".to_owned());
     };
-    let text = text.trim().to_owned();
+    let quantity = typed.quantity;
+    let text = typed.text.trim().to_owned();
     match col {
         Col::Name => {
             if text == stored.name {
@@ -1797,7 +1841,7 @@ fn apply_cell(
             replace(cx, plan_id, id, &detail, move |variable| {
                 // A value written with a unit labels the variable with that
                 // unit's quantity; one written without keeps its label.
-                if let Some(quantity) = quantity_written(&text) {
+                if let Some(quantity) = quantity {
                     variable.quantity = quantity;
                 }
                 variable.expression = text;
@@ -1826,7 +1870,11 @@ pub(crate) fn set_value(
     text: &str,
 ) -> Result<(), String> {
     let plan_id = plan_id(cx.model).ok_or_else(|| "The test has no setup.".to_owned())?;
-    apply_cell(cx, plan_id, id, Col::Value, text)
+    let label = variable(cx.model, id).map_or(DesignVariableQuantity::Dimensionless, |variable| {
+        variable.quantity
+    });
+    let typed = TypedValue::read(cx, label, text)?;
+    apply_cell(cx, plan_id, id, Col::Value, &typed)
 }
 
 /// Delete the variables `ids`, as the page's Delete does: one step of Undo.
@@ -2626,25 +2674,40 @@ fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text:
             .iter()
             .find(|variable| variable.name.eq_ignore_ascii_case(&name))
         {
+            let value = match TypedValue::read(cx, stored.quantity, &row.value) {
+                Ok(value) => value,
+                Err(reason) => {
+                    refused.push(format!("{name} was not pasted: {reason}"));
+                    continue;
+                }
+            };
             let mut variable = stored.clone();
-            if let Some(quantity) = quantity_written(&row.value) {
-                variable.quantity = quantity;
-            }
-            variable.expression = row.value;
+            variable.quantity = value.quantity.unwrap_or(variable.quantity);
+            variable.expression = value.text;
             changed.push(stored.name.clone());
             edits.push(Edit::Replace(variable));
             continue;
         }
-        let range =
-            (!row.minimum.is_empty() && !row.maximum.is_empty()).then_some(DesignVariableRange {
-                minimum: row.minimum,
-                maximum: row.maximum,
-            });
-        let quantity =
-            quantity_written(&row.value).unwrap_or(DesignVariableQuantity::Dimensionless);
+        let read = |text: &str| {
+            TypedValue::read(cx, DesignVariableQuantity::Dimensionless, text)
+                .map_err(|reason| format!("{name} was not pasted: {reason}"))
+        };
+        let (value, minimum, maximum) =
+            match (read(&row.value), read(&row.minimum), read(&row.maximum)) {
+                (Ok(value), Ok(minimum), Ok(maximum)) => (value, minimum.text, maximum.text),
+                (Err(reason), ..) | (_, Err(reason), _) | (.., Err(reason)) => {
+                    refused.push(reason);
+                    continue;
+                }
+            };
+        let range = (!minimum.is_empty() && !maximum.is_empty())
+            .then_some(DesignVariableRange { minimum, maximum });
+        let quantity = value
+            .quantity
+            .unwrap_or(DesignVariableQuantity::Dimensionless);
         match DesignVariable::new(
             name.clone(),
-            row.value,
+            value.text,
             quantity,
             row.description,
             range,
