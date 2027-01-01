@@ -32,6 +32,7 @@ pub mod references;
 mod shared;
 pub mod sheet_topology;
 mod stimuli;
+pub use stimuli::FileText;
 mod symbols;
 mod waivers;
 mod wires;

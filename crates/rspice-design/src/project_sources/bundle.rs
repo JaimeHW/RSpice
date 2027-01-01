@@ -7,6 +7,16 @@
 
 use super::*;
 
+/// A file of a source with its new text.
+#[derive(Debug, Clone)]
+pub struct SourceCopy {
+    pub logical_path: String,
+    pub text: String,
+    /// The file it is kept in from now on, with the digest of the text there.
+    /// `None` for a source that the project holds as text.
+    pub kept: Option<(std::path::PathBuf, ContentDigest)>,
+}
+
 impl ProjectSourceBundle {
     pub fn try_new(
         owner: ProjectSourceOwner,
@@ -632,6 +642,75 @@ impl ProjectSourceBundle {
         candidate.file = None;
         candidate.disk.clear();
         candidate.rename_files(inside)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Hold the texts of `copies`, and read each from the file that it is
+    /// kept in from now on. `project_folder` is where the project is.
+    pub fn take_copies(
+        &mut self,
+        copies: &[SourceCopy],
+        project_folder: Option<&std::path::Path>,
+    ) -> Result<(), ProjectSourceError> {
+        let mut candidate = self.clone();
+        let mut names = BTreeMap::new();
+        for copy in copies {
+            let (path, text) = (copy.logical_path.as_str(), copy.text.clone());
+            candidate.replace_file_content_without_bundle_revision(path, text)?;
+            let Some((file, digest)) = &copy.kept else {
+                continue;
+            };
+            if path_key(path) == path_key(&candidate.root.file_name) {
+                candidate.set_file(Some(file), project_folder);
+            }
+            if let Some(name) = super::disk_logical_path(&file.to_string_lossy()) {
+                names.insert(path_key(path), (name, *digest));
+            }
+        }
+        candidate.rename_files(|path| {
+            (names.get(&path_key(path))).map_or_else(|| path.to_owned(), |(name, _)| name.clone())
+        })?;
+        for (name, digest) in names.values() {
+            candidate.record_disk_text(name, *digest);
+        }
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Hold no text of the files `paths`, which are kept on disk. They are
+    /// read there the next time. It is the same source at the same revision.
+    pub fn leave_out_texts(&mut self, paths: &[String]) {
+        for path in paths {
+            let key = path_key(path);
+            if path_key(&self.root.file_name) == key {
+                self.root.content.clear();
+                self.root.invalidate_validation();
+            }
+            for file in &mut self.files {
+                if path_key(&file.logical_path) == key {
+                    file.content.clear();
+                }
+            }
+            self.record_disk_text(path, super::source_text_digest(""));
+        }
+        self.invalidate_validation();
+    }
+
+    /// Whether `other` holds the same texts under the same names in the same
+    /// files.
+    #[must_use]
+    pub fn reads_as(&self, other: &Self) -> bool {
+        self.file == other.file && self.closure_digest_as(&other.owner) == other.closure_digest()
+    }
+
+    /// Hold the texts of `other` under its names and in its files, as a new
+    /// revision of this source.
+    pub(super) fn read_as(&mut self, other: &Self) -> Result<(), ProjectSourceError> {
+        let mut candidate = self.clone();
+        candidate.file.clone_from(&other.file);
+        candidate.disk.clone_from(&other.disk);
+        candidate.restore_source_graph(self.revision, other.source_graph())?;
         *self = candidate;
         Ok(())
     }

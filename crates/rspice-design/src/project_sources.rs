@@ -22,6 +22,7 @@ use rspice_design_model::cell_view::CellViewRef;
 
 /// Persisted schema for [`ProjectSourceRegistry`].
 mod bundle;
+pub use bundle::SourceCopy;
 
 pub const PROJECT_SOURCE_REGISTRY_SCHEMA_VERSION: u16 = 2;
 /// Maximum exact UTF-8 payload accepted for one retained source file.
@@ -1209,6 +1210,27 @@ impl ProjectSourceRegistry {
         self.change_bundle(id, |bundle| {
             bundle.restore_source_graph(expected_current, graph)
         })
+    }
+
+    /// Have the bundle `id` hold the texts of `other` under its names and in
+    /// its files, as a new revision.
+    pub fn read_bundle_as(
+        &mut self,
+        id: ProjectSourceId,
+        other: &ProjectSourceBundle,
+    ) -> Result<(), ProjectSourceError> {
+        self.change_bundle(id, |bundle| bundle.read_as(other))
+    }
+
+    /// Hold no text of the files that `left_out` names for a bundle; see
+    /// [`ProjectSourceBundle::leave_out_texts`].
+    pub fn leave_out_texts(&mut self, left_out: impl Fn(ProjectSourceId) -> Vec<String>) {
+        for bundle in self.bundles.iter_mut() {
+            let paths = left_out(bundle.id);
+            if !paths.is_empty() {
+                bundle.leave_out_texts(&paths);
+            }
+        }
     }
 
     /// The bundle that serves `owner`: the one it owns, or for a cell view,

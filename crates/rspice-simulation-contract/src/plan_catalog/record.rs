@@ -119,6 +119,10 @@ impl StoredSimulationPlan {
             .map(|_| ())
     }
 
+    pub(crate) fn analysis_plan_mut(&mut self) -> &mut SimulationPlan {
+        &mut self.analysis_plan
+    }
+
     pub fn rename(&mut self, name: SimulationPlanName) {
         self.name = name;
     }

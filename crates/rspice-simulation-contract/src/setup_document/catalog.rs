@@ -3,6 +3,7 @@
 use super::SimulationSetupDocument;
 use rspice_design_model::cell_view::CellViewRef;
 
+use crate::analysis_draft::AnalysisDraft;
 use crate::design_configuration::DesignConfiguration;
 use crate::options::SimulationOptions;
 use crate::plan_catalog::{
@@ -13,7 +14,7 @@ use crate::plan_catalog::{
 use crate::plan_model::SimulationPlan;
 use crate::plan_payload::SimulationPlanPayload;
 use crate::run_set::{ReferencePoint as ReferencePvtPoint, RunSetState};
-use rspice_vocabulary::product::SimulationPlanId;
+use rspice_vocabulary::product::{AnalysisInstanceId, SimulationPlanId};
 use std::collections::HashSet;
 
 impl SimulationSetupDocument {
@@ -665,6 +666,25 @@ impl SimulationSetupDocument {
             .find(|plan| plan.id() == id)
             .ok_or(SimulationPlanCatalogError::PlanNotFound(id))?
             .commit_configuration_change(detail)?;
+        Ok(())
+    }
+
+    /// Edit the analysis `analysis` of the plan `id`, active or not.
+    pub fn edit_plan_analysis(
+        &mut self,
+        id: SimulationPlanId,
+        analysis: AnalysisInstanceId,
+        edit: impl FnOnce(&mut AnalysisDraft),
+    ) -> Result<(), SimulationPlanCatalogError> {
+        let active = (self.analysis_plan.as_mut()).filter(|plan| plan.id() == id);
+        let plan = match active {
+            Some(plan) => plan,
+            None => (self.inactive_plans.iter_mut())
+                .find(|plan| plan.id() == id)
+                .ok_or(SimulationPlanCatalogError::PlanNotFound(id))?
+                .analysis_plan_mut(),
+        };
+        plan.edit(analysis, edit)?;
         Ok(())
     }
 

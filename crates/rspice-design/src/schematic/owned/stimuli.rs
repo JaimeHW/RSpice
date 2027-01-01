@@ -1,6 +1,34 @@
 //! Replacing a source whose drive changes its component type.
 use super::super::component::Component;
+use super::super::document::SchematicDocument;
 use super::Schematic;
+
+/// The texts of a drawing that can name a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum FileText {
+    /// The value of a part.
+    Value,
+    /// The parameters of a part.
+    Params,
+    /// The text of a note.
+    Note,
+}
+
+impl FileText {
+    /// What the object `id` of `drawing` says there.
+    #[must_use]
+    pub fn read(self, drawing: &SchematicDocument, id: u64) -> Option<&str> {
+        let part = || drawing.components.iter().find(|part| part.id == id);
+        match self {
+            Self::Value => part().map(|part| part.value.as_str()),
+            Self::Params => part().map(|part| part.params.as_str()),
+            Self::Note => (drawing.design_notes.iter())
+                .find(|note| note.id == id)
+                .map(|note| note.text.as_str()),
+        }
+    }
+}
+
 impl Schematic {
     /// Replace one source with a candidate of another type, keeping its id,
     /// as one undoable operation.
@@ -73,6 +101,33 @@ impl Schematic {
         params.clone_into(&mut component.params);
         component.kind = kind;
         component.follows = follows;
+        self.document.touch();
+        self.invalidate_topology();
+        true
+    }
+
+    /// Have the object `id` say `text` in the text `of` it. False when the
+    /// drawing holds no such object.
+    ///
+    /// Outside the drawing's history, as [`Self::set_source_drive`] is: the
+    /// files that several drawings name move in one step of the project.
+    pub fn set_file_text(&mut self, id: u64, of: FileText, text: &str) -> bool {
+        let document = self.document.unstamped_mut();
+        let held = match of {
+            FileText::Value | FileText::Params => (document.components.iter_mut())
+                .find(|part| part.id == id)
+                .map(|part| match of {
+                    FileText::Value => &mut part.value,
+                    _ => &mut part.params,
+                }),
+            FileText::Note => (document.design_notes.iter_mut())
+                .find(|note| note.id == id)
+                .map(|note| &mut note.text),
+        };
+        let Some(held) = held else {
+            return false;
+        };
+        text.clone_into(held);
         self.document.touch();
         self.invalidate_topology();
         true
