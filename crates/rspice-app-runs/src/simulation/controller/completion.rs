@@ -1,6 +1,7 @@
 //! Application reaction to a completed simulation task.
 
 use super::*;
+use rspice_results::harmonic_spectrum::distortion::shown_quantity;
 use rspice_results::result_presentation::AnalysisPresentationKey;
 use rspice_results_ui::signal_index::SignalIndex;
 use rspice_simulation::runner::PartialRows;
@@ -1081,8 +1082,28 @@ impl Conversion {
             forget_figures(&mut analysis);
         }
         if let Some(outputs) = &self.deck_outputs {
-            for waveform in &mut analysis.waveforms {
-                waveform.visible = outputs.plots(&waveform.name);
+            // A deck names `V(out)`; a distortion run holds its level at the
+            // fundamental and each product over it.
+            let kind = analysis.analysis_type;
+            let held: HashSet<&str> = match kind {
+                AnalysisType::Disto => analysis
+                    .waveforms
+                    .iter()
+                    .map(|waveform| waveform.name.as_str())
+                    .collect(),
+                _ => HashSet::new(),
+            };
+            let plotted: Vec<bool> = analysis
+                .waveforms
+                .iter()
+                .map(|waveform| {
+                    let name = waveform.name.as_str();
+                    let named = shown_quantity(kind, name, |other| held.contains(other));
+                    outputs.plots(named.unwrap_or(name))
+                })
+                .collect();
+            for (waveform, plotted) in analysis.waveforms.iter_mut().zip(plotted) {
+                waveform.visible = plotted;
             }
         }
         // Samples held in memory move into the results store as the run
