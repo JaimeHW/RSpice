@@ -34,7 +34,7 @@ use rspice_results::yield_analysis::{DistributionStats, monte_carlo_provenance};
 use super::super::super::state::{
     MonteCarloChoice, MonteCarloPick, MonteCarloView, YieldLimitDraft,
 };
-use super::corners::{FactSection, export_csv, limit_text, open_in_results, point_name};
+use super::corners::{FactSection, limit_text, open_in_results, point_name};
 use super::toolbar::{
     PageToolbar, RunChoice, RunRole, Summary, SummaryInk, ToolbarAction, ToolbarViews, empty_line,
 };
@@ -1001,11 +1001,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             committed = asked.committed;
             if export == Some(Export::Yield) {
                 csv = Some((
-                    (
-                        "Export Monte Carlo yield",
-                        "monte-carlo-yield.csv",
-                        "yields",
-                    ),
+                    export::YIELD,
                     yield_view::yield_csv(cx.model, (sheet, digest), &gate),
                 ));
             }
@@ -1047,14 +1043,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 trial_evidence(run, row.statistics.as_ref()?.trials.get(trial)?)
             });
             if export == Some(Export::Trials) {
-                csv = Some((
-                    (
-                        "Export Monte Carlo trials",
-                        "monte-carlo-trials.csv",
-                        "trials",
-                    ),
-                    trials_view::trials_csv(&shown),
-                ));
+                csv = Some((export::TRIALS, trials_view::trials_csv(&shown)));
             }
         }
         MonteCarloView::Contributors => {
@@ -1074,19 +1063,13 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     &cx.state.verification.monte_carlo_contributors,
                 )
             {
-                csv = Some((
-                    (
-                        "Export Monte Carlo contributors",
-                        "monte-carlo-contributors.csv",
-                        "contributors",
-                    ),
-                    text,
-                ));
+                csv = Some((export::CONTRIBUTORS, text));
             }
         }
     }
-    if let Some((dialog, csv)) = csv {
-        export_csv(cx, dialog, &csv);
+    if let Some((kind, csv)) = csv {
+        let session = &mut cx.state.verification;
+        export::save(ui.ctx(), session, kind, csv.into_bytes());
     }
     if let Some(evidence) = open {
         open_in_results(cx, evidence);

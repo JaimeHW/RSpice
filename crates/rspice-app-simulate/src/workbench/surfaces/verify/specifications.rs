@@ -29,7 +29,6 @@ use rspice_results::verification::{
     Cell as SheetCell, CellStatus, Evidence, LimitsSinceRun, Row, RowStatus, Sheet,
 };
 
-use crate::io::file_exchange::{self, FileKind};
 use crate::product::AnalysisInstanceId;
 use crate::state::{SpecEntry, SpecPointScope, SpecificationDefinition, VerificationPage};
 use crate::ui::theme::{self, FontWeight};
@@ -59,17 +58,6 @@ use crate::ui::widgets::table::{
 
 const TABLE_ID: &str = "verify.specifications";
 const MENU_W: f32 = 240.0;
-
-const CSV: FileKind = FileKind {
-    label: "Comma-separated values",
-    extensions: &["csv"],
-    subject: "The specification sheet",
-    fallback_name: "specifications.csv",
-};
-
-fn export_id() -> egui::Id {
-    egui::Id::new("workbench.verify.specifications.export")
-}
 
 fn menu_id() -> egui::Id {
     egui::Id::new("workbench.verify.specifications.menu")
@@ -136,12 +124,12 @@ impl Col {
 
 /// One row as the table shows it.
 struct RowView {
+    /// Its place in the sheet.
+    at: usize,
     measurement: String,
     name: String,
     unit: String,
     comparison: SpecificationComparison,
-    /// What the row's mark stands for, which a file spells.
-    status: Option<RowStatus>,
     cells: Vec<Cell>,
 }
 
@@ -176,7 +164,6 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .simulation
             .refresh_verification(&model.sim_setup, &model.workspace.content);
     }
-    poll_export(ui.ctx(), cx);
     let selected = cx.state.selected_specification.clone();
     let wash = failure_wash(&Tokens::get(ui.ctx()));
     let view = sheet_view(cx.model, selected.as_deref(), wash);
@@ -215,7 +202,18 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             });
             ui.ctx().request_repaint();
         }
-        Some(1) => export_csv(ui.ctx(), cx, &view),
+        Some(1) => {
+            if let Some(sheet) = cx.model.simulation.verification_sheet() {
+                let session = &mut cx.state.verification;
+                let text = sheet_csv(sheet, &view, &session.specifications_table.filter);
+                super::export::save(
+                    ui.ctx(),
+                    session,
+                    super::export::SPECIFICATIONS,
+                    text.into_bytes(),
+                );
+            }
+        }
         _ => {}
     }
     if output.summary_action {
@@ -1049,74 +1047,88 @@ fn menu_row(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     response
 }
 
-/// Write the sheet as the table shows it: its columns, and the rows the
-/// filter keeps in the order they are shown.
-fn export_csv(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
-    let text = sheet_csv(view, &cx.state.verification.specifications_table.filter);
-    let saved = file_exchange::save_file(
-        ctx,
-        export_id(),
-        CSV,
-        CSV.fallback_name.to_owned(),
-        text.into_bytes(),
-    );
-    record_action(&mut cx.state.verification, saved);
-}
-
-fn sheet_csv(view: &SheetView, filter: &str) -> String {
+/// The sheet as shown, as comma-separated values: the columns on screen and
+/// the rows `filter` keeps. A value is a number at full precision, in the
+/// unit its row names in a column of its own.
+fn sheet_csv(sheet: &Sheet, view: &SheetView, filter: &str) -> String {
     let needle = filter.trim().to_lowercase();
-    let field = |text: &str| {
-        let text = if text == "\u{2014}" { "" } else { text };
-        if text.contains([',', '"', '\n', '\r']) {
-            format!("\"{}\"", text.replace('"', "\"\""))
-        } else {
-            text.to_owned()
+    let guarded = sheet.rows.iter().any(|row| row.guard_band > 0.0);
+    let line = |fields: Vec<String>| {
+        fields
+            .iter()
+            .map(|text| rspice_formats::table::escape_csv_field(text))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let number = |value: Option<f64>| value.map_or_else(String::new, |value| value.to_string());
+    let heads = |col: &Col| match col {
+        // The mark's column is a status in a file, spelled out.
+        Col::Mark => vec!["Status"],
+        Col::Specification => vec![col.head(), "Unit"],
+        Col::Limit if guarded => vec!["Minimum", "Maximum", "Guard band"],
+        Col::Limit => vec!["Minimum", "Maximum"],
+        Col::Yield => vec!["Yield (%)"],
+        Col::Nominal | Col::Worst | Col::Margin | Col::At => vec![col.head()],
+    };
+    let fields = |row: &Row, col: &Col| {
+        let worst = row.worst.as_ref();
+        match col {
+            Col::Mark => vec![row.status.map_or("", status_word).to_owned()],
+            Col::Specification => vec![row.name.clone(), row.unit.clone()],
+            Col::Limit => {
+                let (minimum, maximum) = row.comparison.bounds();
+                let mut fields = vec![number(minimum), number(maximum)];
+                if guarded {
+                    fields.push(number(Some(row.guard_band).filter(|band| *band > 0.0)));
+                }
+                fields
+            }
+            Col::Nominal => vec![number(row.nominal.as_ref().and_then(|cell| cell.value))],
+            Col::Worst => vec![number(worst.and_then(|worst| worst.value))],
+            Col::Margin => {
+                vec![number(worst.and_then(|worst| {
+                    worst.signed_margin.filter(|_| worst.value.is_some())
+                }))]
+            }
+            Col::Yield => vec![number(
+                row.statistics
+                    .as_ref()
+                    .and_then(|statistics| statistics.yield_count)
+                    .map(|count| count.percent()),
+            )],
+            Col::At => vec![
+                worst
+                    .and_then(|worst| sheet.worst_at(worst))
+                    .unwrap_or_default(),
+            ],
         }
     };
-    // The mark's column is a status in a file, spelled out.
-    let mut lines = vec![
+    let mut lines = vec![line(
         view.columns
             .iter()
-            .map(|col| match col {
-                Col::Mark => "Status".to_owned(),
-                col => field(col.head()),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-    ];
+            .flat_map(heads)
+            .map(str::to_owned)
+            .collect(),
+    )];
     for row in &view.rows {
-        if !needle.is_empty()
-            && !row
+        if needle.is_empty()
+            || row
                 .cells
                 .iter()
                 .any(|cell| cell.text.to_lowercase().contains(&needle))
         {
-            continue;
+            let row = &sheet.rows[row.at];
+            lines.push(line(
+                view.columns
+                    .iter()
+                    .flat_map(|col| fields(row, col))
+                    .collect(),
+            ));
         }
-        lines.push(
-            view.columns
-                .iter()
-                .zip(&row.cells)
-                .map(|(col, cell)| match col {
-                    Col::Mark => row.status.map_or("", status_word).to_owned(),
-                    _ => field(&cell.text),
-                })
-                .collect::<Vec<_>>()
-                .join(","),
-        );
     }
     let mut text = lines.join("\r\n");
     text.push_str("\r\n");
     text
-}
-
-/// Say how the last export went, once it has.
-fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
-    match file_exchange::take_saved(ctx, export_id()) {
-        Some(Ok(Some(file))) => cx.wb.prompt(format!("Saved {}.", file.name)),
-        Some(Err(problem)) => record_action(&mut cx.state.verification, Err(problem)),
-        Some(Ok(None)) | None => {}
-    }
 }
 
 /// The sheet's roll-up in words: how many specifications, and how many of
@@ -1286,11 +1298,11 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
             let open = editable
                 && selected.is_some_and(|selected| selected.eq_ignore_ascii_case(&row.measurement));
             RowView {
+                at: *index,
                 measurement: row.measurement.clone(),
                 name: row.name.clone(),
                 unit: row.unit.clone(),
                 comparison: row.comparison.clone(),
-                status: row.status,
                 cells: columns
                     .iter()
                     .map(|col| cell(sheet, row, *col, (open, wash)))

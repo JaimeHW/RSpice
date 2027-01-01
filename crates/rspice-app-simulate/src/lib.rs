@@ -51,7 +51,6 @@ pub mod simulation {
 }
 
 pub mod workbench {
-    pub(crate) use rspice_app_services::workbench::workflows;
     pub(crate) use rspice_app_state::workbench::preferences;
     pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization};
     pub(crate) use rspice_ui_kit::panels as design_system;

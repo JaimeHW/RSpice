@@ -8,6 +8,7 @@
 
 pub(crate) mod checks;
 mod corners;
+mod export;
 mod histogram;
 mod monte_carlo;
 pub(crate) mod reference;
@@ -72,6 +73,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             open_by_point(cx);
         }
     }
+    export::poll(ui.ctx(), cx);
     let t = Tokens::get(ui.ctx());
     let surface = ui.available_rect_before_wrap();
     ui.painter().rect_filled(surface, 0.0, t.color.bg_app);

@@ -994,32 +994,13 @@ pub(super) fn regression_ci_documents(
     Ok((junit, tap))
 }
 
-pub(super) fn export_regression_ci(cx: &mut Cx<'_, SimulateFeature>, junit: &str, tap: &str) {
-    use crate::workbench::workflows::export_workflow::SaveDialogConfig;
-
-    let result: Result<(), String> = (|| {
-        let Some(path) = cx.handles.export_io.show_save_dialog(SaveDialogConfig {
-            title: "Export the Reference Comparison as JUnit and TAP",
-            default_name: "rspice-reference-ci.zip",
-            filter_name: "ZIP archive",
-            filter_extensions: &["zip"],
-        })?
-        else {
-            return Ok(());
-        };
-        let package = crate::workbench::workflows::export_workflow::deterministic_stored_zip(&[
-            ("rspice-reference.xml", junit.as_bytes()),
-            ("rspice-reference.tap", tap.as_bytes()),
-        ])
-        .map_err(|error| error.to_string())?;
-        let destination = cx.handles.export_io.observe_destination(&path)?;
-        cx.handles
-            .export_io
-            .write_bytes_file_observed(&destination, &package, "application/zip")
-    })();
-    cx.state.verification.action_problem = result
-        .err()
-        .map(|error| format!("JUnit / TAP export failed: {error}"));
+/// The JUnit and the TAP document as the one file they are exported in.
+pub(super) fn regression_ci_package(junit: &str, tap: &str) -> Result<Vec<u8>, String> {
+    rspice_formats::zip::deterministic_stored_zip(&[
+        ("rspice-reference.xml", junit.as_bytes()),
+        ("rspice-reference.tap", tap.as_bytes()),
+    ])
+    .map_err(|error| format!("JUnit / TAP export failed: {error}."))
 }
 
 pub(super) fn regression_tolerance_digest(

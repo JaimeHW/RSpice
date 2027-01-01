@@ -552,7 +552,7 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         record_action(&mut cx.state.verification, result);
     }
     if output.action == Some(0)
-        && let Err(problem) = export(cx)
+        && let Err(problem) = export(ui.ctx(), cx)
     {
         cx.state.verification.action_problem = Some(problem);
     }
@@ -886,12 +886,14 @@ fn delete_rule(
 
 /// Write the comparison's JUnit and TAP documents, as it stands under the
 /// tolerances in force.
-fn export(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+fn export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     if refresh(cx) {
         return Err("The waveforms are still being compared.".to_owned());
     }
     let (junit, tap) = documents(cx.model, &cx.state.verification.reference)?;
-    export_regression_ci(cx, &junit, &tap);
+    let package = regression_ci_package(&junit, &tap)?;
+    let session = &mut cx.state.verification;
+    super::export::save(ctx, session, super::export::REFERENCE, package);
     Ok(())
 }
 

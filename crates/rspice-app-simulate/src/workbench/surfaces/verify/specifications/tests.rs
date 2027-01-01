@@ -643,24 +643,33 @@ fn an_acceptance_policy_commits_atomically_and_refuses_an_invalid_yield_gate() {
     assert!(harness.model.analysis_lifecycle_status.is_refusal());
 }
 
-/// The sheet as shown leaves the file: the columns on screen, the rows the
-/// filter keeps, a dash as an empty field.
+/// The sheet as shown leaves the file: the columns on screen and the rows the
+/// filter keeps, each value a number in its row's unit at full precision.
 #[test]
 fn the_csv_is_the_sheet_as_shown() {
     let mut harness = SimulateTestHost::harness();
     seed_corner(&mut harness.model);
     refresh(&mut harness);
     let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
-    let text = sheet_csv(&view, "");
+    let sheet = harness
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("judged");
+    let text = sheet_csv(sheet, &view, "");
     let lines = text.lines().collect::<Vec<_>>();
-    assert_eq!(lines[0], "Status,Specification,Limit,Worst,Margin,At");
+    assert_eq!(
+        lines[0],
+        "Status,Specification,Unit,Minimum,Maximum,Worst,Margin,At"
+    );
     assert_eq!(lines.len(), 5);
+    let margin = 39.4 - 40.0;
     assert!(
-        lines[1].starts_with("Fail,gain,\u{2265} 40 dB,"),
+        lines[1].starts_with(&format!("Fail,gain,dB,40,,39.4,{margin},")),
         "the mark is spelled as a status: {}",
         lines[1]
     );
-    let filtered = sheet_csv(&view, "idd");
+    let filtered = sheet_csv(sheet, &view, "idd");
     assert_eq!(filtered.lines().count(), 2);
 }
 

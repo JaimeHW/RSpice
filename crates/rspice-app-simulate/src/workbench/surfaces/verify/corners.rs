@@ -1092,41 +1092,6 @@ pub(super) fn corners_csv(sheet: &Sheet, transposed: bool, failing_only: bool) -
     text
 }
 
-/// Write the sheet as Corners shows it to a file the reader picks.
-fn export_corners(cx: &mut Cx<'_, SimulateFeature>, csv: &str) {
-    export_csv(cx, ("Export Corners", "corners.csv", "corners"), csv);
-}
-
-/// Write `csv` to a file the reader picks: the dialog's title, the file's
-/// default name, and what was exported, as a refusal names it.
-pub(super) fn export_csv(
-    cx: &mut Cx<'_, SimulateFeature>,
-    (title, default_name, what): (&str, &str, &str),
-    csv: &str,
-) {
-    use crate::workbench::workflows::export_workflow::SaveDialogConfig;
-
-    let result: Result<(), String> = (|| {
-        let Some(path) = cx.handles.export_io.show_save_dialog(SaveDialogConfig {
-            title,
-            default_name,
-            filter_name: "Comma-separated values",
-            filter_extensions: &["csv"],
-        })?
-        else {
-            return Ok(());
-        };
-        let destination = cx.handles.export_io.observe_destination(&path)?;
-        cx.handles
-            .export_io
-            .write_text_file_observed(&destination, csv)
-    })();
-    record_action(
-        &mut cx.state.verification,
-        result.map_err(|error| format!("The {what} were not exported: {error}")),
-    );
-}
-
 /// What the Corners toolbar can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CornerAction {
@@ -1283,7 +1248,8 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
         Some(CornerAction::Export) => {
             if let Some(csv) = sheet.map(|sheet| corners_csv(sheet, transposed, failing_only)) {
-                export_corners(cx, &csv);
+                let session = &mut cx.state.verification;
+                export::save(ui.ctx(), session, export::CORNERS, csv.into_bytes());
             }
         }
         None => {}

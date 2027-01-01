@@ -4,7 +4,7 @@
 //! XML control characters are refused rather than escaped away, and a row that
 //! could not be compared is never a pass.
 
-use super::raster::{sealed_run, seed_corner};
+use super::raster::{VerifyStage, sealed_run, seed_corner};
 use super::reference_rows::{
     Found, ReferenceRow, RegressionVerdict, Runs, Values, compare_waveforms, measurement_verdict,
     reference_rows, waveform_verdict,
@@ -124,6 +124,57 @@ fn every_page_says_that_its_run_is_out_of_date() {
         assert!(changed, "{page:?}: the test has changed");
         assert_ne!(mark, FlowMark::Passed, "{page:?}");
     }
+}
+
+/// Every page's export asks in the same picker, and the status bar names the
+/// file it wrote, or the page says why it wrote none.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_export_says_which_file_it_wrote_or_why_it_wrote_none() {
+    use super::raster::{page_input, page_pass};
+    use crate::io::file_exchange::{ScriptedChoice, script_next_choice, take_pickers_opened};
+
+    let folder =
+        std::env::temp_dir().join(format!("rspice-verify-export-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).expect("the scratch directory is made");
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let _ = take_pickers_opened();
+    for (page, kind) in [
+        (VerificationPage::Corners, export::CORNERS),
+        (VerificationPage::Reference, export::REFERENCE),
+    ] {
+        let mut harness = SimulateTestHost::harness();
+        harness.open(page);
+        let frame = |harness: &mut FeatureHarness<SimulateFeature>| {
+            let _ = page_pass(&ctx, page_input(Vec::new()), |ui| harness.draw(ui));
+        };
+        frame(&mut harness);
+        let path = folder.join(kind.fallback_name);
+        script_next_choice(ScriptedChoice::Chose(path.clone()));
+        let session = &mut harness.state.verification;
+        export::save(&ctx, session, kind, b"1,2".to_vec());
+        frame(&mut harness);
+        assert_eq!(std::fs::read(&path).expect("the file is written"), b"1,2");
+        assert_eq!(
+            harness.wb.prompt.as_ref().map(|said| said.text.clone()),
+            Some(format!("Saved {}.", kind.fallback_name))
+        );
+
+        let taken = folder.join(format!("taken.{}", kind.extensions[0]));
+        std::fs::create_dir(&taken).expect("a folder has the name");
+        script_next_choice(ScriptedChoice::Chose(taken));
+        let session = &mut harness.state.verification;
+        export::save(&ctx, session, kind, b"1,2".to_vec());
+        frame(&mut harness);
+        let problem = harness.state.verification.action_problem.as_deref();
+        assert!(
+            problem.is_some_and(|problem| problem.starts_with(kind.subject)),
+            "{problem:?}"
+        );
+        assert_eq!(take_pickers_opened(), [kind.label, kind.label]);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
