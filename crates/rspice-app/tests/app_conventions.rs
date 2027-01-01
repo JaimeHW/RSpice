@@ -1450,7 +1450,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/tools/project_launcher.rs", "recent_rows"),
         ],
     ),
-    ("rspice-app-publish", &[]),
+    ("rspice-app-publish", &[("lib.rs", "preview")]),
     (
         "rspice-app-results",
         &[
