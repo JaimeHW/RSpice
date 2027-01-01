@@ -113,7 +113,8 @@ fn plan_runs(model: &Model) -> Vec<(usize, &SimulationRun)> {
 /// started whether or not Verify is judging it, and the reference marked on
 /// the same line. The run Verify judges takes the views' verdict, which the
 /// limits as they stand give it; another its own. A run's menu makes it the
-/// reference or opens it in Results.
+/// reference or opens it in Results. Only the rows in view are worked out:
+/// a project can keep hundreds of runs.
 fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorAsk) {
     let model = navigator.model;
     let runs = plan_runs(model);
@@ -123,7 +124,11 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
     section_header(ui, "Runs", None);
     let active = model.simulation.active_run_index();
     let reference = reference_run(model, navigator.simulate);
-    for (index, run) in runs {
+    let row = Tokens::get(ui.ctx()).metrics.row_h + ui.spacing().item_spacing.y;
+    let in_view = rows_in_view(ui, row, runs.len());
+    ui.add_space(in_view.start as f32 * row);
+    let below = (runs.len() - in_view.end) as f32 * row;
+    for &(index, run) in &runs[in_view] {
         let selected = active == Some(index);
         let judged = selected
             .then(|| model.simulation.verification_sheet())
@@ -143,9 +148,9 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
         if response.clicked() && !selected {
             ask.run = Some(index);
         }
-        let eligible = reference_eligibility(model, run.run_id);
         crate::ui::widgets::context_menu_popup(&response).show(|ui| {
             ui.set_min_width(180.0);
+            let eligible = reference_eligibility(model, run.run_id);
             let set = ui.add_enabled(
                 eligible.is_ok() && reference != Some(run.run_id),
                 egui::Button::new("Set as reference"),
@@ -164,6 +169,17 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
             }
         });
     }
+    ui.add_space(below);
+}
+
+/// Which of `count` rows, each `height` tall from the cursor down, can be
+/// seen in the scroll area the navigator stands in.
+fn rows_in_view(ui: &Ui, height: f32, count: usize) -> std::ops::Range<usize> {
+    let seen = ui.clip_rect();
+    let top = ui.cursor().top();
+    let rows = |to: f32| ((to - top) / height).max(0.0);
+    let first = (rows(seen.top()).floor() as usize).min(count);
+    first..(rows(seen.bottom()).ceil() as usize).clamp(first, count)
 }
 
 /// A run's row: its name; its verdict in the mark, `judged` giving it for

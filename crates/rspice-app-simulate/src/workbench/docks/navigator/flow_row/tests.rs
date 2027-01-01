@@ -403,6 +403,77 @@ fn run_rows(output: egui::FullOutput) -> Vec<(String, egui::Rect)> {
     rows
 }
 
+/// Of many runs only the rows in view are drawn, and the list keeps the
+/// height of them all, so it scrolls down to the oldest.
+#[test]
+fn only_the_runs_in_view_are_drawn_and_the_list_keeps_its_height() {
+    const KEPT: u64 = 200;
+    const HEIGHT: f32 = 400.0;
+    let mut harness = SimulateTestHost::harness();
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    let source = AnalysisInstanceId::new();
+    harness.model.simulation.retained.runs = (1..=KEPT)
+        .map(|id| {
+            let result = AnalysisResult::new(1, AnalysisType::Ac, "AC");
+            sealed_run(id, plan_id, source, 2, result)
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let pass = |offset: f32| {
+        let mut tall = 0.0;
+        let output = ctx.run_headless(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, HEIGHT),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let shown = egui::ScrollArea::vertical()
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            verify(
+                                ui,
+                                &VerifyNavigator {
+                                    model: &harness.model,
+                                    simulate: &harness.state,
+                                },
+                            );
+                        });
+                    tall = shown.content_size.y;
+                });
+            },
+        );
+        let said = run_rows(output)
+            .into_iter()
+            .map(|(said, _)| said)
+            .collect::<Vec<_>>();
+        (said, tall)
+    };
+    let run = |said: &str, id: u64| said.contains(&format!("Run {id}."));
+    let most = (HEIGHT / FLOW_ROW_HEIGHT).ceil() as usize + 1;
+
+    let (newest, tall) = pass(0.0);
+    assert!(tall >= KEPT as f32 * FLOW_ROW_HEIGHT, "{tall}");
+    assert!((1..=most).contains(&newest.len()), "{newest:?}");
+    assert!(run(&newest[0], KEPT), "{newest:?}");
+
+    let _ = pass(tall);
+    let (oldest, _) = pass(tall - HEIGHT);
+    assert!((1..=most).contains(&oldest.len()), "{oldest:?}");
+    assert!(oldest.last().is_some_and(|said| run(said, 1)), "{oldest:?}");
+}
+
 /// The runs list holds the plan's runs newest first, each row one line that
 /// states when its run started whether or not Verify judges it, the
 /// reference marked on that line, and picking one asks for it to be the run
