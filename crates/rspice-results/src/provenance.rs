@@ -378,27 +378,25 @@ impl AnalysisResultPvtPoint {
     }
 
     /// The point spelled the way a results table names it: by its corner
-    /// where a named corner made it, otherwise by its coordinates.
+    /// where a named corner made it, otherwise by every value it holds,
+    /// `0.9 V · 125 °C · rload = 2k`.
     #[must_use]
     pub fn label(&self) -> String {
-        if let Some(corner) = &self.corner {
-            return corner.clone();
+        match &self.corner {
+            Some(corner) => corner.clone(),
+            None => self.values().join(" \u{00b7} "),
         }
-        let mut words = Vec::new();
-        if !self.sections.is_empty() {
-            words.push(self.sections.clone());
-        }
-        if let Some(voltage) = self.supply_voltage {
-            words.push(format!("{voltage} V"));
-        }
-        words.push(format!("{} \u{00b0}C", self.temperature_celsius));
-        words.join(" \u{00b7} ")
     }
 
     /// The point's values as a run's progress and task list spell them:
     /// `ss, 0.9 V, 125 °C`, then each value it sweeps, `rload = 2k`.
     #[must_use]
     pub fn words(&self) -> String {
+        self.values().join(", ")
+    }
+
+    /// Every value the point holds, each in words of its own.
+    fn values(&self) -> Vec<String> {
         let mut words = Vec::new();
         if !self.sections.is_empty() {
             words.push(self.sections.clone());
@@ -412,7 +410,7 @@ impl AnalysisResultPvtPoint {
                 .iter()
                 .map(|swept| format!("{} = {}", swept.name, swept.value)),
         );
-        words.join(", ")
+        words
     }
 }
 

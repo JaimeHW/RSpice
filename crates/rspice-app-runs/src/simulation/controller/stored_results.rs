@@ -41,12 +41,7 @@ impl SimulationController {
     /// The Run Set point the current task solves, as a results table names it: its corner,
     /// supply and temperature, then each value the Run Set swept.
     fn current_run_set_point(&self) -> Option<String> {
-        let point = self.current_provenance.as_ref()?.pvt_point()?;
-        let mut label = point.label();
-        for swept in point.swept_values() {
-            label.push_str(&format!(" \u{b7} {} = {}", swept.name, swept.value));
-        }
-        Some(label)
+        Some(self.current_provenance.as_ref()?.pvt_point()?.label())
     }
 
     /// Say that the volume holding the run's results store filled, or its results reached its

@@ -113,15 +113,16 @@ fn results_rows(
     }
 }
 
-/// Which of the run's points `analysis` was solved at, as the plot's legend
+/// Which of the run's points `analysis` was solved at, as the data browser
 /// names it; none for one the run solved once.
 fn solved_point(
     run: &crate::state::SimulationRun,
     analysis: &crate::state::AnalysisResult,
 ) -> Option<String> {
-    if let Some(member) = analysis.family_member() {
-        return Some(member.label());
+    if let Some(point) = run_details::point_words(run, analysis) {
+        return Some(point);
     }
+    // A run that recorded no values of its points.
     let provenance = analysis.provenance()?;
     let point = provenance.pvt_point()?;
     let authored = provenance.authored_source_instance_id();
@@ -135,7 +136,7 @@ fn solved_point(
         if point.is_nominal() {
             rspice_results::sweep_table::NOMINAL_POINT.to_owned()
         } else {
-            point.label()
+            point.words()
         }
     })
 }

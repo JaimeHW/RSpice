@@ -822,6 +822,82 @@ fn deferred_output_app() -> RSpiceApp {
     app
 }
 
+/// A run over a design variable opens at its nominal point, and the values of
+/// its saved outputs stand under that point's name, `rload=1k`: the
+/// temperature, which every point shares, tells none of them apart.
+#[test]
+fn saved_outputs_are_headed_by_the_swept_value_they_were_solved_at() {
+    use rspice_app_state::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+    use rspice_app_state::state::AnalysisResultProvenance;
+    use rspice_results::provenance::{
+        AnalysisResultPvtPoint, AnalysisResultSweptAxis, AnalysisResultSweptValue,
+    };
+    use rspice_results::run_facts::RunFacts;
+    use rspice_results::saved_output::{SavedOutputMaterializationStatus, ScalarOutputValue};
+
+    let mut app = deferred_output_app();
+    let mut run = app.state.model.simulation.retained.runs[0].clone();
+    let solved = run.analyses.remove(0);
+    let authored = AnalysisInstanceId::new();
+    let mut facts = RunFacts::default();
+    facts.add_temperature(27.0);
+    for (id, (rload, value)) in (1..).zip([("500", 4.167), ("1k", 4.545), ("1.5k", 4.688)]) {
+        facts.add_swept("rload", rload);
+        let point = AnalysisResultPvtPoint::new("", None, 27.0, None, rload == "1k")
+            .and_then(|point| {
+                point.with_swept_values(vec![AnalysisResultSweptValue {
+                    axis: AnalysisResultSweptAxis::Parameter,
+                    name: "rload".to_owned(),
+                    value: rload.to_owned(),
+                }])
+            })
+            .expect("a point");
+        let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+            rspice_app_state::state::AnalysisResultSourceDomain::SimulationPlan,
+            AnalysisInstanceId::new(),
+            authored,
+            ObjectRevision::INITIAL,
+            ContentDigest::from_bytes([0x54; 32]),
+            Vec::new(),
+        )
+        .expect("a source")
+        .with_pvt_point(Some(point));
+        let mut analysis = solved.clone().with_provenance(provenance);
+        analysis.id = id;
+        analysis.saved_output_receipts[0].status = SavedOutputMaterializationStatus::Evaluated {
+            value: ScalarOutputValue::new(value).expect("a number"),
+        };
+        run.add_analysis(analysis);
+    }
+    run.facts = Some(facts);
+    app.state.model.simulation.retained.runs = vec![run].into();
+    app.state.model.simulation.place_shown_run(None);
+    assert!(app.state.model.simulation.select_run(0));
+
+    let read = |app: &mut RSpiceApp| {
+        let (_, nodes) = run_inspector(app, INSPECTOR_DEFAULT_WIDTH, 2400.0);
+        let heading = nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .find(|label| label.starts_with("Saved outputs"))
+            .expect("the section is there")
+            .to_owned();
+        let value = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("output_voltage"))
+            .and_then(|(_, node)| node.value().map(str::to_owned))
+            .expect("the output has a value");
+        (heading, value)
+    };
+    let (heading, value) = read(&mut app);
+    assert!(heading.contains("rload=1k"), "{heading}");
+    assert!(value.starts_with("4.545"), "{value}");
+    assert!(app.state.model.simulation.select_analysis(0));
+    let (heading, value) = read(&mut app);
+    assert!(heading.contains("rload=500"), "{heading}");
+    assert!(value.starts_with("4.167"), "{value}");
+}
+
 /// The inspector's default width on a wide window and its floor in every
 /// window class (`workbench::layout::inspector_width_bounds`).
 pub(crate) const INSPECTOR_DEFAULT_WIDTH: f32 = 312.0;

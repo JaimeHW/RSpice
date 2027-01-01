@@ -55,6 +55,35 @@ fn measure(analyses: &[AnalysisResult], expression: &str) -> FamilyMeasurement {
     evaluate_members(&parse(expression), &members)
 }
 
+/// Points that differ in a design variable alone are told apart by its value.
+#[test]
+fn the_members_of_a_design_variable_sweep_are_named_by_its_values() {
+    use crate::provenance::{AnalysisResultSweptAxis, AnalysisResultSweptValue};
+    let mut family = expanded(&[(0.0, 1.0), (0.0, 1.0)]);
+    for (analysis, value) in family.iter_mut().zip(["500", "1k"]) {
+        let point = AnalysisResultPvtPoint::new("", None, 27.0, None, false)
+            .and_then(|point| {
+                point.with_swept_values(vec![AnalysisResultSweptValue {
+                    axis: AnalysisResultSweptAxis::Parameter,
+                    name: "rload".to_owned(),
+                    value: value.to_owned(),
+                }])
+            })
+            .expect("valid point");
+        let provenance = analysis.provenance.take().expect("a source");
+        analysis.provenance = Some(provenance.with_pvt_point(Some(point)));
+    }
+    let members = family_members(&family[0], &family).expect("an expanded family");
+    let labels: Vec<&str> = members.iter().map(|member| member.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "27 \u{b0}C \u{b7} rload = 500",
+            "27 \u{b0}C \u{b7} rload = 1k"
+        ]
+    );
+}
+
 fn close(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
