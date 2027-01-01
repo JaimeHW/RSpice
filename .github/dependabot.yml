@@ -9,10 +9,27 @@ updates:
       timezone: "America/Chicago"
     open-pull-requests-limit: 10
     groups:
+      # These only build together, so they come as one pull request.
+      egui:
+        patterns:
+          - "egui"
+          - "egui_extras"
+          - "eframe"
       rust-patch-minor:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # egui chooses the renderer and the shaper; RSpice links the same ones, so
+      # these move when egui does.
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "harfrust"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The 3.x crate has only the v3 allocator, which crashed Windows sweeps;
+      # crates/rspice-cli/Cargo.toml says what would let it back.
+      - dependency-name: "mimalloc"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
