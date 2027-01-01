@@ -392,6 +392,32 @@ fn save_to_cloud_saves_what_was_chosen() {
     }
 }
 
+/// The server says who signed in after the window asked for that person's
+/// projects. What it had is forgotten then, and the window asks again.
+#[test]
+fn a_window_asks_again_for_another_person() {
+    let mut list = list_window(facts());
+    list.facts.projects = Known::NotAsked;
+    list.frame(Vec::new());
+    assert_eq!(list.asked(), [Ask::ReadProjects]);
+
+    let mut save = save_window(facts());
+    save.settle();
+    assert_eq!(save.asked(), []);
+    save.facts.projects = Known::NotAsked;
+    save.facts.storage = None;
+    save.frame(Vec::new());
+    assert_eq!(save.asked(), [Ask::ReadProjects]);
+
+    let done = Sending::Done {
+        saved_at: "2026-12-29T14:02:00-06:00".to_owned(),
+    };
+    let mut versions = versions_window(facts_in_cloud(done));
+    versions.facts.versions = Known::NotAsked;
+    versions.frame(Vec::new());
+    assert_eq!(versions.asked(), [Ask::ReadVersions(HERE)]);
+}
+
 #[test]
 fn open_from_cloud_acts_on_the_selected_project() {
     let there = "Headphone amplifier";

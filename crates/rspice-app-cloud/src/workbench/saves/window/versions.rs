@@ -113,6 +113,9 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, windows: &mut Windows) {
         let says = "Sign in to see the versions in the cloud.";
         stays = super::show_signed_out(ctx, desk, &title, says);
     } else {
+        if desk.is_forgotten(&facts.versions) {
+            window.asked_at = None;
+        }
         let asked_at = *window.asked_at.get_or_insert_with(|| {
             desk.asks.push(Ask::ReadVersions(of));
             Instant::now()

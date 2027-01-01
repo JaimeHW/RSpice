@@ -82,6 +82,9 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, windows: &mut Windows) {
         desk.open.open_from_cloud = super::show_signed_out(ctx, desk, TITLE, says);
         return;
     }
+    if desk.is_forgotten(&desk.facts.projects) {
+        window.asked_at = None;
+    }
     let asked_at = *window.asked_at.get_or_insert_with(|| {
         desk.asks.push(Ask::ReadProjects);
         Instant::now()

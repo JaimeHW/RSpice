@@ -50,6 +50,10 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
         desk.open.save_to_cloud = choice == DialogChoice::None;
         return;
     }
+    // The storage comes with the projects.
+    if desk.facts.account == Account::Ready && desk.is_forgotten(&desk.facts.projects) {
+        desk.ask(Ask::ReadProjects);
+    }
     let mut name = form.name.take().unwrap_or_else(|| here.name.clone());
     let each_save = match form.without_results {
         0 => EachSave::WithResults,

@@ -15,7 +15,7 @@ use egui::{Context, Ui};
 use rspice_app_services::services::recent_files::project_folder;
 
 use super::title;
-use super::{Account, Ask, Facts};
+use super::{Account, Ask, Facts, Known};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{LineHeights, RowKey, TableState};
@@ -68,6 +68,12 @@ impl Desk<'_> {
     fn is_busy(&self) -> bool {
         let asked = self.facts.asked.as_ref();
         !self.asks.is_empty() || asked.is_some_and(|asked| asked.failed.is_none())
+    }
+
+    /// Whether nobody asks the server for `list`: another person signed in
+    /// since a window asked for it.
+    fn is_forgotten<T>(&self, list: &Known<T>) -> bool {
+        self.asks.is_empty() && matches!(list, Known::NotAsked)
     }
 
     /// Why the last change did not happen.
