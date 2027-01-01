@@ -1351,7 +1351,7 @@ impl std::error::Error for ProjectIoError {}
 
 impl ProjectIoError {
     /// A project file whose JSON did not read, as `error` says why.
-    fn unreadable_json(error: &serde_json::Error) -> Self {
+    pub(crate) fn unreadable_json(error: &serde_json::Error) -> Self {
         let damage = match error.classify() {
             serde_json::error::Category::Eof => FileDamage::Truncated,
             serde_json::error::Category::Data => FileDamage::Content,

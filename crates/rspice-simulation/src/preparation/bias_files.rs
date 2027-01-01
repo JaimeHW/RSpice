@@ -264,6 +264,26 @@ pub(crate) fn read_loads(
     Ok(Some(DeckBiasLoads { cards, startup }))
 }
 
+/// The files that `deck`'s `.LOADBIAS` cards name, found from the folder of
+/// `file`, the deck's. One that is not there is left out.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn files_read(
+    deck: &str,
+    file: &Path,
+    limits: rspice_core::ResourceLimits,
+) -> Vec<PathBuf> {
+    if !spells_loadbias(deck) {
+        return Vec::new();
+    }
+    let abort = &rspice_core::abort_signal::NoAbort;
+    let Ok(netlist) = crate::netlist_preparation::parse_executable(deck, limits, abort) else {
+        return Vec::new();
+    };
+    (netlist.bias_files.loads.iter())
+        .filter_map(|load| Some(read_beside(&load.path, Some(file), "deck").ok()?.0))
+        .collect()
+}
+
 /// Whether `deck` spells `.LOADBIAS` anywhere, in any case.
 fn spells_loadbias(deck: &str) -> bool {
     deck.as_bytes()

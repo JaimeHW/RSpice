@@ -243,32 +243,7 @@ pub fn seal_deck_hdl_sources_with_preprocessing_limits(
         });
     }
     let deck = DeckContext::read(source, origin, include_search, limits);
-    let mut sites = match &deck.sites {
-        // The parse names every line the run reads, in the engine's order;
-        // the deck's own keep the spelling they were written with.
-        Some(parsed) => parsed
-            .iter()
-            .filter_map(|site| match &site.owner {
-                Some(_) => Some(site.clone()),
-                None => own
-                    .iter()
-                    .find(|(line, _)| *line == site.line)
-                    .map(|(line, directive)| Site {
-                        line: *line,
-                        owner: None,
-                        directive: directive.clone(),
-                    }),
-            })
-            .collect::<Vec<_>>(),
-        None => own
-            .into_iter()
-            .map(|(line, directive)| Site {
-                line,
-                owner: None,
-                directive,
-            })
-            .collect(),
-    };
+    let mut sites = deck.lines_read(own);
     if sites.is_empty() {
         return Ok(SealedDeckHdl {
             source: source.to_owned(),
@@ -347,6 +322,67 @@ pub fn seal_deck_hdl_sources_with_preprocessing_limits(
         dependencies: processor.resolved_dependencies().to_vec(),
         included,
     })
+}
+
+/// The Verilog files that `source` and the files it includes name, each with
+/// the headers it reads, and the files that calls in them read by a name
+/// written out in the call, from the deck's folder. What cannot be read is
+/// left out: the run says what is wrong with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn files_read(
+    source: &str,
+    origin: &Path,
+    include_search: &IncludeSearchChain,
+    limits: ResourceLimits,
+) -> Vec<PathBuf> {
+    let own = deck_hdl_sites(source);
+    if own.is_empty() && !includes_name_hdl_sources(source, Some(origin), include_search, limits) {
+        return Vec::new();
+    }
+    let deck = DeckContext::read(source, Some(origin), include_search, limits);
+    let mut processor = IncludeProcessor::new(origin).with_resource_limits(limits);
+    include_search.apply_to(&mut processor);
+    let mut roots = Vec::new();
+    for mut site in deck.lines_read(own) {
+        let owner = site.owner.clone().unwrap_or_else(|| origin.to_path_buf());
+        site.directive.resolve_include_paths(&owner);
+        if let Ok(read) = read_source(&mut processor, Some(&owner), &site) {
+            let root = closure::HostSource {
+                path: read.resolved_path().to_path_buf(),
+                text: read.source().to_owned(),
+            };
+            let profile = SourceUnderMacros::new(&root.path, &site.directive);
+            roots.push((root, profile));
+        }
+    }
+    // Each file by itself, then all of them in order: a macro of one can
+    // choose what a later one includes.
+    let alone = roots.chunks(1);
+    let together = (roots.len() > 1).then_some(roots.as_slice());
+    let mut named = Vec::new();
+    for unit in alone.chain(together) {
+        let sources = unit
+            .iter()
+            .map(|(root, _)| root.clone())
+            .collect::<Vec<_>>();
+        let read = closure::read_closure(
+            &mut processor,
+            &sources,
+            &unit[0].1,
+            &deck.string_overrides,
+            SourceProviderLimits::UNBOUNDED,
+        );
+        let read = read.map_or(sources, |(read, _)| read);
+        named.extend(
+            read.iter()
+                .flat_map(|source| super::files_read::files_in_calls(&source.text)),
+        );
+    }
+    let folder = origin.parent().unwrap_or(Path::new("."));
+    (processor.resolved_dependencies().iter())
+        .map(|dependency| dependency.resolution().resolved().to_path_buf())
+        .chain(named.into_iter().map(|name| folder.join(name)))
+        .collect()
 }
 
 /// Whether a file the deck includes, or a `.lib` section it selects, writes
@@ -590,6 +626,40 @@ impl DeckContext {
             sites: Some(sites),
             library_map: netlist.options.hdl_libmap.clone(),
             masters,
+        }
+    }
+}
+
+impl DeckContext {
+    /// Every line of the deck and of the files it includes that names a
+    /// source the run reads. `own` are the deck's own lines.
+    fn lines_read(&self, own: Vec<(usize, VerilogAInclude)>) -> Vec<Site> {
+        match &self.sites {
+            // The parse names every line the run reads, in the engine's
+            // order; the deck's own keep the spelling they were written with.
+            Some(parsed) => {
+                parsed
+                    .iter()
+                    .filter_map(|site| match &site.owner {
+                        Some(_) => Some(site.clone()),
+                        None => own.iter().find(|(line, _)| *line == site.line).map(
+                            |(line, directive)| Site {
+                                line: *line,
+                                owner: None,
+                                directive: directive.clone(),
+                            },
+                        ),
+                    })
+                    .collect()
+            }
+            None => own
+                .into_iter()
+                .map(|(line, directive)| Site {
+                    line,
+                    owner: None,
+                    directive,
+                })
+                .collect(),
         }
     }
 }

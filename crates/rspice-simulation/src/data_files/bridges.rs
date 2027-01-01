@@ -53,6 +53,17 @@ pub(super) fn capture(
     Ok(())
 }
 
+/// The path of each bridge file `deck` may use, as it names it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn files_named(
+    deck: &str,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<String>, PreparationError> {
+    let named = discover(deck, limits, abort)?;
+    Ok(named.into_iter().map(|named| named.path).collect())
+}
+
 /// The text of one bridge file and where it was read, or no text for a part
 /// family that has no such file.
 fn read(

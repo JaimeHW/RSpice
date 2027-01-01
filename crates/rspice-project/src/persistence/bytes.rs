@@ -59,6 +59,35 @@ impl ProjectBytes {
     }
 }
 
+/// What the project file `bytes`, read from `file`, holds apart from its
+/// results: they are not read, so nothing is spent on them. For who has to
+/// know what a project is made of without opening it. `variables` are the
+/// path variables that Preferences defines.
+pub fn read_without_results(
+    bytes: &[u8],
+    file: &Path,
+    variables: &std::collections::BTreeMap<String, String>,
+) -> Result<ProjectFile, ProjectIoError> {
+    #[derive(serde::Deserialize)]
+    struct WithoutResults {
+        workspace: crate::ProjectWorkspace,
+        libraries: crate::ProjectLibraries,
+        #[serde(default)]
+        execution_context: Option<crate::ProjectExecutionContext>,
+    }
+    let read: WithoutResults =
+        serde_json::from_slice(bytes).map_err(|error| ProjectIoError::unreadable_json(&error))?;
+    let mut project = ProjectFile::new(read.workspace, read.libraries);
+    project.workspace.project.path = Some(file.to_path_buf());
+    project.execution_context = read.execution_context;
+    if let Some(context) = &mut project.execution_context {
+        context.place_linked_files(file.parent());
+        // A file whose variable names no folder here stays named by it.
+        context.read_path_variables(variables);
+    }
+    Ok(project)
+}
+
 /// A project file read once, a buffer at a time: the digest of every byte
 /// read, and the project parsed from those same bytes as they passed. The
 /// file is never held whole, so its size costs memory only in the project

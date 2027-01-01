@@ -562,6 +562,29 @@ fn may_name_data_files(deck: &str) -> bool {
     })
 }
 
+/// The files that `deck`'s code models, vector cards, N-ports, sources and
+/// automatic bridges name, a relative one from `root`. Whether each is there
+/// is not asked, and a deck that cannot be read names none.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn files_named(deck: &str, root: &Path, limits: ResourceLimits) -> Vec<PathBuf> {
+    let abort = &rspice_core::abort_signal::NoAbort;
+    let models = discover(deck, limits, abort)
+        .map(|named| named.into_iter().map(|named| named.path).collect());
+    let tables = tables::named_tables(deck, limits, abort)
+        .map(|named| named.into_iter().map(|named| named.path).collect());
+    let bridges = bridges::files_named(deck, limits, abort);
+    [models, tables, bridges]
+        .into_iter()
+        .flat_map(|named: Result<Vec<String>, _>| {
+            named.unwrap_or_else(|error| {
+                log::info!("the data files of a netlist could not be found: {error}");
+                Vec::new()
+            })
+        })
+        .map(|named| root.join(named))
+        .collect()
+}
+
 /// The data files `deck`'s code models name, as the engine resolves them
 /// when it solves the deck: without a source path.
 fn discover(
