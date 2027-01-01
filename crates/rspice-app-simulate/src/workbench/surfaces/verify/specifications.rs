@@ -1417,7 +1417,7 @@ fn mark(row: &Row) -> Cell {
         RowStatus::NotDecided => Cell::problem("", Problem::Warning).hint(
             row.undecided
                 .as_deref()
-                .map_or_else(String::new, |why| format!("Not decided: {why}.")),
+                .map_or_else(String::new, rspice_results::cut_short::note),
         ),
         RowStatus::NotMeasured => {
             Cell::empty()

@@ -315,7 +315,7 @@ pub(crate) fn reading_sentence(model: &Model, output: &SavedOutput, test: &str) 
         let reading = reading_text(value.value(), &unit, significant_digits(model));
         return Some(match nominal.open {
             Some(why) => format!(
-                "It reads {reading} on Run {}, which is undecided: {why}.",
+                "It reads {reading} on Run {}, which is not decided: {why}.",
                 run.id
             ),
             None => format!("It reads {reading} on Run {}.", run.id),
@@ -559,7 +559,7 @@ pub(in crate::workbench) fn undecided_cell(
     let text = rspice_results::cut_short::undecided(&reading_text(value, unit, digits));
     Cell::runs(reading_runs(&text, unit))
         .toned(Tone::Caution)
-        .hint(format!("Undecided: {why}."))
+        .hint(rspice_results::cut_short::note(why))
         .sort_by(SortKey::Number(value))
 }
 

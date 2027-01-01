@@ -66,7 +66,7 @@ impl Reading {
         match open {
             Some(why) => Self::Undecided {
                 text: rspice_results::cut_short::undecided(&text),
-                why: format!("Undecided: {why}."),
+                why: rspice_results::cut_short::note(why),
             },
             None => Self::Value(text),
         }
@@ -186,7 +186,7 @@ fn over_points(
             note.push_str(&format!(", {} not run", grouped_count(spread.not_run)));
         }
         if spread.open > 0 {
-            note.push_str(&format!(", {} undecided", grouped_count(spread.open)));
+            note.push_str(&format!(", {} not decided", grouped_count(spread.open)));
         }
     }
     (readings, points, Some(note))
@@ -228,7 +228,7 @@ fn spread_reading(
     hint.push('.');
     if let Some(why) = readings.iter().find_map(PointReading::why_open) {
         hint.push_str(&format!(
-            "\nUndecided at {} of {} points: {why}.",
+            "\nNot decided at {} of {} points: {why}.",
             grouped_count(spread.open),
             grouped_count(readings.len()),
         ));
@@ -1529,8 +1529,8 @@ mod tests {
                 (
                     "vmax",
                     &Reading::Undecided {
-                        text: "undecided \u{b7} 2.000".to_owned(),
-                        why: "Undecided: the transient stopped at 1.2 ms of 5 ms, because its \
+                        text: "not decided \u{b7} 2.000".to_owned(),
+                        why: "Not decided: the transient stopped at 1.2 ms of 5 ms, because its \
                               results had no more room."
                             .to_owned(),
                     }
@@ -1538,7 +1538,7 @@ mod tests {
                 ("t_rise", &Reading::Value("3.000".to_owned())),
             ]
         );
-        assert!(page.tsv().contains("undecided \u{b7} 2.000"));
+        assert!(page.tsv().contains("not decided \u{b7} 2.000"));
     }
 
     /// A netlist's measurement of a run over temperatures is one row of its

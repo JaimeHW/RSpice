@@ -590,7 +590,7 @@ pub(in crate::workbench) fn checks_flow(
     } else if warnings > 0 {
         counted(warnings, "warning")
     } else if undecided > 0 {
-        format!("{undecided} undecided")
+        format!("{undecided} not decided")
     } else {
         counted(total, "check")
     };
@@ -628,7 +628,7 @@ pub(in crate::workbench) fn checks_line(checks: &Checks) -> (String, Option<Prob
         parts.push(counted(warnings, "warning"));
     }
     if undecided > 0 {
-        parts.push(format!("{undecided} undecided"));
+        parts.push(format!("{undecided} not decided"));
     }
     parts.push(counted(total, "check"));
     let problem = if violations > 0 {

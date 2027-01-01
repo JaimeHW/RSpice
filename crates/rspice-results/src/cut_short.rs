@@ -68,12 +68,19 @@ pub fn sentence(reason: &str) -> String {
     })
 }
 
+/// Why a value is not decided, as the line under the pointer says it, from a
+/// [`CutShort::reason`].
+#[must_use]
+pub fn note(reason: &str) -> String {
+    format!("Not decided: {reason}.")
+}
+
 /// `number`, which the run did not go far enough to decide, marked with the
 /// word Verify says of it. The word stands first, so the number keeps its
 /// place in a column set to the right.
 #[must_use]
 pub fn undecided(number: &str) -> String {
-    format!("undecided \u{b7} {number}")
+    format!("not decided \u{b7} {number}")
 }
 
 /// The measurements that end at an event they find: once found, nothing later

@@ -176,7 +176,7 @@ impl SoaRuleVerdictEvidence {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
-            Self::Undecided => "UNDECIDED",
+            Self::Undecided => "NOT DECIDED",
             Self::Warning => "WARNING",
             Self::Violation => "VIOLATION",
             Self::Critical => "CRITICAL",

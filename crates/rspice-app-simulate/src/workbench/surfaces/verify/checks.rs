@@ -377,7 +377,7 @@ pub(crate) fn checks_summary(checks: &Checks) -> Summary {
     let plural =
         |count: usize, word: &str| format!("{count} {word}{}", if count == 1 { "" } else { "s" });
     let warnings = (counts.warnings > 0).then(|| plural(counts.warnings, "warning"));
-    let undecided = (counts.undecided > 0).then(|| format!("{} undecided", counts.undecided));
+    let undecided = (counts.undecided > 0).then(|| format!("{} not decided", counts.undecided));
     let text = if counts.violations == 0 {
         let clean = format!("{}, none violated", plural(counts.total, "check"));
         [Some(clean), warnings, undecided]
@@ -428,7 +428,7 @@ pub(crate) fn status_word(status: CheckStatus) -> &'static str {
     match status {
         CheckStatus::Pass => "Pass",
         CheckStatus::Info => "Info",
-        CheckStatus::Undecided => "Undecided",
+        CheckStatus::Undecided => "Not decided",
         CheckStatus::Warning => "Warning",
         CheckStatus::Error => "Error",
         CheckStatus::Fail => "Fail",

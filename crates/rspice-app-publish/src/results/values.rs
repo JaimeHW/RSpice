@@ -181,7 +181,8 @@ fn unlimited<'a>(
                 why: match (held.range, held.error) {
                     (Some(_), _) => held
                         .open
-                        .map_or_else(String::new, |why| format!("Undecided: {why}.")),
+                        .as_deref()
+                        .map_or_else(String::new, rspice_results::cut_short::note),
                     (None, Some(error)) => error.to_owned(),
                     (None, None) => "The run gave no value.".to_owned(),
                 },
@@ -293,8 +294,8 @@ mod tests {
             [
                 (
                     "vmax",
-                    "undecided \u{b7} 2.000",
-                    "Undecided: the transient stopped at 1.2 ms of 5 ms, because its results had \
+                    "not decided \u{b7} 2.000",
+                    "Not decided: the transient stopped at 1.2 ms of 5 ms, because its results had \
                      no more room.",
                 ),
                 ("t_rise", "3.000", ""),

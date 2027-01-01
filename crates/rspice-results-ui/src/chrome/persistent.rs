@@ -316,7 +316,7 @@ pub fn evidence_bar(
                                     .color(color),
                             );
                             if let Some(why) = &measurement.open {
-                                shown.on_hover_text(format!("Undecided: {why}."));
+                                shown.on_hover_text(rspice_results::cut_short::note(why));
                             }
                             if let Some(family) = &measurement.family {
                                 ui.label(
