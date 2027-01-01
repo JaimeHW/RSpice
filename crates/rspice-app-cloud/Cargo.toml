@@ -26,6 +26,7 @@ rspice-design.workspace = true
 rspice-formats.workspace = true
 rspice-project.workspace = true
 rspice-publication.workspace = true
+rspice-results-store.workspace = true
 rspice-simulation-contract.workspace = true
 egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
@@ -70,11 +71,13 @@ time = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-# The stored cloud session is sealed to the signed-in Windows user (DPAPI).
+# The stored cloud session is sealed to the signed-in Windows user (DPAPI), and
+# the folder that a project arrives in is hidden.
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

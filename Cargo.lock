@@ -5045,6 +5045,7 @@ dependencies = [
  "rspice-formats",
  "rspice-project",
  "rspice-publication",
+ "rspice-results-store",
  "rspice-schematic-editor",
  "rspice-simulation-contract",
  "rustls",

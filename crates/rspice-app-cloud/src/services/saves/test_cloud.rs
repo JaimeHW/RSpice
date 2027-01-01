@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rspice_cloud_client::contract::{
     ArtifactDownload, ArtifactKind, NewerSave, Page, Project, ProjectFileRole, ProjectVersion,
-    ProjectVersionFiles, RenameProjectRequest, RestoreProjectVersionRequest, StorageUse,
-    StoredProjectFile, StoredProjectFilePart,
+    ProjectVersionFiles, RenameProjectRequest, RestoreProjectVersionRequest, StoredProjectFile,
+    StoredProjectFilePart,
 };
 use rspice_cloud_live::Uuid;
 use sha2::{Digest as _, Sha256};
@@ -18,6 +18,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::record::hexadecimal;
+
+mod from_disk;
+mod uploads;
 
 /// The size of a part. The real one is larger.
 const PART: usize = 10_000;
@@ -45,6 +48,7 @@ struct Has {
     /// How many more parts come before the connection is lost in the middle of
     /// one.
     parts_left: Option<usize>,
+    uploads: uploads::Uploads,
 }
 
 struct Saved {
@@ -222,17 +226,27 @@ impl TestCloud {
         if reader.read_line(&mut first).is_err() {
             return;
         }
-        let mut length = 0;
+        let (mut length, mut who, mut key) = (0, String::new(), String::new());
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) <= 2 {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = value.trim().parse().unwrap_or(0);
+            if let Some((name, value)) = line.split_once(':') {
+                let value = value.trim();
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => length = value.parse().unwrap_or(0),
+                    "authorization" => value.clone_into(&mut who),
+                    "idempotency-key" => value.clone_into(&mut key),
+                    _ => {}
+                }
             }
+        }
+        if first.starts_with("PUT")
+            && let Some(bytes) = self.breaks_upload(length)
+        {
+            let _ = reader.read_exact(&mut vec![0; bytes]);
+            return;
         }
         let mut body = vec![0; length];
         if reader.read_exact(&mut body).is_err() || self.has().is_down {
@@ -244,17 +258,35 @@ impl TestCloud {
         let path = target.split('?').next().unwrap_or_default().to_owned();
         let mut stream = reader.into_inner();
         let path: Vec<&str> = path.split('/').skip(1).collect();
+        if let ["part", id] = path[..]
+            && method == "PUT"
+        {
+            let taken = self.take_upload(id.parse().unwrap_or_default(), &body);
+            let (status, checksum) = taken.map_or((400, String::new()), |checksum| (200, checksum));
+            let head = format!(
+                "HTTP/1.1 {status} x\r\ncontent-length: 0\r\nx-amz-checksum-sha256: {checksum}\r\n\
+                 connection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes());
+            return;
+        }
         if let ["part", id] = path[..] {
             self.send_part(&mut stream, id.parse().unwrap_or_default());
             return;
         }
-        let (status, kind, body) = match self.api(&method, &path[2.min(path.len())..], &body) {
+        let path = &path[2.min(path.len())..];
+        let answer = (self.save_route(&method, path, &who, &key, &body))
+            .unwrap_or_else(|| self.api(&method, path, &body));
+        if self.has().is_down {
+            return;
+        }
+        let (status, kind, body) = match answer {
             Ok((status, body)) => (status, "application/json", body),
             Err((status, body)) => (status, "application/problem+json", body),
         };
         let head = format!(
             "HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\
-             connection: close\r\n\r\n",
+             idempotency-replayed: true\r\nconnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(head.as_bytes());
@@ -306,13 +338,7 @@ impl TestCloud {
                 .ok_or_else(missing)
         };
         match (method, path) {
-            ("GET", ["storage"]) => Ok(json(
-                200,
-                &StorageUse {
-                    used_bytes: has.parts.values().map(|part| part.len() as u64).sum(),
-                    limit_bytes: 1_000_000_000,
-                },
-            )),
+            ("GET", ["storage"]) => Ok(json(200, &has.storage())),
             ("GET", ["projects"]) => Ok(json(
                 200,
                 &Page {
@@ -327,6 +353,7 @@ impl TestCloud {
             ("DELETE", ["projects", id]) => {
                 let at = find(&has, id)?;
                 has.projects.remove(at);
+                has.delete_unused();
                 Ok((204, Vec::new()))
             }
             (_, ["projects", id]) => {
@@ -397,9 +424,13 @@ impl TestCloud {
     }
 
     fn download(&self, id: Uuid, bytes: &[u8]) -> ArtifactDownload {
-        let (date, _) = now();
-        let expires =
-            OffsetDateTime::now_utc().replace_nanosecond(0).unwrap() + time::Duration::seconds(300);
+        let (download_url, download_expires_at) = signed(
+            &format!("{}part/{id}", self.url()),
+            "host",
+            "&response-cache-control=private%2C%20no-store&\
+             response-content-disposition=attachment&\
+             response-content-type=application%2Foctet-stream",
+        );
         ArtifactDownload {
             artifact_id: id,
             kind: ArtifactKind::ProjectFile,
@@ -407,25 +438,37 @@ impl TestCloud {
             content_type: "application/octet-stream".to_owned(),
             content_length: bytes.len() as u64,
             content_sha256: digest(bytes),
-            download_url: format!(
-                "http://{}/part/{id}?X-Amz-Algorithm=AWS4-HMAC-SHA256&\
-                 X-Amz-Credential=TESTACCESS%2F{}%2Fauto%2Fs3%2Faws4_request&X-Amz-Date={date}&\
-                 X-Amz-Expires=300&X-Amz-SignedHeaders=host&\
-                 response-cache-control=private%2C%20no-store&\
-                 response-content-disposition=attachment&\
-                 response-content-type=application%2Foctet-stream&X-Amz-Signature={}",
-                self.address,
-                &date[..8],
-                "a".repeat(64),
-            ),
-            download_expires_at: expires.format(&Rfc3339).expect("the time can be written"),
+            download_url,
+            download_expires_at,
         }
     }
 }
 
+/// `address` as the storage hands it out, with the names of the signed headers
+/// and more to ask for, and until when it is good.
+fn signed(address: &str, headers: &str, more: &str) -> (String, String) {
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let (date, _) = written(now);
+    let url = format!(
+        "{address}?X-Amz-Algorithm=AWS4-HMAC-SHA256&\
+         X-Amz-Credential=TESTACCESS%2F{}%2Fauto%2Fs3%2Faws4_request&X-Amz-Date={date}&\
+         X-Amz-Expires=300&X-Amz-SignedHeaders={headers}{more}&X-Amz-Signature={}",
+        &date[..8],
+        "a".repeat(64),
+    );
+    let until = now + time::Duration::seconds(300);
+    (
+        url,
+        until.format(&Rfc3339).expect("the time can be written"),
+    )
+}
+
 /// The time as an address has it, and as the server writes it.
 fn now() -> (String, String) {
-    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    written(OffsetDateTime::now_utc().replace_nanosecond(0).unwrap())
+}
+
+fn written(now: OffsetDateTime) -> (String, String) {
     let date = format!(
         "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
         now.year(),

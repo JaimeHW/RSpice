@@ -8,11 +8,14 @@
 //! Without a record nothing is lost: the files are compared with those of the
 //! newest version instead.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rspice_cloud_client::contract::{ProjectFile, ProjectFilePart, ProjectFileRole};
+use rspice_cloud_client::contract::{
+    ProjectFile, ProjectFilePart, ProjectFileRole, ProjectVersionFiles,
+};
 use rspice_cloud_live::Uuid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -49,10 +52,20 @@ pub struct Record {
     /// cloud (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsent: Option<String>,
+    /// The versions that the server was asked to make since `version`, and
+    /// whose answer never came. One that is in the cloud is this computer's
+    /// own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<Unanswered>,
     /// Files that were read, so that one that did not change since is not
     /// read again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<ReadFile>,
+    /// The files with results that the project names and that were not saved in
+    /// the cloud with the version that was taken last. They are on another
+    /// computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results_elsewhere: Vec<String>,
 }
 
 /// A version of a project in the cloud, as this computer knows it.
@@ -70,6 +83,16 @@ pub struct KnownVersion {
     pub design: Option<ContentDigest>,
 }
 
+/// A version that the server may have made or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unanswered {
+    /// The parts of its project file. No two versions have the same ones.
+    pub project_file: Vec<ProjectFilePart>,
+    /// The same as in [`KnownVersion`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<ContentDigest>,
+}
+
 /// A file on this computer as it was when it was read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadFile {
@@ -81,11 +104,55 @@ pub struct ReadFile {
 }
 
 impl Record {
+    /// What is known at first of `file` as the project `project` of `account`.
+    pub fn new(project: Uuid, account: Uuid, file: PathBuf, name: String) -> Self {
+        Self {
+            project,
+            account,
+            file,
+            name,
+            each_save: EachSave::default(),
+            version: None,
+            unsent: None,
+            unanswered: Vec::new(),
+            read: Vec::new(),
+            results_elsewhere: Vec::new(),
+        }
+    }
+
     /// The place of a file of a version on this computer.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn path_of(&self, role: ProjectFileRole, name: &str) -> PathBuf {
         path_of(&self.file, role, name)
     }
+}
+
+/// The files of a version of the cloud, as a request names them.
+pub fn files_of(version: &ProjectVersionFiles) -> Vec<ProjectFile> {
+    (version.files.iter())
+        .map(|file| ProjectFile {
+            role: file.role,
+            name: file.name.clone(),
+            parts: (file.parts.iter())
+                .map(|part| ProjectFilePart {
+                    sha256: part.sha256.clone(),
+                    size_bytes: part.size_bytes,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Whether two versions consist of the same files.
+pub fn same_files(one: &[ProjectFile], other: &[ProjectFile]) -> bool {
+    one.len() == other.len() && (one.iter()).all(|file| (other.iter()).any(|other| file == other))
+}
+
+/// The parts of the project file among `files`.
+pub fn project_file(files: &[ProjectFile]) -> &[ProjectFilePart] {
+    (files.iter())
+        .find(|file| file.role == ProjectFileRole::Project)
+        .map_or(&[], |file| &file.parts)
 }
 
 /// Where a file of the project in `project_file` belongs. The server and
@@ -112,6 +179,9 @@ pub struct Records {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<PathBuf>,
     changes: Arc<AtomicU64>,
+    /// Held while a record is changed. A Save that is sent does that beside
+    /// the window.
+    changing: Arc<Mutex<()>>,
 }
 
 impl Default for Records {
@@ -127,11 +197,13 @@ impl Default for Records {
             Self {
                 folder,
                 changes: Arc::default(),
+                changing: Arc::default(),
             }
         }
         #[cfg(target_arch = "wasm32")]
         Self {
             changes: Arc::default(),
+            changing: Arc::default(),
         }
     }
 }
@@ -143,6 +215,7 @@ impl Records {
         Self {
             folder: Some(folder),
             changes: Arc::default(),
+            changing: Arc::default(),
         }
     }
 
@@ -184,8 +257,44 @@ impl Records {
         records
     }
 
+    /// The files with results that a project here names and only another
+    /// computer has.
+    pub fn results_elsewhere(&self) -> HashSet<String> {
+        (self.all().into_iter())
+            .flat_map(|record| record.results_elsewhere)
+            .collect()
+    }
+
+    /// Change what is known of `file` as the project `project` of `account`,
+    /// also when it was moved meanwhile. Nothing happens once it is forgotten.
+    pub fn change(
+        &self,
+        file: &Path,
+        project: Uuid,
+        account: Uuid,
+        change: impl FnOnce(&mut Record),
+    ) {
+        let _held = self.hold();
+        let is_it = |record: &Record| record.project == project && record.account == account;
+        let known = (self.read_key(&key(file)).filter(is_it))
+            .or_else(|| self.of_account(account).into_iter().find(is_it));
+        if let Some(mut record) = known {
+            change(&mut record);
+            let _ = self.put(&record);
+        }
+    }
+
     /// Keep `record` in place of what was known of its file. Never half of it.
     pub fn write(&self, record: &Record) -> Result<(), String> {
+        let _held = self.hold();
+        self.put(record)
+    }
+
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn put(&self, record: &Record) -> Result<(), String> {
         let text = serde_json::to_string(record).map_err(|error| error.to_string())?;
         let written = self.write_key(&key(&record.file), &text);
         if let Err(error) = &written {
@@ -321,10 +430,6 @@ mod tests {
 
     fn record(file: &Path, project: u128) -> Record {
         Record {
-            project: Uuid::from_u128(project),
-            account: Uuid::from_u128(7),
-            file: file.to_path_buf(),
-            name: "Buck converter".to_owned(),
             each_save: EachSave::WithoutResults,
             version: Some(KnownVersion {
                 number: 3,
@@ -339,8 +444,12 @@ mod tests {
                 }],
                 design: None,
             }),
-            unsent: None,
-            read: Vec::new(),
+            ..Record::new(
+                Uuid::from_u128(project),
+                Uuid::from_u128(7),
+                file.to_path_buf(),
+                "Buck converter".to_owned(),
+            )
         }
     }
 
