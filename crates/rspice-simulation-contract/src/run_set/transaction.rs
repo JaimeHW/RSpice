@@ -11,6 +11,7 @@ use super::{
     RunSetComposition, RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetDimensionKind,
     RunSetState, RunSetTargets,
 };
+use crate::plan_model::PLAN_LINE_CHARACTERS;
 
 /// A command against a run set.
 #[derive(Debug, Clone, PartialEq)]
@@ -265,9 +266,6 @@ impl RunSetAction {
         }
     }
 }
-
-/// The longest line the plan keeps as the description of a change to it.
-const PLAN_LINE_CHARACTERS: usize = 512;
 
 /// Whether the plan keeps `line` as a change's description: one line, no
 /// longer than it holds.

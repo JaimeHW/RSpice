@@ -2104,7 +2104,10 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, ids: &[De
     let listed = names.join(", ");
     let detail = match names.len() {
         1 => format!("Removed design variable {listed}."),
-        _ => format!("Removed design variables {listed}."),
+        count => named_or_counted(
+            format!("Removed design variables {listed}."),
+            format!("Removed {count} design variables."),
+        ),
     };
     let ids = ids.to_vec();
     let outcome = if ids.iter().any(|id| is_shared(cx.model, *id)) {
@@ -2742,7 +2745,10 @@ fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text:
     }
     let count = added.len() + changed.len();
     let noun = if count == 1 { "variable" } else { "variables" };
-    let detail = format!("Pasted {count} {noun}: {}.", said.join("; "));
+    let detail = named_or_counted(
+        format!("Pasted {count} {noun}: {}.", said.join("; ")),
+        format!("Pasted {count} {noun}."),
+    );
     if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
         edits.into_iter().try_for_each(|edit| match edit {
             Edit::Add(variable) => workspace.content.add_design_variable(plan_id, variable),
@@ -2759,6 +2765,17 @@ fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text:
     if !refused.is_empty() {
         cx.model
             .report_warning("Some variables not pasted", refused.join(" "));
+    }
+}
+
+/// `named`, a change that names every variable it made, or `counted` where
+/// those names make it longer than the test's log keeps.
+fn named_or_counted(named: String, counted: String) -> String {
+    let kept = rspice_simulation_contract::plan_model::PLAN_LINE_CHARACTERS;
+    if named.chars().count() > kept {
+        counted
+    } else {
+        named
     }
 }
 

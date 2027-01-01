@@ -291,7 +291,6 @@ pub enum AnalysisPlanError {
         kind: AnalysisKind,
         reason: String,
     },
-    InvalidConfigurationChangeDetail,
     Revision(RevisionError),
     InvalidPlan(Vec<AnalysisPlanIssue>),
 }
@@ -403,9 +402,6 @@ impl fmt::Display for AnalysisPlanError {
                 "{} cannot run at those points: {reason}",
                 kind.label()
             ),
-            Self::InvalidConfigurationChangeDetail => {
-                formatter.write_str("That change cannot be described in one line of the log.")
-            }
             Self::Revision(_) => formatter.write_str("This test cannot take another change."),
             Self::InvalidPlan(issues) => {
                 let Some(first) = issues.first() else {

@@ -27,6 +27,24 @@ use crate::plan_dependency::{
 pub use crate::plan_diagnostics::{AnalysisPlanError, AnalysisPlanIssue};
 use crate::pss_draft::PssDialogState;
 
+/// The longest line a test keeps as the description of a change to it.
+pub const PLAN_LINE_CHARACTERS: usize = 512;
+
+/// `detail` as the test keeps it: one line, shortened where it is longer than
+/// a line holds. A change is never refused for how it is described.
+fn log_line(detail: &str) -> String {
+    let line = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= PLAN_LINE_CHARACTERS {
+        return line;
+    }
+    let mut kept = line
+        .chars()
+        .take(PLAN_LINE_CHARACTERS - 1)
+        .collect::<String>();
+    kept.push('\u{2026}');
+    kept
+}
+
 pub use crate::plan_dependency::AnalysisDependency;
 
 #[derive(Default)]
@@ -919,16 +937,7 @@ impl SimulationPlan {
         detail: impl Into<String>,
         change: impl FnOnce(&mut Self, ObjectRevision),
     ) -> Result<SimulationPlanConfigurationReceipt, AnalysisPlanError> {
-        let detail = detail.into();
-        let detail = detail.trim();
-        if detail.is_empty()
-            || detail.chars().count() > 512
-            || detail
-                .chars()
-                .any(|character| matches!(character, '\r' | '\n'))
-        {
-            return Err(AnalysisPlanError::InvalidConfigurationChangeDetail);
-        }
+        let detail = log_line(&detail.into());
         if let Some(instance) = self
             .instances
             .iter()
@@ -947,7 +956,7 @@ impl SimulationPlan {
         let receipt = SimulationPlanConfigurationReceipt {
             source_revision,
             committed_revision,
-            detail: detail.to_owned(),
+            detail,
         };
         candidate.ensure_structurally_valid()?;
         *self = candidate;

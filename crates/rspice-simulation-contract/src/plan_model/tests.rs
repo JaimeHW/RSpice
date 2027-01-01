@@ -724,14 +724,17 @@ fn a_plan_with_no_reading_change_stores_none() {
 }
 
 #[test]
-fn invalid_configuration_detail_is_atomic() {
+fn a_change_is_logged_on_one_line_however_long_its_description() {
     let mut plan = SimulationPlan::new();
-    let before = snapshot(&plan);
-    assert_eq!(
-        plan.commit_configuration_change("line one\nline two"),
-        Err(AnalysisPlanError::InvalidConfigurationChangeDetail)
-    );
-    assert_eq!(snapshot(&plan), before);
+    let receipt = plan
+        .commit_configuration_change(" line one\r\nline two\n")
+        .expect("the change is made");
+    assert_eq!(receipt.detail(), "line one line two");
+    let receipt = plan
+        .commit_configuration_change("x".repeat(PLAN_LINE_CHARACTERS + 1))
+        .expect("the change is made");
+    assert_eq!(receipt.detail().chars().count(), PLAN_LINE_CHARACTERS);
+    assert!(receipt.detail().ends_with("x\u{2026}"));
 }
 
 #[test]

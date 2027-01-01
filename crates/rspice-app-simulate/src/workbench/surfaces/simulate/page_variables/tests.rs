@@ -905,6 +905,31 @@ fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_
     assert_eq!(stored(&other, "W1").expression, "2u");
 }
 
+/// Two hundred variables paste, and are deleted, in one step each; the log
+/// counts them where their names do not fit its line.
+#[test]
+fn a_list_of_two_hundred_variables_pastes_and_deletes_in_one_step() {
+    let (mut harness, plan_id) = seeded(&[("W1", "2u")]);
+    let mut text = "Name\tValue\n".to_owned();
+    for index in 0..200 {
+        text.push_str(&format!("load_{index}\t{index}k\n"));
+    }
+    paste_rows(&mut harness.cx(), plan_id, &text);
+    assert_eq!(names(&harness, plan_id).len(), 201);
+
+    let pasted = variables(&harness.model, plan_id)
+        .iter()
+        .filter(|variable| variable.name != "W1")
+        .map(|variable| variable.id)
+        .collect::<Vec<_>>();
+    delete(&mut harness.cx(), plan_id, &pasted);
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id).len(), 201);
+    harness.model.undo_simulation_setup();
+    assert_eq!(names(&harness, plan_id), ["W1"]);
+}
+
 #[test]
 fn copy_on_a_row_outside_the_selection_selects_it_alone() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);
