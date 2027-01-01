@@ -591,6 +591,26 @@ impl BuiltinVerilogADevices {
             .any(|device| device.kind.discontinuity_rising())
     }
 
+    /// Explicit integration tolerances are sparse. A catalog with no
+    /// enabled controlled operators compiles away the entire walk.
+    #[doc(hidden)]
+    #[inline]
+    pub fn integration_truncation_limit(
+        &self,
+    ) -> Option<(&str, rspice_veriloga_runtime::IntegrationBound)> {
+        if !builtins::GeneratedBuiltinKind::HAS_INTEGRATION_CONTROLS {
+            return None;
+        }
+        self.devices
+            .get()
+            .iter()
+            .filter_map(|device| {
+                let bound = device.kind.integration_truncation_limit()?;
+                Some((device.instance_name.as_str(), bound))
+            })
+            .min_by(|a, b| a.1.estimate.limit.total_cmp(&b.1.estimate.limit))
+    }
+
     /// Tightest active generated `$bound_step` request, including zero.
     #[doc(hidden)]
     pub fn transient_step_bound(&self) -> Result<Option<Value>, String> {

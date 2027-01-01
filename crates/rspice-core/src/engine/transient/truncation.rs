@@ -50,6 +50,25 @@ impl StateControl {
         sites
     }
 
+    /// Only called when the normal candidate rejection policy cannot
+    /// enforce the result (a fixed grid, an iteration controller or a floor).
+    pub(super) fn unmet_integration_bound<'a>(
+        &self,
+        circuit: &'a crate::circuit::CircuitData,
+        dt: Value,
+    ) -> Option<(&'a str, rspice_veriloga_runtime::IntegrationBound)> {
+        let (instance, solved) = match *self {
+            Self::Analog { device, slot: None } => (circuit.veriloga_devices().get(device)?, None),
+            Self::Mixed { host, slot: None } => {
+                let host = &circuit.mixed_signal_hosts[host];
+                (host.analog_device(), Some(host.solved_step()?))
+            }
+            _ => return None,
+        };
+        let bound = instance.integration_truncation_limit(solved, dt)?;
+        (bound.estimate.error > bound.tolerance).then_some((&instance.name, bound))
+    }
+
     pub(super) fn limit(
         &self,
         circuit: &crate::circuit::CircuitData,

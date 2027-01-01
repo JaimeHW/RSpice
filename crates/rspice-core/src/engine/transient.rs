@@ -6821,6 +6821,8 @@ impl Engine {
         );
         #[cfg(feature = "veriloga")]
         let state_controls = truncation::StateControl::collect(&circuit);
+        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+        let mut warned_locked_integration = false;
         let transient_lte_reltol = self.transient_lte_reltol();
         let transient_lte_abstol = self.transient_lte_abstol();
         // The explicit RBI current is an algebraic conditioning variable;
@@ -13195,6 +13197,14 @@ impl Engine {
                     .reduce(Value::min);
                 Self::min_truncation_limit(non_charge_truncation_limit, limit)
             };
+            #[cfg(feature = "veriloga-builtins-base")]
+            let non_charge_truncation_limit = Self::min_truncation_limit(
+                non_charge_truncation_limit,
+                circuit
+                    .generated_veriloga_devices()
+                    .integration_truncation_limit()
+                    .map(|(_, bound)| bound.estimate.limit),
+            );
             let candidate_truncation_limit =
                 Self::min_truncation_limit(device_truncation_limit, non_charge_truncation_limit);
             total_trunc_nanos += truncation_phase_start.elapsed().as_nanos();
@@ -13242,16 +13252,69 @@ impl Engine {
                 continue;
             }
 
-            if !xyce_iteration_error_control
-                && !candidate_model_discontinuity
-                && locked_grid.is_none()
-                && let Some(limit) = candidate_truncation_limit
-                && Self::should_retry_ngspice_charge_truncation(limit, dt)
+            // An explicit Verilog-A tolerance still applies with an
+            // iteration-based controller. A locked replay must preserve its
+            // exact grid, so explain the first bound the grid cannot honor.
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+            let unmet_integration = || {
+                #[cfg(feature = "veriloga")]
+                let bound = state_controls
+                    .iter()
+                    .filter_map(|site| site.unmet_integration_bound(&circuit, dt))
+                    .min_by(|a, b| a.1.estimate.limit.total_cmp(&b.1.estimate.limit));
+                #[cfg(not(feature = "veriloga"))]
+                let bound = None;
+                #[cfg(feature = "veriloga-builtins-base")]
+                let bound = circuit
+                    .generated_veriloga_devices()
+                    .integration_truncation_limit()
+                    .filter(|(_, bound)| bound.estimate.error > bound.tolerance)
+                    .into_iter()
+                    .chain(bound)
+                    .min_by(|a, b| a.1.estimate.limit.total_cmp(&b.1.estimate.limit));
+                bound
+            };
+            let candidate_retry = candidate_truncation_limit.filter(|&limit| {
+                !candidate_model_discontinuity
+                    && Self::should_retry_ngspice_charge_truncation(limit, dt)
+            });
+            #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+            if !warned_locked_integration
+                && locked_grid.is_some()
+                && candidate_retry.is_some()
+                && let Some((name, bound)) = unmet_integration()
             {
+                log::warn!(
+                    "Locked time grid leaves an unmet Verilog-A integration bound on '{name}' at t={step_time:e} s, step {dt:e} s, {bound}"
+                );
+                warned_locked_integration = true;
+            }
+            let retry_limit = if locked_grid.is_some() || candidate_retry.is_none() {
+                None
+            } else if xyce_iteration_error_control {
+                #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+                {
+                    unmet_integration().map(|(_, bound)| bound.estimate.limit)
+                }
+                #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
+                {
+                    None
+                }
+            } else {
+                candidate_retry
+            };
+            if let Some(limit) = retry_limit {
                 let retry_dt = limit.clamp(timestep.hard_min_dt(), max_step);
                 let can_shrink = retry_dt < dt * 0.999;
                 let retry_budget_available = retry_count < MAX_RETRIES;
                 if !can_shrink || !retry_budget_available {
+                    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+                    if let Some((name, bound)) = unmet_integration() {
+                        return Err(SimulationError::Circuit(format!(
+                            "Cannot meet Verilog-A integration bound on '{name}' at t={step_time:e} s, step {dt:e} s, minimum step {:e} s, retries {retry_count}, {bound}",
+                            timestep.hard_min_dt()
+                        )));
+                    }
                     log::debug!(
                         "Candidate truncation reached minimum retry step at t={:.6e}, dt={:.3e}, limit={:.3e}, retry_count={}; accepting converged solution",
                         t,

@@ -626,3 +626,216 @@ fn a_run_says_once_that_a_nested_ddt_left_the_trapezoid() {
         "{told:?}"
     );
 }
+
+/// Keep the integration method, maximum step, startup, stimulus and global
+/// budget fixed. Only the operator operand may cause a different trajectory.
+/// With BE on [0,1], ddt(t²) misses 2t by h and idt(t) misses the integral
+/// over a step by h²/2. The wrapped case crosses one period near t=0.5.
+#[test]
+fn explicit_integration_bounds_control_steps_and_reduce_solution_error() {
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let cases: [(&str, &str, fn(f64) -> f64); 5] = [
+        ("rate", "ddt($abstime*$abstime", |t| 2. * t),
+        ("area", "idt($abstime,0,0", |t| 0.5 * t * t),
+        ("phase", "idtmod($abstime,0.875,1,0", |t| {
+            (0.875 + 0.5 * t * t).fract()
+        }),
+        ("feedback", "idt(1-V(p,n),0,0", |t| 1. - (-t).exp()),
+        ("sine", "idt(sin(6.283185307179586*$abstime),0,0", |t| {
+            (1. - (2. * PI * t).cos()) / (2. * PI)
+        }),
+    ];
+    for (name, expression, exact) in cases {
+        let folder = Fixture::new(name);
+        let solve = |variant: &str, operand: &str| {
+            let model = format!("bound_{name}_{variant}");
+            let line = write(
+                &folder,
+                &model,
+                "p,n",
+                "",
+                &format!("I(p,n)<+ -{expression}{operand});"),
+            );
+            let deck = format!("local integration\nR1 p 0 1\nX1 p 0 {model}\n{line}.end\n");
+            let config = SimulationConfig {
+                integration_method: IntegrationMethod::BackwardEuler,
+                transient_lte_reltol: Some(0.05),
+                transient_lte_abstol: Some(10.0),
+                transient_trtol: Some(1e6),
+                transient_initial_timestep: Some(1e-3),
+                max_timestep: 0.125,
+                ..Default::default()
+            };
+            let engine = Engine::new(config);
+            let trace = engine
+                .run_tran(&Netlist::parse(&deck).unwrap(), 1., 0.125)
+                .unwrap();
+            if name == "rate" {
+                // BE on this one-ohm load yields the step's charge increment.
+                let charge: f64 = trace
+                    .time
+                    .windows(2)
+                    .zip(node(&trace, "p").iter().skip(1))
+                    .map(|(pair, &rate)| (pair[1] - pair[0]) * rate)
+                    .sum();
+                assert!(
+                    (charge - 1.).abs() < 1e-10,
+                    "{variant}: delivered {charge} C"
+                );
+            }
+            let error = peak(trace.time.iter().zip(node(&trace, "p")).map(|(&t, &v)| {
+                let delta = v - exact(t);
+                if name == "phase" {
+                    delta - delta.round()
+                } else {
+                    delta
+                }
+            }));
+            (
+                trace.time,
+                error,
+                engine.convergence_quality().lte_rejections,
+            )
+        };
+        let (plain, plain_error, _) = solve("omitted", "");
+        let (loose, loose_error, _) = solve("loose", ",10");
+        let (tight, tight_error, rejects) = solve("tight", ",0.0025");
+        assert_eq!(
+            plain, loose,
+            "{name}: global and loose controls must be nonbinding"
+        );
+        assert_eq!(plain_error, loose_error);
+        let details = format!(
+            "{name}: errors {loose_error:e} -> {tight_error:e}, steps {} -> {}, rejects {rejects}",
+            loose.len(),
+            tight.len()
+        );
+        assert!(tight.len() > 2 * loose.len(), "{details}");
+        assert!(
+            tight_error < 0.003 && tight_error < loose_error / 4.,
+            "{details}"
+        );
+        if name == "rate" || name == "area" {
+            let ceiling = if name == "rate" { 0.0025 } else { 0.005 };
+            assert!(
+                tight
+                    .windows(2)
+                    .all(|pair| pair[1] - pair[0] <= ceiling + 1e-12),
+                "{details}"
+            );
+        }
+    }
+}
+
+#[test]
+fn locked_replay_reports_an_unmet_explicit_operator_bound_once() {
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let folder = Fixture::new("integration_locked");
+    let grid = [0., 0.125, 0.25, 0.5, 0.75, 1.];
+    let solve = |model: &str, operand: &str| {
+        let line = write(
+            &folder,
+            model,
+            "p,n",
+            "",
+            &format!("I(p,n)<+ -idt($abstime,0,0{operand});"),
+        );
+        let deck = format!("locked integration\nR1 p 0 1\nX1 p 0 {model}\n{line}.end\n");
+        let netlist = Netlist::parse(&deck).unwrap();
+        let engine = Engine::new(SimulationConfig {
+            integration_method: IntegrationMethod::BackwardEuler,
+            transient_lte_abstol: Some(10.0),
+            locked_time_grid: Some(std::sync::Arc::new(grid.to_vec())),
+            ..Default::default()
+        });
+        let (trace, lines) = lines_logged(log::LevelFilter::Warn, || {
+            engine.run_tran(&netlist, 1., 0.25).unwrap()
+        });
+        let messages: Vec<_> = lines
+            .into_iter()
+            .filter(|line| line.contains("unmet Verilog-A integration bound"))
+            .collect();
+        assert_eq!(trace.time, grid);
+        (trace, messages)
+    };
+    let (plain, no_control) = solve("uncontrolled", "");
+    assert!(no_control.is_empty(), "{no_control:?}");
+    let (controlled, diagnostic) = solve("controlled", ",1e-5");
+    assert_eq!(diagnostic.len(), 1, "{diagnostic:?}");
+    let message = &diagnostic[0];
+    assert!(
+        message.contains("idt slot")
+            && message.contains("estimated input error")
+            && message.contains("1e-5")
+            && message.contains("suggested step"),
+        "{message}"
+    );
+    assert_eq!(node(&controlled, "p"), node(&plain, "p"));
+}
+
+#[test]
+fn impossible_explicit_integration_bounds_name_the_limited_site() {
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let folder = Fixture::new("integration_floor");
+    let line = write(
+        &folder,
+        "floor",
+        "p,n",
+        "",
+        "I(p,n)<+ -idt($abstime,0,0,1e-50);",
+    );
+    let deck = format!("impossible integration\nR1 p 0 1\nX1 p 0 floor\n{line}.end\n");
+    let engine = Engine::new(SimulationConfig {
+        integration_method: IntegrationMethod::BackwardEuler,
+        transient_initial_timestep: Some(1e-3),
+        transient_lte_abstol: Some(10.0),
+        ..Default::default()
+    });
+    let error = engine
+        .run_tran(&Netlist::parse(&deck).unwrap(), 1., 0.25)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Cannot meet Verilog-A integration bound")
+            && error.contains("minimum step")
+            && error.contains("idt slot 0 tolerance 1e-50")
+            && error.contains("estimated input error")
+            && error.contains("suggested step"),
+        "{error}"
+    );
+    assert!(engine.convergence_quality().lte_rejections > 0, "{error}");
+}
+
+#[test]
+fn explicit_integration_bounds_survive_iteration_based_step_control() {
+    use rspice_core::engine::SpiceDialect;
+    use rspice_core::numerics::integration::{IntegrationMethod, TransientErrorControl};
+    let folder = Fixture::new("integration_iterations");
+    let line = write(
+        &folder,
+        "iterations",
+        "p,n",
+        "",
+        "I(p,n)<+ -idt($abstime,0,0,0.0025);",
+    );
+    let deck = format!("iteration control\nR1 p 0 1\nX1 p 0 iterations\n{line}.end\n");
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Xyce,
+        integration_method: IntegrationMethod::BackwardEuler,
+        transient_error_control: TransientErrorControl::NonlinearIterations,
+        transient_initial_timestep: Some(0.125),
+        max_timestep: 0.125,
+        ..Default::default()
+    });
+    let trace = engine
+        .run_tran(&Netlist::parse(&deck).unwrap(), 1., 0.125)
+        .unwrap();
+    assert_eq!(trace.time.last(), Some(&1.));
+    assert!(
+        trace
+            .time
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] <= 0.005 + 1e-12)
+    );
+    assert!((node(&trace, "p").last().unwrap() - 0.5).abs() <= 0.0025 + 1e-12);
+}
