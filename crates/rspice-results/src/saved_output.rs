@@ -261,6 +261,19 @@ pub struct SavedOutputReceipt {
     pub status: SavedOutputMaterializationStatus,
 }
 
+/// How the largest value of `expression` is written, as the example of a
+/// measurement of it: `max(V(out))`. A long expression is left out.
+#[must_use]
+pub fn peak_of(expression: &str) -> String {
+    const SHORT: usize = 40;
+    let expression = expression.trim();
+    if expression.chars().count() > SHORT {
+        "max(\u{2026})".to_owned()
+    } else {
+        format!("max({expression})")
+    }
+}
+
 impl SavedOutputReceipt {
     /// How to label a retained scalar with no requested display unit.
     /// Only historical scalars may fall back to reading their expression.

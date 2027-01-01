@@ -488,7 +488,8 @@ fn a_goal_that_cannot_be_measured_is_refused_saying_why() {
     let said = format!("{:?}", state.model.notices);
     assert!(
         said.contains("Optimization stopped")
-            && said.contains("The first candidate has no cost: vtran is a waveform"),
+            && said.contains("The first candidate has no cost: vtran is a waveform")
+            && said.contains("for example max(V(out))"),
         "{said}"
     );
 }

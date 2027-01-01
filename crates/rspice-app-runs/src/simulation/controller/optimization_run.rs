@@ -543,7 +543,11 @@ fn reading(run: &SimulationRun, output: SavedOutputId, name: &str) -> Result<f64
                 }
                 _ => {
                     reason.get_or_insert_with(|| {
-                        format!("{name} is a waveform, not one number; a goal needs a measurement")
+                        format!(
+                            "{name} is a waveform, not one number; a goal needs a measurement, \
+                             for example {}",
+                            rspice_results::saved_output::peak_of(&receipt.source_expression)
+                        )
                     });
                 }
             }

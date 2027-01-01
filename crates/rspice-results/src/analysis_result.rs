@@ -861,9 +861,11 @@ fn no_value_reason(receipt: &crate::saved_output::SavedOutputReceipt) -> Option<
         SavedOutputMaterializationStatus::Unavailable { reason } => Some(reason.trim().to_owned()),
         SavedOutputMaterializationStatus::Materialized { .. }
         | SavedOutputMaterializationStatus::MaterializedDcFamily { .. }
-        | SavedOutputMaterializationStatus::Deferred => {
-            Some(format!("{} is a waveform, not one number", receipt.name))
-        }
+        | SavedOutputMaterializationStatus::Deferred => Some(format!(
+            "{} is a waveform, not one number; measure it, for example {}",
+            receipt.name,
+            crate::saved_output::peak_of(&receipt.source_expression)
+        )),
     }
 }
 

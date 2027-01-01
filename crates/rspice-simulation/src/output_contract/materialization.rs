@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(evidence.value, None);
         assert_eq!(
             evidence.failure.as_deref(),
-            Some("vout is a waveform, not one number")
+            Some("vout is a waveform, not one number; measure it, for example max(V(out))")
         );
     }
 }
