@@ -79,6 +79,44 @@ fn inspector_words(harness: &mut Harness) -> Vec<String> {
     words
 }
 
+/// After a Monte Carlo run the panel counts the trials the yield counts. The
+/// nominal point the run solved beside them is judged too, and stands on a
+/// line of its own.
+#[test]
+fn the_trials_in_bound_are_those_of_the_yield() {
+    let mut harness = harness_with_gain();
+    crate::workbench::surfaces::verify::raster::seed_monte_carlo_after_the_nominal_point(
+        &mut harness.model,
+    );
+    harness.state.selected_specification = Some("gain".to_owned());
+
+    let sheet = harness
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    let counted = sheet.rows[0]
+        .statistics
+        .as_ref()
+        .and_then(|statistics| statistics.yield_count)
+        .expect("the trials have a yield");
+    assert_eq!((counted.passing, counted.total), (37, 40));
+
+    let words = inspector_words(&mut harness);
+    for (name, value) in [
+        ("Trials", "40"),
+        ("In bound", "37 of 40 trials"),
+        ("Nominal point", "Inside its limit"),
+    ] {
+        assert!(
+            words
+                .windows(2)
+                .any(|pair| pair[0] == name && pair[1] == value),
+            "{name} reads {value}: {words:?}"
+        );
+    }
+}
+
 /// Change the selected specification's draft as `edit` does and commit it,
 /// as the inspector does when a field lets go of the keyboard; then commit
 /// the same draft again, which changes nothing.

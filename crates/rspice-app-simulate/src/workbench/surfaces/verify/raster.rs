@@ -427,13 +427,24 @@ fn campaign_of(seed: u64, trials: Vec<Vec<(&str, &str, Option<f64>)>>) -> Analys
 /// own, and the plan's 40 dB gain floor, judged as the frame judges them.
 /// Trials 8, 20 and 32 are under the floor.
 pub fn seed_monte_carlo(model: &mut Model) {
+    seed_gain_trials(model, false);
+}
+
+/// [`seed_monte_carlo`] by a run that solved the nominal point first, as a
+/// run does unless its setup leaves that out. It holds the floor there.
+pub fn seed_monte_carlo_after_the_nominal_point(model: &mut Model) {
+    seed_gain_trials(model, true);
+}
+
+fn seed_gain_trials(model: &mut Model, nominal_first: bool) {
     let gain = |number: u64| match number {
+        0 => 41.0,
         8 => 39.2,
         20 => 39.7,
         32 => 38.9,
         _ => 40.4 + ((number - 1) % 9) as f64 * 0.35,
     };
-    seed_plan_trials(model, &[(AnalysisKind::Ac, "gain", &gain)]);
+    seed_plan_trials(model, nominal_first, &[(AnalysisKind::Ac, "gain", &gain)]);
     set_limits(model, vec![limit("gain", Some(40.0), None, "dB")]);
     model
         .simulation
@@ -451,6 +462,7 @@ pub fn seed_monte_carlo_in_two_analyses(model: &mut Model) {
     let bandwidth = |number: u64| 1.2e6 + ((number - 1) % 5) as f64 * 0.05e6;
     seed_plan_trials(
         model,
+        false,
         &[
             (AnalysisKind::OperatingPoint, "idd", &idd),
             (AnalysisKind::Ac, "gain", &gain),
@@ -479,7 +491,9 @@ type Measured<'a> = (AnalysisKind, &'a str, &'a dyn Fn(u64) -> f64);
 /// each solving one analysis of the plan per kind `measured` names, as Run
 /// seals them: a task of its own at a point of its own. Each analysis
 /// measures the measurements its kind is paired with, `value(trial)` each.
-fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
+/// The nominal point comes before them, as trial 0, where `nominal_first`.
+fn seed_plan_trials(model: &mut Model, nominal_first: bool, measured: &[Measured<'_>]) {
+    let solves = u64::from(!nominal_first)..=40;
     let plan = model
         .sim_setup
         .stable_analysis_plan_mut()
@@ -497,12 +511,14 @@ fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
             .expect("a derivation role is a non-empty literal")
     };
     let solved = |kind: AnalysisKind, source: AnalysisInstanceId, number: u64| {
-        let point = crate::state::AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, false)
-            .expect("a finite point")
-            .with_trial(Some(rspice_results::provenance::AnalysisResultTrial {
-                number,
-                seed: MONTE_CARLO_SEED,
-            }));
+        let trial = (number > 0).then_some(rspice_results::provenance::AnalysisResultTrial {
+            number,
+            seed: MONTE_CARLO_SEED,
+        });
+        let point =
+            crate::state::AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, number == 0)
+                .expect("a finite point")
+                .with_trial(trial);
         let (analysis_type, label) = match kind {
             AnalysisKind::OperatingPoint => (AnalysisType::DcOp, "Operating point"),
             _ => (AnalysisType::Ac, "AC"),
@@ -527,7 +543,8 @@ fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
             .collect();
         analysis
     };
-    let tasks = (1..=40)
+    let tasks = solves
+        .clone()
         .flat_map(|number| {
             kinds.iter().map(move |(kind, source)| {
                 let tag = kind.canonical_kind().tag();
@@ -543,7 +560,7 @@ fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
         })
         .collect();
     let mut run = sealed_run_of(3, plan_id, tasks);
-    for number in 1..=40 {
+    for number in solves {
         for (kind, source) in &kinds {
             run.add_analysis(solved(*kind, *source, number));
         }

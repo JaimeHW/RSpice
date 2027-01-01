@@ -540,15 +540,45 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
         let _ = property_row(ui, "Trials", &trials);
     }
     // The status above already says whether the limit held; what the verdict
-    // adds is how many of the values it judged were in bound, or, with none,
-    // why there were none; for one that is not decided the status says it.
-    if let Some(verdict) = &row.verdict {
+    // adds is how many of the trials or of the values it judged were in
+    // bound, or, with none, why there were none; for one that is not decided
+    // the status says it.
+    let trials = row
+        .statistics
+        .as_ref()
+        .and_then(|statistics| statistics.yield_count);
+    if let Some(trials) = trials {
+        let _ = property_row(
+            ui,
+            "In bound",
+            &format!(
+                "{} of {} trials",
+                grouped_count(trials.passing),
+                grouped_count(trials.total)
+            ),
+        );
+        // The nominal point is solved beside the trials and judged too, but
+        // is no trial: the yield leaves it out.
+        let nominal = row.nominal.as_ref().and_then(|cell| match cell.status {
+            CellStatus::Pass | CellStatus::Near => Some("Inside its limit"),
+            CellStatus::Fail => Some("Outside its limit"),
+            CellStatus::Error => Some("The measurement failed"),
+            CellStatus::Excluded | CellStatus::Absent | CellStatus::NotRun => None,
+        });
+        if let Some(words) = nominal {
+            let _ = property_row(ui, "Nominal point", words);
+        }
+    } else if let Some(verdict) = &row.verdict {
         let count = verdict.evidence_count();
         if count > 0 {
             let _ = property_row(
                 ui,
                 "In bound",
-                &format!("{} of {count}", verdict.passing_evidence_count()),
+                &format!(
+                    "{} of {count} {}",
+                    verdict.passing_evidence_count(),
+                    if count == 1 { "value" } else { "values" }
+                ),
             );
         } else if row.undecided.is_none() {
             let words = match verdict.status() {
