@@ -49,6 +49,7 @@ mod swept_rows;
 mod symbol_context;
 mod table_files;
 mod touchstone_files;
+mod variable_uses;
 mod veriloga_compile;
 mod veriloga_compile_log;
 mod veriloga_interface;
@@ -217,6 +218,9 @@ pub struct Model {
     /// The open test with the numbers its analyses' fields give, worked out
     /// again only when the test, a variable or a note moves.
     field_values_memo: field_values::FieldValuesMemo,
+    /// Where the tests read each variable of the open one, read again only
+    /// when a test moves.
+    variable_uses_memo: variable_uses::VariableUsesMemo,
     /// The sections a run reads together that define one card two ways, as
     /// last read, and what they were read from. Runtime only.
     section_clashes_memo: section_clashes::SectionClashesMemo,

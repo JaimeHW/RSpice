@@ -55,6 +55,7 @@ impl Model {
             sections_in_effect_memo: Default::default(),
             nominal_memo: Default::default(),
             swept_rows_memo: Default::default(),
+            variable_uses_memo: Default::default(),
             field_values_memo: Default::default(),
             section_clashes_memo: Default::default(),
             shared_names_memo: Default::default(),

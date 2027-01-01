@@ -31,6 +31,7 @@ use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
 use rspice_simulation_contract::run_set::{
     AxisTarget, RunSetAction, RunSetDimensionKind, RunSetState, dispatch_for_plan,
 };
+use rspice_simulation_contract::variable_uses::VariableUses;
 use rspice_vocabulary::text_validation::validate_parameter_name;
 
 use crate::product::{DesignVariableId, SimulationPlanId};
@@ -262,8 +263,8 @@ struct View {
         Vec<DesignVariable>,
         usize,
     )>,
-    /// What the design names, when it resolves: the rows' other source.
-    uses: Option<Arc<DesignParameterUses>>,
+    /// What the design and the tests read: the rows' other source.
+    uses: Uses,
     /// The variables listed, a row each: the shared ones first (one the test
     /// sets itself as the test's own record), then the test's own others.
     listed: Vec<DesignVariable>,
@@ -285,6 +286,26 @@ struct View {
     revision: u64,
 }
 
+/// What reads the variables: the parts and notes of the design, where it
+/// resolves, and the tests.
+#[derive(Debug, Clone, Default)]
+struct Uses {
+    design: Option<Arc<DesignParameterUses>>,
+    test: Arc<VariableUses>,
+}
+
+impl Uses {
+    /// Whether `other` says what this reading says.
+    fn is(&self, other: &Self) -> bool {
+        let same_design = match (&self.design, &other.design) {
+            (Some(held), Some(design)) => Arc::ptr_eq(held, design),
+            (None, None) => true,
+            _ => false,
+        };
+        same_design && (Arc::ptr_eq(&self.test, &other.test) || self.test == other.test)
+    }
+}
+
 impl View {
     /// Make the rows again when anything they are made from changed. True
     /// when they were made again.
@@ -294,19 +315,14 @@ impl View {
         variables: &[DesignVariable],
         shared: &[DesignVariable],
         digits: usize,
-        uses: Option<Arc<DesignParameterUses>>,
+        uses: Uses,
     ) -> bool {
-        let same_design = match (&self.uses, &uses) {
-            (Some(held), Some(uses)) => Arc::ptr_eq(held, uses),
-            (None, None) => true,
-            _ => false,
-        };
         if let Some((held_plan, held, held_shared, held_digits)) = &self.source
             && *held_plan == plan_id
             && *held_digits == digits
             && held.as_slice() == variables
             && held_shared.as_slice() == shared
-            && same_design
+            && self.uses.is(&uses)
         {
             return false;
         }
@@ -320,7 +336,7 @@ impl View {
             .enumerate()
             .map(|(index, variable)| (variable.id, index))
             .collect::<std::collections::HashMap<_, _>>();
-        self.awaiting = uses.as_deref().map_or_else(Vec::new, |uses| {
+        self.awaiting = uses.design.as_deref().map_or_else(Vec::new, |uses| {
             uses.names()
                 .filter(|name| effective.named(name).is_none())
                 .map(str::to_owned)
@@ -331,17 +347,13 @@ impl View {
             .iter()
             .map(|(variable, set_aside)| {
                 let resolved = at.get(&variable.id).and_then(|at| resolution.value(*at));
-                let mut cells = row_cells(variable, resolved, digits, uses.as_deref());
+                let mut cells = row_cells(variable, resolved, digits, &uses);
                 if let Some(set_aside) = set_aside {
                     cells[Col::Value.index()] = overridden_cell(set_aside, variable);
                 }
                 cells
             })
-            .chain(
-                self.awaiting
-                    .iter()
-                    .map(|name| awaiting_cells(name, uses.as_deref())),
-            )
+            .chain(self.awaiting.iter().map(|name| awaiting_cells(name, &uses)))
             .collect();
         self.keys = listed
             .iter()
@@ -559,7 +571,7 @@ fn new_row_cells(adding: &NewRow) -> Vec<Cell> {
 
 /// The cells of a name the design uses and no variable defines: the cross,
 /// its name, an empty value to type, and what it wants in Resolved.
-fn awaiting_cells(name: &str, uses: Option<&DesignParameterUses>) -> Vec<Cell> {
+fn awaiting_cells(name: &str, uses: &Uses) -> Vec<Cell> {
     vec![
         Cell::problem("", Problem::Failure)
             .hint("Not defined by this test")
@@ -580,7 +592,7 @@ fn row_cells(
     variable: &DesignVariable,
     resolved: Option<&Result<f64, Unresolved>>,
     digits: usize,
-    uses: Option<&DesignParameterUses>,
+    uses: &Uses,
 ) -> Vec<Cell> {
     let mark = mark_cell(resolved);
     let resolved = match resolved {
@@ -624,33 +636,40 @@ fn row_cells(
     ]
 }
 
-/// How many places in the design read `name`, with the places on hover. None
-/// is muted, which is how an unused variable shows; with no resolved design
-/// the cell is empty rather than a count nobody took.
-fn uses_cell(uses: Option<&DesignParameterUses>, name: &str) -> Cell {
-    let Some(uses) = uses else {
-        return Cell::absent();
+/// How many places read `name`, on the drawings and in the tests, with the
+/// places on hover. None is muted, which is how an unused variable shows. With
+/// no resolved design only the tests' places are known: a name none of them
+/// reads has an empty cell rather than a count nobody took.
+fn uses_cell(uses: &Uses, name: &str) -> Cell {
+    let tests = uses.test.places(name);
+    let drawn = match &uses.design {
+        Some(design) => design.places(name),
+        None if tests.is_empty() => return Cell::absent(),
+        None => &[],
     };
-    let places = uses.places(name);
-    let count = u32::try_from(places.len()).unwrap_or(u32::MAX);
+    let count = u32::try_from(drawn.len() + tests.len()).unwrap_or(u32::MAX);
     let cell = if count == 0 {
         Cell::faint("0")
     } else {
         Cell::number(count.to_string())
     };
-    cell.sort_by(SortKey::Number(f64::from(count)))
-        .hint(uses_hint(places))
+    let mut hint = uses_hint(drawn, tests);
+    if uses.design.is_none() {
+        hint.push_str(". The design does not resolve, so its parts are not counted.");
+    }
+    cell.sort_by(SortKey::Number(f64::from(count))).hint(hint)
 }
 
 /// The places a name is read, as the hover over its count lists them:
-/// `R3 value, M1 W, /XA/M2 W`.
-fn uses_hint(places: &[ParameterUse]) -> String {
-    if places.is_empty() {
-        return "Nothing in the design uses it".to_owned();
+/// `R3 value, M1 W, /XA/M2 W, Transient Stop time`.
+fn uses_hint(drawn: &[ParameterUse], tests: &[String]) -> String {
+    if drawn.is_empty() && tests.is_empty() {
+        return "Nothing uses it".to_owned();
     }
-    places
+    drawn
         .iter()
         .map(|place| place.place.as_str())
+        .chain(tests.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -902,13 +921,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         // A sheet the picker has finished reading opens the import.
         super::variable_import::poll_pending_import(ui.ctx(), cx, plan_id);
         let digits = significant_digits(cx.model);
-        let uses = design_parameter_uses(
-            &cx.model.library_manager,
-            &cx.model.workspace,
-            cx.model.sim_setup.design(),
-            &cx.model.schematic,
-            &cx.model.test_stimuli(),
-        );
+        let uses = Uses {
+            design: design_parameter_uses(
+                &cx.model.library_manager,
+                &cx.model.workspace,
+                cx.model.sim_setup.design(),
+                &cx.model.schematic,
+                &cx.model.test_stimuli(),
+            ),
+            test: cx.model.variable_uses(),
+        };
         cx.state.variables.view.refresh(
             plan_id,
             variables(cx.model, plan_id),
@@ -2400,6 +2422,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     let used = page
         .view
         .uses
+        .design
         .as_deref()
         .is_some_and(|uses| !uses.places(&name).is_empty());
     let stored = match row {
@@ -2806,6 +2829,7 @@ fn find_refusal(cx: &Cx<'_, SimulateFeature>, name: &str) -> Option<String> {
         .variables
         .view
         .uses
+        .design
         .as_deref()
         .map(|uses| uses.places(name))
         .unwrap_or_default();
@@ -2819,7 +2843,7 @@ fn find_refusal(cx: &Cx<'_, SimulateFeature>, name: &str) -> Option<String> {
 }
 
 fn find_in_design(cx: &mut Cx<'_, SimulateFeature>, name: &str) {
-    let Some(uses) = cx.state.variables.view.uses.clone() else {
+    let Some(uses) = cx.state.variables.view.uses.design.clone() else {
         return;
     };
     let places = uses.places(name);
