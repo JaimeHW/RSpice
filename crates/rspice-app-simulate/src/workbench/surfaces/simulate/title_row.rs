@@ -8,7 +8,8 @@ use egui::RichText;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
 use rspice_ui_kit::panels::elide_text;
 use rspice_ui_kit::widgets::{
-    PageBar, select, select_value_width, select_width, select_with_response,
+    PageBar, bar_actions, bar_button, select, select_value_width, select_width,
+    select_with_response,
 };
 
 /// The band of the plan's run held because it needs more memory than the
@@ -112,6 +113,15 @@ fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     }
 }
 
+/// One of the buttons this bar itself gives a page.
+#[derive(Clone, Copy)]
+enum PageVerb {
+    /// The page's own action, by its label.
+    Act(&'static str),
+    Duplicate,
+    Remove,
+}
+
 /// The bar every Simulate page opens with: the test's name, the cell it
 /// simulates and the configuration it runs it in; the page's own action; then, at
 /// the right end, the plot under the Analyses page and the test's newest run,
@@ -192,31 +202,27 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                 }
             };
             picked = configuration_select(ui, &choices);
-            // Each page's buttons are its own controls, not the ones in that
-            // place on the page before: Remove here and the Variables page's
-            // Import… would otherwise be one control to egui.
-            let own = |ui: &mut Ui, label: &str, unavailable: Option<&str>| {
-                ui.push_id(label, |ui| {
-                    Button::new(label)
-                        .unavailable(unavailable)
-                        .show(ui)
-                        .clicked()
-                })
-                .inner
-            };
-            if let Some((label, _)) = action {
+            let mut verbs = Vec::new();
+            verbs.extend(action.map(|(label, _)| PageVerb::Act(label)));
+            if page == SimulationPage::Analyses {
+                verbs.extend([PageVerb::Duplicate, PageVerb::Remove]);
+            }
+            if !verbs.is_empty() {
                 let spent =
                     page == SimulationPage::Solver && !page_solver::resets_anything(cx.model);
-                acted = own(
-                    ui,
-                    label,
-                    spent.then_some("Every option is already at its default."),
-                );
-            }
-            if page == SimulationPage::Analyses {
+                let spent = spent.then_some("Every option is already at its default.");
                 let unchosen = selection.is_empty().then_some("Select an analysis first.");
-                duplicate = own(ui, "Duplicate", unchosen);
-                remove = own(ui, "Remove", unchosen);
+                // Each page's buttons are its own controls, not the ones in
+                // that place on the page before.
+                let own = ("page actions", page);
+                bar_actions(ui, own, &verbs, |ui, verb, place| {
+                    let (label, unavailable, pressed) = match verb {
+                        PageVerb::Act(label) => (label, spent, &mut acted),
+                        PageVerb::Duplicate => ("Duplicate", unchosen, &mut duplicate),
+                        PageVerb::Remove => ("Remove", unchosen, &mut remove),
+                    };
+                    *pressed |= bar_button(ui, place, label, unavailable).clicked();
+                });
             }
             if page == SimulationPage::Variables {
                 variables = Some(page_variables::bar(ui, cx));

@@ -25,7 +25,7 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, LineHeights, RowKey, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, MenuRowReason, Problem};
+use crate::ui::widgets::{ActionPlace, MenuRowReason, Problem, bar_actions, bar_button};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::{
@@ -414,11 +414,6 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
     let locked = files_locked(cx.model);
-    let add = Button::new("Add file\u{2026}")
-        .unavailable(locked)
-        .show(ui)
-        .on_hover_text("Add model files to the project; a run reads them in list order.")
-        .clicked();
     let unmoved = |step: Step, end: &str| {
         if let Some(locked) = locked {
             Some(locked.to_owned())
@@ -428,25 +423,13 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             unmoved(&selected, count, step, end)
         }
     };
-    let up = Button::new("Move up")
-        .unavailable(unmoved(Step::Up, "top"))
-        .show(ui)
-        .clicked();
-    let down = Button::new("Move down")
-        .unavailable(unmoved(Step::Down, "bottom"))
-        .show(ui)
-        .clicked();
-    let remove = Button::new("Remove")
-        .unavailable(if let Some(locked) = locked {
-            Some(locked.to_owned())
-        } else if selected.is_empty() {
-            Some("Select a model file first.".to_owned())
-        } else {
-            removal_refusal(cx.model, &selected)
-        })
-        .show(ui)
-        .on_hover_text("Remove the selected files from the project.")
-        .clicked();
+    let unremovable = if let Some(locked) = locked {
+        Some(locked.to_owned())
+    } else if selected.is_empty() {
+        Some("Select a model file first.".to_owned())
+    } else {
+        removal_refusal(cx.model, &selected)
+    };
     // With no row selected, Locate… looks for the first file not found, so
     // a file that moved is located without finding its row first.
     let missing = match selected.as_slice() {
@@ -473,19 +456,43 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         },
         None => "Point the selected row at its file where it is now.".to_owned(),
     };
-    let locate = Button::new("Locate\u{2026}")
-        .unavailable(unlocatable)
-        .show(ui)
-        .on_hover_text(hover)
-        .clicked()
-        .then_some(one)
-        .flatten();
+    let actions = [
+        (
+            "Add file\u{2026}",
+            locked.map(str::to_owned),
+            "Add model files to the project; a run reads them in list order.",
+        ),
+        ("Move up", unmoved(Step::Up, "top"), ""),
+        ("Move down", unmoved(Step::Down, "bottom"), ""),
+        (
+            "Remove",
+            unremovable,
+            "Remove the selected files from the project.",
+        ),
+        ("Locate\u{2026}", unlocatable, hover.as_str()),
+    ];
+    let mut pressed = [false; 5];
+    bar_actions(
+        ui,
+        "models actions",
+        &[0_usize, 1, 2, 3, 4],
+        |ui, action, place| {
+            let (label, refusal, hover) = &actions[action];
+            let button = bar_button(ui, place, label, refusal.as_deref());
+            let button = match place {
+                ActionPlace::Bar if !hover.is_empty() => button.on_hover_text(*hover),
+                _ => button,
+            };
+            pressed[action] |= button.clicked();
+        },
+    );
+    let [add, up, down, remove, locate] = pressed;
     BarPresses {
         add,
         up,
         down,
         remove,
-        locate,
+        locate: locate.then_some(one).flatten(),
     }
 }
 

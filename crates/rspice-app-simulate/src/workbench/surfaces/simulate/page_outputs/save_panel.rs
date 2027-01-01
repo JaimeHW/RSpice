@@ -68,55 +68,95 @@ const METER_WIDTH: f32 = 96.0;
 /// The widest the Blocks table grows before it scrolls inside the panel.
 const BLOCK_ROWS_SHOWN: f32 = 7.0;
 
-/// The bar's Save button and, while it is open, its panel. Returns the
-/// choice made in the panel this frame.
-pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
-    let policy = cx.model.sim_setup.save_policy;
-    let rules = super::check::plan_payload(cx.model)
-        .map(|payload| payload.save_blocks.clone())
-        .unwrap_or_default();
-    let estimate = save_estimate(cx.model, cx.handles.run_controller);
-    let room = room(cx.model, results_drive(ui, cx.model));
-    let over = estimate
-        .as_deref()
-        .map_or(OverLimit::No, |estimate| estimate.against(&room));
-    let response = Button::new(save_label(&policy, &rules, over))
-        .menu()
-        .warn(over != OverLimit::No)
-        .show(ui)
-        .on_hover_text(save_hover(&policy));
-    let shown = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH).show(
-        ui,
-        &response,
-        |ui| size_strip(ui, estimate.as_deref(), &room),
-        |ui| {
-            let mut choice = None;
-            signals(ui, &policy, &rules, estimate.as_deref(), &mut choice);
-            if cx.model.design_holds_hdl() {
-                digital_signals(ui, &policy, &mut choice);
-            }
-            if let Some(estimate) = estimate.as_deref() {
-                blocks(ui, &policy, &rules, estimate, &mut choice);
-            }
-            waveforms(ui, &policy, &mut choice);
-            storage(ui, cx.model, &mut choice);
-            choice
-        },
-        |ui| {
-            let mut choice = None;
-            footer(ui, &mut choice);
-            choice
-        },
-    );
-    if let Some(((), body, footer)) = &shown
-        && matches!(
-            body.as_ref().or(footer.as_ref()),
-            Some(SaveChoice::RestoreDefaults | SaveChoice::KeptPoints(_))
-        )
-    {
-        forget_refusals(ui.ctx());
+/// The bar's Save button and what it and its panel read this frame.
+pub(super) struct SaveMenu {
+    policy: SimulationSavePolicy,
+    rules: Vec<SaveBlockRule>,
+    estimate: Option<Arc<SaveEstimate>>,
+    room: Room,
+    over: OverLimit,
+}
+
+impl SaveMenu {
+    pub(super) fn of(ui: &Ui, cx: &Cx<'_, SimulateFeature>) -> Self {
+        let estimate = save_estimate(cx.model, cx.handles.run_controller);
+        let room = room(cx.model, results_drive(ui, cx.model));
+        let over = estimate
+            .as_deref()
+            .map_or(OverLimit::No, |estimate| estimate.against(&room));
+        Self {
+            policy: cx.model.sim_setup.save_policy,
+            rules: super::check::plan_payload(cx.model)
+                .map(|payload| payload.save_blocks.clone())
+                .unwrap_or_default(),
+            estimate,
+            room,
+            over,
+        }
     }
-    shown.and_then(|((), body, footer)| body.or(footer))
+
+    fn label(&self) -> &'static str {
+        save_label(&self.policy, &self.rules, self.over)
+    }
+
+    /// The width the button takes on the bar.
+    pub(super) fn width(&self, ui: &Ui) -> f32 {
+        let warned = self.over != OverLimit::No;
+        Button::new(self.label())
+            .menu()
+            .warn(warned)
+            .measured_width(ui)
+    }
+
+    /// Draw the button and, while it is open, its panel. Returns the choice
+    /// made in the panel this frame.
+    pub(super) fn show(self, ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SaveChoice> {
+        let label = self.label();
+        let Self {
+            policy,
+            rules,
+            estimate,
+            room,
+            over,
+        } = self;
+        let response = Button::new(label)
+            .menu()
+            .warn(over != OverLimit::No)
+            .show(ui)
+            .on_hover_text(save_hover(&policy));
+        let shown = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH).show(
+            ui,
+            &response,
+            |ui| size_strip(ui, estimate.as_deref(), &room),
+            |ui| {
+                let mut choice = None;
+                signals(ui, &policy, &rules, estimate.as_deref(), &mut choice);
+                if cx.model.design_holds_hdl() {
+                    digital_signals(ui, &policy, &mut choice);
+                }
+                if let Some(estimate) = estimate.as_deref() {
+                    blocks(ui, &policy, &rules, estimate, &mut choice);
+                }
+                waveforms(ui, &policy, &mut choice);
+                storage(ui, cx.model, &mut choice);
+                choice
+            },
+            |ui| {
+                let mut choice = None;
+                footer(ui, &mut choice);
+                choice
+            },
+        );
+        if let Some(((), body, footer)) = &shown
+            && matches!(
+                body.as_ref().or(footer.as_ref()),
+                Some(SaveChoice::RestoreDefaults | SaveChoice::KeptPoints(_))
+            )
+        {
+            forget_refusals(ui.ctx());
+        }
+        shown.and_then(|((), body, footer)| body.or(footer))
+    }
 }
 
 /// How long a reading of the results drive's free space stands: the panel

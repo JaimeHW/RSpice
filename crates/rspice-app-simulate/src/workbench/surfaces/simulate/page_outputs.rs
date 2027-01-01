@@ -44,7 +44,10 @@ use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
     TableState, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter};
+use crate::ui::widgets::{
+    ActionPlace, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter, bar_actions,
+    bar_actions_least, bar_button,
+};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::ShowSavedOutput;
 use crate::workbench::simulate::SimulateFeature;
@@ -356,19 +359,36 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui, &mut query)
         .changed()
         .then_some(query);
-    let add = Button::new("Add output")
-        .unavailable((!plan).then_some(NO_PLAN))
-        .show(ui)
-        .clicked();
-    let pick = Button::new("Pick on schematic")
-        .unavailable((!plan).then_some(NO_PLAN))
-        .show(ui)
-        .on_hover_text(
-            "Each wire or pin you click on the schematic adds its voltage, and each part its \
-             current, until you press Escape",
-        )
-        .clicked();
-    let save = save_panel::save_button(ui, cx);
+    let no_plan = (!plan).then_some(NO_PLAN);
+    // The Save menu opens a panel of its own, so it stays on the bar, and the
+    // buttons before it fold where the bar has no room for them.
+    let menu = save_panel::SaveMenu::of(ui, cx);
+    let room = ui.available_width() - menu.width(ui) - ui.spacing().item_spacing.x;
+    let (mut add, mut pick) = (false, false);
+    ui.allocate_ui_with_layout(
+        egui::vec2(room.max(bar_actions_least(ui)), ui.available_height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let verbs = [
+                ("Add output", ""),
+                (
+                    "Pick on schematic",
+                    "Each wire or pin you click on the schematic adds its voltage, and each \
+                     part its current, until you press Escape",
+                ),
+            ];
+            bar_actions(ui, "outputs actions", &[0_usize, 1], |ui, verb, place| {
+                let (label, hover) = verbs[verb];
+                let button = bar_button(ui, place, label, no_plan);
+                let button = match place {
+                    ActionPlace::Bar if !hover.is_empty() => button.on_hover_text(hover),
+                    _ => button,
+                };
+                *[&mut add, &mut pick][verb] |= button.clicked();
+            });
+        },
+    );
+    let save = menu.show(ui, cx);
     BarPresses {
         filter,
         add,
