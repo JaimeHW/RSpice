@@ -369,7 +369,10 @@ impl SchematicIdentity {
                 document.design_notes[index].id = replacement;
             }
         }
-        document.design_notes.retain(|note| note.validate().is_ok());
+        for note in &mut document.design_notes {
+            note.settle_text();
+        }
+        document.design_notes.retain(|note| !note.text.is_empty());
 
         for index in 0..document.documentation_shapes.len() {
             let id = document.documentation_shapes[index].id;
@@ -532,6 +535,75 @@ mod tests {
             },
             None,
         )
+    }
+
+    /// A note read from a file keeps its text whatever its lines hold, its
+    /// ends trimmed and its line ends one kind; only a blank one goes. The
+    /// check of the drawing names the line the netlist cannot take.
+    #[test]
+    fn a_directive_note_with_a_line_the_run_refuses_keeps_its_text() {
+        use crate::drc::{DrcLocation, DrcViolationType};
+        use crate::schematic::design_note::{DesignNote, DesignNoteKind};
+
+        let note = |id, text: &str| DesignNote {
+            text: text.to_owned(),
+            ..DesignNote::new(
+                id,
+                Point::new(40, 80),
+                DesignNoteKind::SpiceDirective,
+                ".param a=1",
+            )
+            .expect("a directive note")
+        };
+        let mut document = SchematicDocument {
+            design_notes: vec![
+                note(1, "* start\r\n.tran 1u 1m\r\n"),
+                note(2, "+ b=2"),
+                note(3, ".param c=3\n"),
+                note(4, " \n"),
+            ],
+            ..SchematicDocument::default()
+        };
+
+        SchematicIdentity::default().repair_document(&mut document);
+
+        let kept = document
+            .design_notes
+            .iter()
+            .map(|note| (note.id, note.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [(1, "* start\n.tran 1u 1m"), (2, "+ b=2"), (3, ".param c=3")]
+        );
+        let libraries = crate::library::LibraryCatalog::default();
+        let views =
+            std::collections::HashMap::from([("work/top/schematic".to_owned(), document.clone())]);
+        let checked = crate::drc::run_live_check(
+            &document,
+            &rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic"),
+            &crate::hierarchy::HierarchySource::from_workspace(&libraries, &views),
+            &crate::drc::DrcConfig::default(),
+        );
+        let refused = checked
+            .errors()
+            .iter()
+            .filter(|finding| finding.violation_type == DrcViolationType::RefusedDirective)
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(
+            refused[0].starts_with("SPICE directive, line 2: "),
+            "{refused:?}"
+        );
+        assert!(
+            refused[1].starts_with("SPICE directive, line 1: "),
+            "{refused:?}"
+        );
+        assert!(checked.errors().iter().all(|finding| {
+            finding.violation_type != DrcViolationType::RefusedDirective
+                || finding.location == DrcLocation::Point { x: 40.0, y: 80.0 }
+        }));
     }
 
     /// Place R1 and R2, rename R2 to R10, then place eight more: the

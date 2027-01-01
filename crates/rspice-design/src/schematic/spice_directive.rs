@@ -20,6 +20,8 @@ pub enum DirectiveRefusal {
     Sweep,
     /// `.end`, which would end the netlist at the note.
     End,
+    /// A `+` line with no line of the note above it to continue.
+    Continuation,
 }
 
 /// A line of a directive note the netlist cannot take.
@@ -56,6 +58,9 @@ impl RefusedDirectiveLine {
                 "{keyword} is a sweep, and the test owns sweeps: set it in Simulate ▸ Corners & sweeps"
             ),
             DirectiveRefusal::End => "the netlist would end at this .end: delete it".to_owned(),
+            DirectiveRefusal::Continuation => {
+                "a + line continues the line above it, and this note has none".to_owned()
+            }
         }
     }
 }
@@ -134,8 +139,22 @@ pub fn refused_directive_lines(text: &str) -> Vec<RefusedDirectiveLine> {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    // The first card of the note, which a `+` cannot start: there it would carry on whatever the
+    // netlist holds above the note.
+    let first = lines.iter().position(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with(['*', ';'])
+    });
     (lines.iter().enumerate())
         .filter_map(|(index, line)| {
+            if first == Some(index) && line.trim_start().starts_with('+') {
+                return Some(RefusedDirectiveLine {
+                    line: index + 1,
+                    keyword: "+".to_owned(),
+                    card: line.trim().to_owned(),
+                    refusal: DirectiveRefusal::Continuation,
+                });
+            }
             let keyword = directive_keyword(line)?;
             let refusal = if keyword == ".end" {
                 DirectiveRefusal::End
@@ -208,6 +227,17 @@ mod tests {
             refused[1].to_string(),
             "Line 5: .step is a sweep, and the test owns sweeps: set it in Simulate ▸ Corners & sweeps"
         );
+    }
+
+    #[test]
+    fn a_note_cannot_start_with_a_continuation() {
+        let refused = refused_directive_lines("* load\n\n + m=2\n.param r=1k\n+ c=1n");
+        assert_eq!(
+            refused.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["Line 3: a + line continues the line above it, and this note has none"]
+        );
+        assert!(!refused[0].adds_to_plan());
+        assert_eq!(refused_directive_lines(".model d d is=1f\n+ n=1.1"), []);
     }
 
     #[test]

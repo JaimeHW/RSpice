@@ -1332,6 +1332,38 @@ pub(super) fn append_supply_label_violations(
     }
 }
 
+/// Report every SPICE directive note with a line the netlist cannot take, once for the note, at
+/// the first such line.
+pub(super) fn append_refused_directive_violations(
+    schematic: &crate::schematic::document::SchematicDocument,
+    result: &mut DrcResult,
+    severity_overrides: &BTreeMap<DrcViolationType, DrcSeverity>,
+) {
+    let rule = DrcViolationType::RefusedDirective;
+    for note in &schematic.design_notes {
+        if note.kind != crate::schematic::design_note::DesignNoteKind::SpiceDirective {
+            continue;
+        }
+        let refused = crate::schematic::spice_directive::refused_directive_lines(&note.text);
+        let Some(line) = refused.first() else {
+            continue;
+        };
+        let mut violation = DrcViolation::new(
+            result.total_count(),
+            rule,
+            format!("SPICE directive, line {}: {}", line.line, line.reason()),
+            DrcLocation::Point {
+                x: f64::from(note.pos.x),
+                y: f64::from(note.pos.y),
+            },
+        );
+        if let Some(severity) = severity_overrides.get(&rule) {
+            violation.severity = *severity;
+        }
+        result.add_violation(violation);
+    }
+}
+
 /// Report every vector connection whose two ends declare different widths.
 ///
 /// Always an error: a mismatched join is one the netlister refuses, because

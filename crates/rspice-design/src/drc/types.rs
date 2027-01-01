@@ -198,6 +198,9 @@ pub enum DrcViolationType {
     /// A part's setting its own contract refuses, so the deck writes no card
     /// for it: an electronic load's resistance at or below zero.
     RefusedSetting,
+    /// A line of a SPICE directive note the netlist cannot take, so the run is
+    /// refused.
+    RefusedDirective,
     /// Unknown component type
     UnknownComponent,
     /// An instance names another instance — a current-controlled source its
@@ -239,7 +242,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -275,6 +278,7 @@ impl DrcViolationType {
         Self::MissingParameter,
         Self::ValueOutOfRange,
         Self::RefusedSetting,
+        Self::RefusedDirective,
         Self::UnknownComponent,
         Self::UnresolvedReference,
         Self::MissingModel,
@@ -323,6 +327,7 @@ impl DrcViolationType {
             Self::MissingParameter
             | Self::ValueOutOfRange
             | Self::RefusedSetting
+            | Self::RefusedDirective
             | Self::UnknownComponent
             | Self::UnresolvedReference
             | Self::MissingModel
@@ -418,6 +423,7 @@ impl DrcViolationType {
             Self::MissingParameter => "Required component parameter is missing",
             Self::ValueOutOfRange => "Component value is outside expected range",
             Self::RefusedSetting => "Part's setting is one it cannot run with",
+            Self::RefusedDirective => "Directive note has a line the netlist cannot take",
             Self::UnknownComponent => "Component type is not recognized",
             Self::UnresolvedReference => "Instance reference names no single instance",
             Self::MissingModel => "Part needs a model and has none",
@@ -499,6 +505,7 @@ impl DrcViolationType {
             Self::MissingParameter => "Set the required parameter value",
             Self::ValueOutOfRange => "Check the parameter value is within valid range",
             Self::RefusedSetting => "Correct the setting in the part's properties",
+            Self::RefusedDirective => "Open the note and correct or delete the line",
             Self::UnknownComponent => "Check the component type or define the model",
             Self::UnresolvedReference => "Name exactly one instance of this cellview",
             Self::MissingModel => "Choose a model in the inspector",

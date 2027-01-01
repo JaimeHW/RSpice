@@ -457,9 +457,14 @@ fn prepare_loaded_schematic(
     }
 
     for note in &file.schematic.document().design_notes {
-        note.validate().map_err(|error| {
-            SchematicIoError::ParseError(format!("invalid design note object {}: {error}", note.id))
-        })?;
+        // A line the netlist cannot take is kept: the check of the drawing reports it.
+        if note.text.trim().is_empty() {
+            let error = rspice_design::schematic::design_note::DesignNoteError::EmptyText;
+            return Err(SchematicIoError::ParseError(format!(
+                "invalid design note object {}: {error}",
+                note.id
+            )));
+        }
     }
     for shape in &file.schematic.document().documentation_shapes {
         shape.validate().map_err(|error| {

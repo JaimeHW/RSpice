@@ -1149,6 +1149,7 @@ fn drc_violation_type_tag(violation_type: DrcViolationType) -> u8 {
         DrcViolationType::JoinedNetNames => 46,
         DrcViolationType::SupplyNamedLabel => 47,
         DrcViolationType::SupplyWithoutSource => 48,
+        DrcViolationType::RefusedDirective => 49,
     }
 }
 

@@ -134,7 +134,7 @@ impl ClipboardData {
         if let Some(note) = self
             .design_notes
             .iter()
-            .find(|note| note.validate().is_err())
+            .find(|note| note.text.trim().is_empty())
         {
             return Err(damaged("the note", note.id));
         }

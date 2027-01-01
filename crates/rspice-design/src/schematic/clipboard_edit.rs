@@ -422,9 +422,6 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
         // Documentation objects retain their typed semantics and source
         // text, but receive a fresh stable document/review identity.
         for note in clipboard_design_notes {
-            if note.validate().is_err() {
-                continue;
-            }
             let target = Point::new(
                 note.pos.x.saturating_add(offset_x),
                 note.pos.y.saturating_add(offset_y),

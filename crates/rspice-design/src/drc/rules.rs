@@ -530,6 +530,18 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
             },
+            Self::RefusedDirective => &DrcRule {
+                code: "DRC-REFUSED-DIRECTIVE",
+                title: "Refused directive line",
+                explanation: "A SPICE directive note has a line the netlist cannot take from a \
+                    drawing: an analysis or a sweep, which the test owns, an .end, or a + line \
+                    with no line above it. The run is refused while it is there. Correct the \
+                    line, or delete it.",
+                default_severity: DrcSeverity::Error,
+                floor: ENGINE_REFUSES,
+                max_severity: DrcSeverity::Critical,
+                waivable: false,
+            },
             Self::UnknownComponent => &DrcRule {
                 code: "DRC-UNKNOWN-COMPONENT",
                 title: "Unknown component",
@@ -713,6 +725,7 @@ mod tests {
             DrcViolationType::MissingParameter => "DRC-MISSING-PARAMETER",
             DrcViolationType::ValueOutOfRange => "DRC-VALUE-OUT-OF-RANGE",
             DrcViolationType::RefusedSetting => "DRC-REFUSED-SETTING",
+            DrcViolationType::RefusedDirective => "DRC-REFUSED-DIRECTIVE",
             DrcViolationType::UnknownComponent => "DRC-UNKNOWN-COMPONENT",
             DrcViolationType::UnresolvedReference => "DRC-UNRESOLVED-REFERENCE",
             DrcViolationType::MissingModel => "DRC-MISSING-MODEL",

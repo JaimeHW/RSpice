@@ -333,6 +333,20 @@ impl DesignNote {
         validate_kind_text(self.kind, &self.text)
     }
 
+    /// Bring text read from a file to the form an edit writes: its ends trimmed, one kind of
+    /// line end and no other control characters. A line the netlist cannot take stays, for the
+    /// check of the drawing to report.
+    pub(super) fn settle_text(&mut self) {
+        let settled = self.text.replace("\r\n", "\n").replace('\r', "\n").replace(
+            |character: char| character.is_control() && !matches!(character, '\n' | '\t'),
+            " ",
+        );
+        let settled = settled.trim();
+        if settled != self.text {
+            self.text = settled.to_owned();
+        }
+    }
+
     /// Apply a validated property edit while preserving stable identity.
     pub fn update(
         &mut self,

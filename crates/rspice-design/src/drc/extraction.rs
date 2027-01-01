@@ -6,8 +6,8 @@
 
 use super::checker::{
     DrcChecker, DrcConfig, append_case_collision_violations, append_off_sheet_connector_violations,
-    append_supply_label_violations, append_vector_width_violations, component_identity,
-    diagnostic_location,
+    append_refused_directive_violations, append_supply_label_violations,
+    append_vector_width_violations, component_identity, diagnostic_location,
 };
 use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
 use super::source_loops::{self, GROUND_KEY};
@@ -315,10 +315,10 @@ pub fn check_reads(
 /// and none needs the hierarchy below walked, the deck written or a model
 /// bound: open pins in their three kinds, floating nets, dangling wires,
 /// orphan labels, labels named like a supply they are not on, bus and tap
-/// structure, and duplicate names. Whether the design reaches ground, whether
+/// structure, duplicate names, and directive notes the netlist cannot take. Whether the design reaches ground, whether
 /// a cycle runs through it, parameters, bindings and driver conflicts are left
 /// to a check that is asked for.
-pub const LIVE_RULES: [DrcViolationType; 14] = [
+pub const LIVE_RULES: [DrcViolationType; 15] = [
     DrcViolationType::UnconnectedPin,
     DrcViolationType::UndrivenInput,
     DrcViolationType::UnloadedOutput,
@@ -333,6 +333,7 @@ pub const LIVE_RULES: [DrcViolationType; 14] = [
     DrcViolationType::MixedBusTap,
     DrcViolationType::VectorWidthMismatch,
     DrcViolationType::DuplicateName,
+    DrcViolationType::RefusedDirective,
 ];
 
 /// The rules some of whose findings only the walk from a subject computes.
@@ -1661,6 +1662,7 @@ fn check_one_view(
     append_case_collision_violations(schematic, &mut result, severity_overrides);
     append_off_sheet_connector_violations(schematic, &mut result, severity_overrides);
     append_supply_label_violations(schematic, connectivity, &mut result, severity_overrides);
+    append_refused_directive_violations(schematic, &mut result, severity_overrides);
     result
 }
 
