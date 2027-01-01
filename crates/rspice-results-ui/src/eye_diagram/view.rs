@@ -659,23 +659,18 @@ fn accumulate_line(
 // right panel
 // ---------------------------------------------------------------------------
 
-/// Eye metrics + mask verdict.
+/// Eye metrics + mask verdict, once there is an eye: where there is none the
+/// sheet says why, and the same sentence here would be a second time.
 pub fn right_panel(
     ui: &mut Ui,
     eye: &EyeDiagramState,
     signal: &EyeSignal,
     significant_digits: usize,
 ) {
-    section_header(ui, "Eye", None);
     if eye.data.traces.is_empty() {
-        crate::presentation::panel_note(
-            ui,
-            &unavailable_hint(eye, &signal.name).unwrap_or_else(|| {
-                "Metrics appear once the eye is built from the transient.".to_owned()
-            }),
-        );
         return;
     }
+    section_header(ui, "Eye", None);
     let rows = metric_rows(
         &eye.measurements,
         &signal.unit,

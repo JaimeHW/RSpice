@@ -2116,8 +2116,8 @@ const SWEPT_DIVIDER_DECK: &str =
 
 /// What one pane-full of a document shows once it is drawn: its plots'
 /// traces for a sheet of signals, else its table's rows, or the reason an
-/// eye pane gives for a record with too few transitions to fold. The
-/// inspector's measurement rows are not the document's.
+/// eye pane gives for a record too short to fold, as the low-pass's two
+/// pulses are. The inspector's measurement rows are not the document's.
 #[cfg(not(target_arch = "wasm32"))]
 fn shown_items(nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)]) -> usize {
     drawn_traces(nodes)
@@ -2127,7 +2127,7 @@ fn shown_items(nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)]) -> us
                 let row = node.role() == egui::accesskit::Role::Row;
                 let label = node.label().unwrap_or_default();
                 row && !label.starts_with("Measurement: ")
-                    || label.ends_with("set the data rate to fold the eye")
+                    || label.contains(" is too short to fold an eye at ")
             })
             .count()
 }

@@ -13,6 +13,7 @@ use crate::engine_evidence::{
     EyeData, EyeDataBuilder, UiEstimateRejection, centring_delay, clock_trigger, crossing_phase_at,
     estimate_unit_interval, fold_anchor,
 };
+use crate::number_format::fmt_si_significant;
 use crate::waveform::{HeldColumn, RetainedWaveform, WaveformValues};
 
 /// Where the eye's unit interval comes from.
@@ -108,7 +109,8 @@ pub enum EyeTimebaseProvenance {
 }
 
 impl EyeTimebaseProvenance {
-    /// Why no eye could be folded, in the reader's terms.
+    /// Why no eye could be folded, in the reader's terms; asked only where
+    /// none was.
     ///
     /// Each says what is missing and what to do about it, because the remedy
     /// is the same in every case and the reader cannot be expected to infer
@@ -120,7 +122,21 @@ impl EyeTimebaseProvenance {
                 return Some(format!("{source} could not be read: {reason}"));
             }
             Self::ClockRejected(reason) => return Some(reason.clone()),
-            Self::Auto { .. } | Self::Explicit { .. } | Self::Triggered { .. } => return None,
+            // The period is known and no acquisition fits in the record.
+            Self::Auto { unit_interval, .. }
+            | Self::Explicit { unit_interval, .. }
+            | Self::Triggered { unit_interval, .. } => {
+                let remedy = if matches!(self, Self::Explicit { .. }) {
+                    "run a longer transient or set a higher data rate"
+                } else {
+                    "run a longer transient"
+                };
+                return Some(format!(
+                    "{source} is too short to fold an eye at {} a bit: the first \
+                     {EYE_SKIP_INITIAL} bits are left out while the circuit settles — {remedy}",
+                    fmt_si_significant(*unit_interval, "s", 3),
+                ));
+            }
         };
         Some(match rejection {
             UiEstimateRejection::NoSignalSwing => {
@@ -341,4 +357,49 @@ pub fn build_eye_on_clock_signal(
             edge_count,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two periods of a pulse carry the four edges a bit period is read from
+    /// and are four bits long: too short to cut an acquisition from once the
+    /// circuit has had its two bits to settle. The refusal names the signal
+    /// and says what to do, for a period recovered and for one stated. Two
+    /// periods more fold.
+    #[test]
+    fn a_record_too_short_for_an_eye_says_so() {
+        let pulse = |periods: u32| -> (Vec<f64>, Vec<f64>) {
+            (0..=periods * 100)
+                .map(|step| {
+                    let high = (1..=50).contains(&(step % 100));
+                    (f64::from(step) * 1e-6, f64::from(u8::from(high)))
+                })
+                .unzip()
+        };
+        let (time, values) = pulse(2);
+        let stated = EyeTimebase::Explicit {
+            unit_interval: 50e-6,
+        };
+        for (timebase, remedy) in [
+            (EyeTimebase::Auto, "run a longer transient"),
+            (stated, "run a longer transient or set a higher data rate"),
+        ] {
+            let (eye, provenance) = build_eye_from_waveform(&time, &values, timebase);
+            assert!(eye.is_none(), "{timebase:?}");
+            let hint = provenance.rejection_hint("V(in)").expect("a reason");
+            assert!(
+                hint.starts_with("V(in) is too short to fold an eye at 50")
+                    && hint.ends_with(remedy),
+                "{hint}"
+            );
+        }
+        let (time, values) = pulse(4);
+        assert!(
+            build_eye_from_waveform(&time, &values, EyeTimebase::Auto)
+                .0
+                .is_some()
+        );
+    }
 }
