@@ -268,10 +268,11 @@ impl Patience {
 
     /// Wait before the next attempt. False when it is time to give up.
     pub(crate) async fn goes_on(&mut self) -> bool {
-        if self.since.elapsed() >= self.most {
+        let left = self.most.saturating_sub(self.since.elapsed());
+        if left.is_zero() {
             return false;
         }
-        pause(self.pause).await;
+        pause(self.pause.min(left)).await;
         self.pause = (self.pause * 2).min(LONGEST_PAUSE);
         true
     }
@@ -386,6 +387,24 @@ mod tests {
                 .signed_in()
                 .is_some_and(|now| now.token.as_deref() == Some("ada again"))
         );
+    }
+
+    /// Whoever waits at a window is told after the time that is meant, and not
+    /// after one more long pause.
+    #[test]
+    fn the_last_attempt_is_made_when_the_time_is_up() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let most = Duration::from_millis(600);
+        let mut patience = Patience::of(most);
+        let mut pauses = 0;
+        while runtime.block_on(patience.goes_on()) {
+            pauses += 1;
+        }
+        assert!(pauses >= 2 && patience.since.elapsed() >= most);
+        assert!(patience.since.elapsed() < Duration::from_millis(1_400));
     }
 
     /// RSpice can start without a connection. Whoever is signed in stays so,
