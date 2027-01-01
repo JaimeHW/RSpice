@@ -302,6 +302,7 @@ pub(in crate::workbench::surfaces) fn input_row(
 
 /// [`input_row`] for a name, an expression or a list: a name's well.
 pub(super) fn name_input_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
+    drafts::expect_list(ui);
     field_cell(ui, label, None, |ui| {
         mono_input(ui, label, value, name_width(ui))
     })
@@ -315,6 +316,7 @@ pub(super) fn hinted_name_input_row(
     value: &mut String,
     hint: &str,
 ) -> Response {
+    drafts::expect_list(ui);
     field_cell(ui, label, Some(hint), |ui| {
         mono_input(ui, label, value, name_width(ui))
     })
@@ -373,9 +375,8 @@ pub(in crate::workbench::surfaces) fn quantity_input_row(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
-    let response = input_row(ui, label, value);
-    normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
-    response
+    drafts::expect_unit(ui, unit, policy, locale);
+    input_row(ui, label, value)
 }
 
 /// A quantity row whose helper states something the label cannot.
@@ -395,11 +396,10 @@ pub(super) fn hinted_quantity_input_row(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
-    let response = field_cell(ui, label, Some(helper), |ui| {
+    drafts::expect_unit(ui, unit, policy, locale);
+    field_cell(ui, label, Some(helper), |ui| {
         mono_input(ui, label, value, value_width(ui))
-    });
-    normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
-    response
+    })
 }
 
 /// The same hinted row, offered or withheld by the mode that reads it.
@@ -417,14 +417,11 @@ pub(super) fn hinted_quantity_input_row_enabled(
     locale: UiNumberLocale,
     enabled: bool,
 ) -> Response {
-    let response = field_cell(ui, label, Some(helper), |ui| {
+    drafts::expect_unit(ui, unit, policy, locale);
+    field_cell(ui, label, Some(helper), |ui| {
         ui.add_enabled_ui(enabled, |ui| mono_input(ui, label, value, value_width(ui)))
             .inner
-    });
-    if enabled {
-        normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
-    }
-    response
+    })
 }
 
 /// A domain selector, offered or withheld by the field that governs it.
@@ -453,11 +450,8 @@ pub(super) fn quantity_input_row_enabled(
     locale: UiNumberLocale,
     enabled: bool,
 ) -> Response {
-    let response = input_row_enabled(ui, label, value, enabled);
-    if enabled {
-        normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
-    }
-    response
+    drafts::expect_unit(ui, unit, policy, locale);
+    input_row_enabled(ui, label, value, enabled)
 }
 
 pub(in crate::workbench::surfaces) fn choice_row(
@@ -637,50 +631,14 @@ pub(super) fn mono_input_with_suffix(
     .inner
 }
 
-/// Read a quantity field when it lets go of the keyboard.
-///
-/// A field holds the text the deck is generated from. Text the deck reads as
-/// the number the field means stays as it was typed. A number the deck cannot
-/// read, as one with a space, a decimal comma or another unit, is written as
-/// the deck reads it. Text the field cannot read stays, and is refused with
-/// the reason. A field that was only visited is not read: what it holds was
-/// not typed now.
-pub(super) fn normalize_quantity_on_focus_loss(
-    response: &Response,
-    value: &mut String,
-    unit: StatedUnit<'static>,
-    policy: QuantityPresentationPolicy,
-    locale: UiNumberLocale,
-) {
-    let found = response.id.with("found");
-    if response.gained_focus() {
-        response
-            .ctx
-            .data_mut(|data| data.insert_temp(found, value.clone()));
-    }
-    if !response.lost_focus() {
-        return;
-    }
-    let found = response
-        .ctx
-        .data_mut(|data| data.remove_temp::<String>(found));
-    if found.as_ref() == Some(value) {
-        return;
-    }
-    let refusal = match read_typed_quantity(value, unit, policy, locale) {
-        Ok(Some(text)) => {
-            *value = text;
-            None
-        }
-        Ok(None) => None,
-        Err(reason) => Some(reason),
-    };
-    drafts::note_reading(response, refusal);
-}
-
 /// What a quantity field in `unit` is to hold in place of the typed `text`,
 /// or `None` where that already says it: an empty field and `auto` leave the
 /// quantity to the analysis.
+///
+/// A field holds the text the deck is generated from. Text the deck reads as
+/// the number the field means stays as it was typed; a number the deck cannot
+/// read, as one with a space, a decimal comma or another unit, is written as
+/// the deck reads it. Text the field cannot read is refused with the reason.
 pub(in crate::workbench::surfaces::simulate) fn read_typed_quantity(
     text: &str,
     unit: StatedUnit<'static>,

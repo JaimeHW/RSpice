@@ -18,10 +18,10 @@ use rspice_simulation_contract::drafts::TranSteadyState;
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_width, field_cell, input_row,
-    normalize_quantity_on_focus_loss, placeholder_input, quantity_input_row, switch_row,
-    value_width,
+    placeholder_input, quantity_input_row, switch_row, value_width,
 };
 use crate::ui::widgets::select;
+use crate::workbench::surfaces::simulate::drafts;
 
 /// What the Accuracy row reads beyond the draft.
 #[derive(Debug, Clone, Default)]
@@ -107,7 +107,8 @@ fn steady_rows(
             placeholder_input(ui, "Tolerance", &mut steady.tolerance, width, &tolerance)
         },
     );
-    let delay = field_cell(
+    drafts::expect_unit(ui, StatedUnit::of("s"), policy, locale);
+    field_cell(
         ui,
         "Delay",
         Some("STSTDELAY: no cycle ending before this time is tested"),
@@ -115,13 +116,6 @@ fn steady_rows(
             let width = value_width(ui);
             placeholder_input(ui, "Delay", &mut steady.delay, width, "0 s")
         },
-    );
-    normalize_quantity_on_focus_loss(
-        &delay,
-        &mut steady.delay,
-        StatedUnit::of("s"),
-        policy,
-        locale,
     );
     let cycles = TranSteadyState::DEFAULT_CYCLES.to_string();
     field_cell(

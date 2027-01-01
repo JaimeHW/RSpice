@@ -16,6 +16,7 @@ use rspice_simulation_contract::design_names::DesignNameKind;
 
 use crate::quantity::StatedUnit;
 use crate::simulation::dialog::SensDialogState;
+use crate::workbench::surfaces::simulate::drafts;
 
 use super::{
     FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row,
@@ -52,6 +53,7 @@ pub(super) fn fields(
     );
     choice_row(ui, "Mode", &["DC", "AC"], &mut setup.sens_type_idx);
     field_cell(ui, "Filter", Some(FILTER_HINT), |ui| {
+        drafts::expect_list(ui);
         mono_input(ui, "Filter", &mut setup.filter, ui.available_width()).on_hover_text(FILTER_HELP)
     });
     // The band, greyed rather than hidden outside AC: a row that disappears

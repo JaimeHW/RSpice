@@ -341,6 +341,7 @@ pub(super) fn analysis_editor(
         ui,
         held,
         cx.model.preferences.quantity_presentation_policy(),
+        cx.wb.number_locale,
     );
     // The names picked on the schematic for this analysis's fields. A pick
     // the reader came back from without a click is given up: its field is in
@@ -699,6 +700,7 @@ fn settle_fields(
             field: held.field.clone(),
             edit,
             refusal: Some(reason),
+            unread: None,
             refocus: entered || crosses_option,
         });
         if new || entered || crosses_option {
@@ -737,10 +739,12 @@ fn settle_fields(
             },
         };
         let refusal = kept(&edit);
+        let unread = drafts::unread_text(ui, field.id);
         cx.state.open_draft = Some(OpenDraft {
             field,
             edit,
             refusal,
+            unread,
             refocus: false,
         });
         return changed;
@@ -1188,6 +1192,7 @@ pub(crate) fn inline_form(
         ui,
         held,
         cx.model.preferences.quantity_presentation_policy(),
+        cx.wb.number_locale,
     );
     let pick_owner = pick_owner(id);
     let picked = name_field::take_picked_names(cx.wb, &pick_owner)

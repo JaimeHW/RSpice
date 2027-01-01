@@ -14,6 +14,7 @@ use crate::simulation::plan::{
     QpspSidebandSelection, QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft,
     QuasiPeriodicSParameterDraft, QuasiPeriodicTransferDraft,
 };
+use crate::workbench::surfaces::simulate::drafts;
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
@@ -33,6 +34,7 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         "Mixing order (blank: full grid)",
         &mut setup.max_mixing_order,
     );
+    drafts::expect_list(ui);
     input_row(
         ui,
         "Collocation points (optional)",
@@ -140,6 +142,7 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
          Sources must drive only the other tones.",
         autonomous,
     );
+    drafts::expect_list(ui);
     input_row_enabled(
         ui,
         "Phase tuple (blank: fundamental)",
@@ -539,16 +542,19 @@ pub(super) fn transfer_fields(
     };
     match setup.sideband_selection {
         Sidebands::Single => {
+            drafts::expect_list(ui);
             input_row(ui, "Input tuple", &mut setup.input_lattice);
         }
         Sidebands::Explicit => {
             transfer_list(ui, "Input tuples, one per line", &mut setup.input_lattices);
         }
         Sidebands::MaxOrders => {
+            drafts::expect_list(ui);
             input_row(ui, "Maximum order per tone", &mut setup.max_orders);
         }
         Sidebands::AllRetained => {}
     }
+    drafts::expect_list(ui);
     hinted_input_row(ui, "Output tuple", &mut setup.output_lattice, TUPLE);
     hinted_switch_row(
         ui,

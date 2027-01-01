@@ -12,11 +12,11 @@ use rspice_simulation_contract::design_names::DesignNameKind;
 
 use crate::quantity::StatedUnit;
 use crate::simulation::dialog::EnvelopeDialogState;
+use crate::workbench::surfaces::simulate::drafts;
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
-    mono_input_with_suffix, name_input_row, named_periodic_source_row,
-    normalize_quantity_on_focus_loss, select_mono_with_response,
+    mono_input_with_suffix, name_input_row, named_periodic_source_row, select_mono_with_response,
 };
 
 pub(super) const ENVELOPE_FIELD_LABELS: [&str; 7] = [
@@ -48,15 +48,15 @@ pub(super) fn envelope_time_input_row(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
-    let response = field_cell(ui, label, None, |ui| {
+    drafts::expect_unit(ui, StatedUnit::of("s"), policy, locale);
+    field_cell(ui, label, None, |ui| {
         mono_input_with_suffix(ui, label, value, "s")
-    });
-    normalize_quantity_on_focus_loss(&response, value, StatedUnit::of("s"), policy, locale);
-    response
+    })
 }
 
 /// The harmonic-order field, with the domain it accepts beside its caption.
 pub(super) fn envelope_harmonic_order_row(ui: &mut Ui, value: &mut String) -> Response {
+    drafts::expect_list(ui);
     field_cell(
         ui,
         ENVELOPE_FIELD_LABELS[3],
@@ -211,6 +211,7 @@ fn multirate_fields(
         ("Harmonic orders (optional)", &mut c.harmonics),
         ("Collocation points (optional)", &mut c.collocation_points),
     ] {
+        drafts::expect_list(ui);
         input_row(ui, label, value);
     }
     design_name_row(

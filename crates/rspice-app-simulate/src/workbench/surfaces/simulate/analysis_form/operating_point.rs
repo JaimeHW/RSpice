@@ -16,6 +16,7 @@ use super::{
     choice_row_with_disabled, field_cell, hinted_quantity_input_row, mono_input,
 };
 use crate::ui::widgets::{SegmentedWidth, segmented};
+use crate::workbench::surfaces::simulate::drafts;
 
 pub(super) const OP_FIELD_LABELS: [&str; 8] = [
     "Temperature",
@@ -232,6 +233,7 @@ pub(in crate::workbench::surfaces::simulate) fn bias_files(
             let choose = crate::ui::widgets::Button::new("Choose\u{2026}");
             let gap = ui.spacing().item_spacing.x;
             let width = (ui.available_width() - CHOOSE_WIDTH - gap).max(CHOOSE_WIDTH);
+            drafts::expect_list(ui);
             mono_input(ui, OP_BIAS_LOAD, &mut setup.bias_load, width);
             let chosen = choose
                 .min_width(CHOOSE_WIDTH)
@@ -247,6 +249,7 @@ pub(in crate::workbench::surfaces::simulate) fn bias_files(
         });
     });
     field_cell(ui, OP_BIAS_SAVE, None, |ui| {
+        drafts::expect_list(ui);
         mono_input(ui, OP_BIAS_SAVE, &mut setup.bias_save, ui.available_width())
     });
 }

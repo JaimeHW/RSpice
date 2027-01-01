@@ -9,9 +9,10 @@
 //! switch does not start then, and the status line names the field.
 
 use egui::{Id, Response, Stroke, Ui};
+use rspice_simulation_contract::design_variable_quantity::typed_quantity;
 
 use crate::product::AnalysisInstanceId;
-use crate::quantity::QuantityPresentationPolicy;
+use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 use crate::simulation::plan::{AnalysisDraft, NumericOverrideOption};
 use crate::state::SimulationPage;
 use crate::ui::tokens::Tokens;
@@ -232,49 +233,107 @@ fn typed_slot() -> Id {
     Id::new("rspice.simulate.typed-value")
 }
 
-/// What is being typed in one value field, whose draft already holds it as
-/// the deck spells it.
+/// Where a row leaves the unit of the value field it is about to draw.
+fn unit_slot() -> Id {
+    Id::new("rspice.simulate.typed-unit")
+}
+
+/// What is being typed in one value field, and what its draft holds for it,
+/// as the deck spells it.
 #[derive(Clone)]
 struct TypedValue {
     field: Id,
     text: String,
+    held: String,
+}
+
+/// What a row says of the value field it is about to draw. A row that says
+/// nothing draws a number, or an expression, that states no unit.
+#[derive(Clone, Copy)]
+enum Expected {
+    /// A number of this unit.
+    Number(
+        StatedUnit<'static>,
+        QuantityPresentationPolicy,
+        UiNumberLocale,
+    ),
+    /// Words, or numbers with commas between them, where no comma is a
+    /// decimal mark.
+    List,
 }
 
 /// Note how the reader writes numbers, for the value fields drawn after it.
-pub(crate) fn note_spelling(ui: &Ui, policy: QuantityPresentationPolicy) {
-    ui.data_mut(|data| data.insert_temp(typed_slot(), policy));
+pub(crate) fn note_spelling(ui: &Ui, policy: QuantityPresentationPolicy, locale: UiNumberLocale) {
+    ui.data_mut(|data| data.insert_temp(typed_slot(), (policy, locale)));
+}
+
+/// State the unit of the value field drawn next: what is typed in it is read
+/// as a number of that unit.
+pub(super) fn expect_unit(
+    ui: &Ui,
+    unit: StatedUnit<'static>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
+    let expected = Expected::Number(unit, policy, locale);
+    ui.data_mut(|data| data.insert_temp(unit_slot(), Some(expected)));
+}
+
+/// State that the value field drawn next takes words or a list of numbers.
+pub(super) fn expect_list(ui: &Ui) {
+    ui.data_mut(|data| data.insert_temp(unit_slot(), Some(Expected::List)));
 }
 
 /// Draw a field for a value over `value`, the text the deck is generated
-/// from. The field shows what is typed, `10M`, for as long as it has the
-/// keyboard, while `value` always holds what the deck is to read, `10Meg`: a
-/// run started with the field still open reads the same number.
+/// from. The field shows what is typed, `10M` or `10 kΩ`, for as long as it
+/// has the keyboard, while `value` always holds what the deck is to read,
+/// `10Meg` or `10k`: a run started with the field still open reads the same
+/// number. Text that does not read stays as it was typed, and is refused with
+/// the reason once the field lets go.
 pub(crate) fn value_text(
     ui: &mut Ui,
     value: &mut String,
     draw: impl FnOnce(&mut Ui, &mut String) -> Response,
 ) -> Response {
     let field = ui.next_auto_id();
-    let policy = ui
-        .data(|data| data.get_temp::<QuantityPresentationPolicy>(typed_slot()))
-        .unwrap_or_default();
+    let expected = ui
+        .data_mut(|data| data.remove_temp::<Option<Expected>>(unit_slot()))
+        .flatten();
     let mut text = ui
         .data(|data| data.get_temp::<TypedValue>(typed_slot()))
-        .filter(|typed| typed.field == field && policy.deck_spelling(&typed.text) == value.trim())
+        .filter(|typed| typed.field == field && typed.held == *value)
         .map_or_else(|| value.clone(), |typed| typed.text);
     let shown = text.clone();
     let response = draw(ui, &mut text);
     if text != shown {
-        let spelled = policy.deck_spelling(&text);
-        // Blanks at the ends stay, as the deck reads past them.
-        *value = if spelled == text.trim() {
-            text.clone()
-        } else {
-            spelled
+        let (policy, locale): (QuantityPresentationPolicy, UiNumberLocale) = ui
+            .data(|data| data.get_temp(typed_slot()))
+            .unwrap_or_default();
+        let read = match expected {
+            Some(Expected::Number(unit, policy, locale)) => {
+                super::analysis_form::read_typed_quantity(&text, unit, policy, locale)
+            }
+            Some(Expected::List) => Ok(Some(policy.deck_spelling(&text))),
+            None => match StatedUnit::of("").deck_text(&text, policy, locale) {
+                Ok(spelled) => Ok(Some(spelled)),
+                Err(error) if error.asks_for_another_spelling() => Err(error.to_string()),
+                Err(_) => Ok(None),
+            },
+        };
+        note_reading(&response, read.as_ref().err().cloned());
+        *value = match read {
+            // Blanks at the ends stay, as the deck reads past them.
+            Ok(Some(spelled)) if spelled != text.trim() => spelled,
+            _ => text.clone(),
         };
     }
     if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(typed_slot(), TypedValue { field, text }));
+        let typed = TypedValue {
+            field,
+            text,
+            held: value.clone(),
+        };
+        ui.data_mut(|data| data.insert_temp(typed_slot(), typed));
     } else if response.lost_focus() {
         ui.data_mut(|data| data.remove::<TypedValue>(typed_slot()));
     }
@@ -287,14 +346,21 @@ fn readings_slot() -> Id {
     Id::new("rspice.simulate.unread-fields")
 }
 
-/// Note what a quantity field read as it let go of the keyboard: `refusal`,
-/// the reason its text does not read, or that it does.
-pub(super) fn note_reading(response: &Response, refusal: Option<String>) {
+/// Note what a quantity field reads as it is typed in: `refusal`, the reason
+/// its text does not read, or that it does.
+fn note_reading(response: &Response, refusal: Option<String>) {
     response.ctx.data_mut(|data| {
         let unread = data.get_temp_mut_or_default::<Vec<(Id, String)>>(readings_slot());
         unread.retain(|(field, _)| *field != response.id);
         unread.extend(refusal.map(|reason| (response.id, reason)));
     });
+}
+
+/// Why what `field` holds does not read, if it does not.
+pub(super) fn unread_text(ui: &Ui, field: Id) -> Option<String> {
+    let unread = ui.data(|data| data.get_temp::<Vec<(Id, String)>>(readings_slot()))?;
+    let (_, reason) = unread.into_iter().find(|(id, _)| *id == field)?;
+    Some(reason)
 }
 
 /// Why a field of the form that drew does not read: `field`'s own reason
@@ -315,6 +381,7 @@ pub(super) fn begin_form(
     ui: &Ui,
     open: Option<&mut OpenDraft>,
     policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 ) {
     if open.is_none() {
         // Every field shows what the test holds.
@@ -325,7 +392,7 @@ pub(super) fn begin_form(
         refocus: std::mem::take(&mut open.refocus),
         refusal: open.refusal.clone(),
     });
-    note_spelling(ui, policy);
+    note_spelling(ui, policy, locale);
     ui.data_mut(|data| {
         data.insert_temp(cue_slot(), cue);
         data.remove::<OpenField>(mark_slot());
@@ -474,6 +541,10 @@ fn commit_form_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     if let Some(reason) = open.refusal.clone() {
         return refuse(cx, open, reason);
     }
+    if let Some(reason) = open.unread.clone() {
+        let reason = field_reason(&open.field.label, &reason);
+        return refuse(cx, open, reason);
+    }
     let outcome = match &open.edit {
         DraftEdit::Analysis { instance, draft } => {
             commit_analysis(cx, *instance, draft, &open.field.label)
@@ -608,11 +679,24 @@ pub(super) fn commit_option(
     let Some(draft) = committed_draft(cx.model, instance) else {
         return Ok(());
     };
-    let text = cx
-        .model
-        .preferences
-        .quantity_presentation_policy()
-        .deck_spelling(text);
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    let read = |typed: &str| {
+        typed_quantity(
+            typed,
+            StatedUnit::of(option.unit()),
+            policy,
+            cx.wb.number_locale,
+        )
+    };
+    // A comma stands between two times of a list, whatever the decimal mark.
+    let text = if option == NumericOverrideOption::OutputTimePoints {
+        text.split([',', ';', '\n'])
+            .map(read)
+            .collect::<Result<Vec<_>, _>>()?
+            .join(", ")
+    } else {
+        read(text)?
+    };
     let edit = super::analysis_form::options::offered(cx.model, &draft, instance)
         .iter()
         .flat_map(|section| &section.rows)

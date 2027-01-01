@@ -13,6 +13,7 @@ use egui::Ui;
 use crate::quantity::StatedUnit;
 use crate::simulation::config::{NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType};
 use crate::simulation::plan::NoiseDraft;
+use crate::workbench::surfaces::simulate::drafts;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
@@ -85,6 +86,7 @@ pub(super) fn noise_sweep_control(
         *sweep = NoiseSweepType::from_selection_index(index);
     }
     ui.add_enabled_ui(explicit, |ui| {
+        drafts::expect_list(ui);
         mono_input(
             ui,
             NOISE_FIELD_LABELS[0],

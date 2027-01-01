@@ -3,6 +3,7 @@ use super::*;
 use crate::simulation::plan::{
     QpnoiseLatticeSelection as Lattice, QpnoiseOutputDraft, QpnoiseSourceSelection as Sources,
 };
+use crate::workbench::surfaces::simulate::drafts;
 use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
 use rspice_core::engine::{QpnoiseFrequencyAxis as Axis, QpnoiseIntegrationMethod as Integration};
 use rspice_simulation_contract::design_names::DesignNameKind;
@@ -90,6 +91,7 @@ pub(super) fn fields(
             &mut s.input_source,
             names,
         );
+        drafts::expect_list(ui);
         hinted_input_row(ui, "Input signal tuple", &mut s.input_lattice, TUPLE);
     }
     let mut lattice = match s.lattice_selection {
@@ -309,6 +311,7 @@ fn observation_fields(
             names,
         );
     }
+    drafts::expect_list(ui);
     hinted_input_row(
         ui,
         "Output tuple",

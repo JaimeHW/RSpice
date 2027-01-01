@@ -13,9 +13,11 @@
 //! not read stays where it was typed with the reason.
 
 use egui::{Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
+use rspice_simulation_contract::design_variable_quantity::typed_quantity;
 use rspice_simulation_contract::soa_draft::SoaConfig;
 use rspice_ui_kit::arranged::Noted as _;
 
+use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 use crate::simulation::dialog::SoaDialogState;
 use crate::simulation::dialog::soa::{SoaEnvelopeDraft, SoaRuleDraft};
 use crate::state::VerificationPage;
@@ -119,9 +121,10 @@ pub(super) fn editor(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, request: Opt
     }
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let policy = cx.model.preferences.quantity_presentation_policy();
-    drafts::note_spelling(ui, policy);
+    let locale = cx.wb.number_locale;
+    drafts::note_spelling(ui, policy, locale);
     band(ui, &mut working);
-    rules(ui, &mut working, request, policy);
+    rules(ui, &mut working, request, (policy, locale));
 
     // What is typed stays here until its field lets go, to another field of
     // the limits too: each is committed as it is left.
@@ -319,7 +322,7 @@ fn rules(
     ui: &mut Ui,
     limits: &mut Option<SoaDialogState>,
     request: Option<BarRequest>,
-    policy: crate::quantity::QuantityPresentationPolicy,
+    typed: (QuantityPresentationPolicy, UiNumberLocale),
 ) {
     let enabled = limits.is_some();
     let mut idle = starting_limits();
@@ -452,7 +455,7 @@ fn rules(
             if let Some(cell) = open.take()
                 && cell.text.trim() != cell.seed.trim()
             {
-                apply_cell(setup, &cell, policy);
+                apply_cell(setup, &cell, typed);
             }
         }
         Some(EditOutcome::Cancel) => open = None,
@@ -647,14 +650,16 @@ fn cell_text(setup: &SoaDialogState, row: usize, column: usize) -> String {
     }
 }
 
-/// Write a committed cell back into the limits.
+/// Write a committed cell back into the limits. A limit that does not read
+/// stays as it was typed, and is refused under the table.
 fn apply_cell(
     setup: &mut SoaDialogState,
     cell: &OpenCell,
-    policy: crate::quantity::QuantityPresentationPolicy,
+    (policy, locale): (QuantityPresentationPolicy, UiNumberLocale),
 ) {
     let text = if cell.column == LIMIT {
-        policy.deck_spelling(&cell.text)
+        typed_quantity(&cell.text, StatedUnit::of("V"), policy, locale)
+            .unwrap_or_else(|_| cell.text.trim().to_owned())
     } else {
         cell.text.trim().to_owned()
     };
