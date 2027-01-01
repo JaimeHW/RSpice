@@ -13,7 +13,7 @@ mod shared_variables;
 
 use std::collections::VecDeque;
 
-use self::shared_variables::SharedChange;
+use self::shared_variables::{SharedChange, SharedRename};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::state::{UndoSequence, next_undo_sequence};
@@ -70,6 +70,9 @@ enum TestCatalogChange {
     /// The shared variables, and the one test a variable moved into or out
     /// of with them.
     Shared(SharedChange),
+    /// A shared variable called something else, with every place of every
+    /// test that reads it.
+    SharedRenamed(SharedRename),
 }
 
 /// A test out of the list, its setup and what its pages hold.
@@ -125,6 +128,7 @@ impl TestCatalogRecord {
                 setup.plan_order().get(standing) == Some(id)
             }
             TestCatalogChange::Shared(change) => change.stands(model, way),
+            TestCatalogChange::SharedRenamed(rename) => rename.stands(model, way),
         }
     }
 
@@ -188,6 +192,9 @@ impl TestCatalogRecord {
             TestCatalogChange::Shared(change) => {
                 change.put(&mut next, way)?;
                 moved = next.expire_runs(model)?;
+            }
+            TestCatalogChange::SharedRenamed(rename) => {
+                moved = rename.put(&mut next, model, way)?;
             }
         }
         next.adopt(model)?;
@@ -485,6 +492,7 @@ impl Model {
                         .as_ref()
                         .map_or(0, |test| held_bytes(&test.before) + held_bytes(&test.after))
             }
+            TestCatalogChange::SharedRenamed(rename) => rename.bytes(),
             _ => 0,
         };
         let bytes = std::mem::size_of::<TestCatalogRecord>() + description.len() + held;

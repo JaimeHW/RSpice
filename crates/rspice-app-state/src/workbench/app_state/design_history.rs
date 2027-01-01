@@ -43,6 +43,7 @@ mod standing;
 mod stimulus_library;
 mod stimulus_use;
 mod test_catalog;
+mod variable_rename;
 mod veriloga_build;
 
 pub use component_rename::RenameReach;

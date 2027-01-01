@@ -13,6 +13,7 @@ use std::fmt::Arguments;
 use std::ops::Range;
 
 use rspice_results::specification::SpecificationDefinition;
+use rspice_vocabulary::product::AnalysisInstanceId;
 
 use crate::analysis_draft::AnalysisDraft;
 use crate::design_names::DesignNameKind;
@@ -20,7 +21,7 @@ use crate::design_variable::{DesignVariable, deck_text};
 use crate::design_variable_quantity::DesignVariableQuantity;
 use crate::design_variable_resolution::parameters_named_in;
 use crate::field_expressions::{expressions_of, number_fields, with_expressions};
-use crate::options::SimulationOptions;
+use crate::options::{NodeVoltage, SimulationOptions};
 use crate::plan_model::SimulationPlan;
 use crate::run_set::{AxisTarget, RunSetState};
 
@@ -147,12 +148,136 @@ pub fn renamed_readers(
         variables: (variables != readers.variables).then_some(variables),
         analyses: analyses_changed.then_some(analyses),
         run_set: (run_set.dimensions != readers.run_set.dimensions).then_some(run_set),
-        options: (options.initial_conditions != readers.options.initial_conditions
-            || options.nodesets != readers.options.nodesets)
-            .then_some(options),
+        options: (start_voltages(&options) != start_voltages(readers.options)).then_some(options),
         specifications: (specifications != readers.specifications).then_some(specifications),
         places: places.get(),
     })
+}
+
+/// The way back of [`renamed_readers`]: `readers` as they were before the
+/// variable `from` was renamed `to`, when they stood as `before`. A part that
+/// is as the rename left it reads what it read then, letter for letter. In a
+/// part edited since, every place that reads `to` reads `from`.
+///
+/// # Errors
+///
+/// Why an analysis does not take its changed settings.
+pub fn readers_before_rename(
+    readers: VariableReaders<'_>,
+    before: VariableReaders<'_>,
+    from: &str,
+    to: &str,
+) -> Result<RenamedReaders, String> {
+    let left = renamed_readers(before, from, to)?;
+    let mut back = renamed_readers(readers, to, from)?;
+
+    let left_variables = left.variables.as_deref().unwrap_or(before.variables);
+    let mut variables = back
+        .variables
+        .take()
+        .unwrap_or_else(|| readers.variables.to_vec());
+    for (held, left) in before.variables.iter().zip(left_variables) {
+        let stands = readers.variables.iter().any(|now| {
+            now.id == held.id
+                && now.expression == left.expression
+                && now.allowed_range == left.allowed_range
+        });
+        for variable in &mut variables {
+            if stands && variable.id == held.id {
+                variable.expression.clone_from(&held.expression);
+                variable.allowed_range.clone_from(&held.allowed_range);
+            }
+        }
+    }
+    back.variables = (variables != readers.variables).then_some(variables);
+
+    let left_analyses = left.analyses.as_ref().unwrap_or(before.analyses);
+    let mut analyses = back
+        .analyses
+        .take()
+        .unwrap_or_else(|| readers.analyses.clone());
+    for held in before.analyses.instances() {
+        let settings = |plan: &SimulationPlan| settings_of(plan, held.id());
+        if settings(readers.analyses) == settings(left_analyses)
+            && settings(&analyses).is_some()
+            && settings(&analyses) != settings(before.analyses)
+        {
+            analyses
+                .edit(held.id(), |draft| draft.clone_from(held.draft()))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    back.analyses = readers
+        .analyses
+        .instances()
+        .iter()
+        .any(|now| settings_of(&analyses, now.id()) != settings_of(readers.analyses, now.id()))
+        .then_some(analyses);
+
+    let left_run_set = left.run_set.as_ref().unwrap_or(before.run_set);
+    if readers.run_set.dimensions == left_run_set.dimensions {
+        let mut run_set = readers.run_set.clone();
+        run_set.dimensions.clone_from(&before.run_set.dimensions);
+        back.run_set = (run_set != *readers.run_set).then_some(run_set);
+    }
+
+    let left_options = left.options.as_ref().unwrap_or(before.options);
+    if start_voltages(readers.options) == start_voltages(left_options) {
+        back.options =
+            (start_voltages(readers.options) != start_voltages(before.options)).then(|| {
+                SimulationOptions {
+                    initial_conditions: before.options.initial_conditions.clone(),
+                    nodesets: before.options.nodesets.clone(),
+                    ..readers.options.clone()
+                }
+            });
+    }
+
+    let left_specifications = left
+        .specifications
+        .as_deref()
+        .unwrap_or(before.specifications);
+    let mut specifications = back
+        .specifications
+        .take()
+        .unwrap_or_else(|| readers.specifications.to_vec());
+    for (held, left) in before.specifications.iter().zip(left_specifications) {
+        let stands = readers.specifications.iter().any(|now| {
+            now.id == held.id
+                && now.define_measurement == left.define_measurement
+                && now.expression == left.expression
+        });
+        for specification in &mut specifications {
+            if stands && specification.id == held.id {
+                specification.expression.clone_from(&held.expression);
+            }
+        }
+    }
+    back.specifications = (specifications != readers.specifications).then_some(specifications);
+    Ok(back)
+}
+
+/// What the analysis `id` of `plan` is set to, to compare.
+fn settings_of(plan: &SimulationPlan, id: AnalysisInstanceId) -> Option<serde_json::Value> {
+    serde_json::to_value(plan.instance(id)?.draft()).ok()
+}
+
+/// The voltages a run starts from: its initial conditions and node sets.
+fn start_voltages(options: &SimulationOptions) -> [&[NodeVoltage]; 2] {
+    [&options.initial_conditions, &options.nodesets]
+}
+
+/// Write `to` for the variable `from` in every value and bound of `variables`
+/// that reads it. Returns how many changed.
+pub fn rename_in_variables(variables: &mut [DesignVariable], from: &str, to: &str) -> usize {
+    let mut places = 0;
+    in_variables(variables, &mut |_, written, text| {
+        if let Some(renamed) = written.renamed(text, from, to) {
+            *text = renamed;
+            places += 1;
+        }
+    });
+    places
 }
 
 /// `expression` with the variable `from` called `to`, or `None` where it does

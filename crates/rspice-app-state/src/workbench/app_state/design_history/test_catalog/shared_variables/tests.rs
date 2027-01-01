@@ -242,3 +242,92 @@ fn a_shared_edit_makes_the_runs_of_the_tests_that_read_it_old() {
     assert!(revision(&model, first) > first_before);
     assert_eq!(revision(&model, second), second_before);
 }
+
+/// A shared variable takes its new name in every test at once, in a test's
+/// own value for it too, and Undo gives every test back what it read: the
+/// capitals it was written in, and the new name where that stood before.
+#[test]
+fn a_shared_variable_is_renamed_in_every_test() {
+    use crate::simulation::plan::AnalysisDraft;
+    let mut model = model();
+    let first = model.sim_setup.stable_analysis_plan().unwrap().id();
+    let analyses = model.sim_setup.stable_analysis_plan_mut().unwrap();
+    let transient = analyses.instances()[0].id();
+    analyses
+        .edit(transient, |draft| {
+            if let AnalysisDraft::Transient(draft) = draft {
+                draft.stop = "{vdd*1u}".to_owned();
+                draft.step = "{VSUP*1n}".to_owned();
+            }
+        })
+        .unwrap();
+    let fields = |model: &Model| {
+        let setup = model.sim_setup.export_plan(first).unwrap();
+        match setup.analysis_plan.instances()[0].draft() {
+            AnalysisDraft::Transient(draft) => [draft.stop.clone(), draft.step.clone()],
+            _ => unreachable!("the test opens with a transient"),
+        }
+    };
+    let second = model.add_test("ota_tran").unwrap();
+    let tran_name = model.sim_setup.plan_name(first).unwrap().to_string();
+    model
+        .edit_shared_variables("adding shared variables", |shared| {
+            shared.push(variable("VDD", "1.8"));
+            shared.push(variable("VCM", "VDD/2"));
+            Ok(())
+        })
+        .unwrap();
+    set_own(&mut model, "VREF", "VDD/3");
+    let id = model.sim_setup.shared_variables[0].id;
+    let before = model.variable_uses();
+    let in_the_other = format!("Transient Stop time in {tran_name}");
+    assert_eq!(
+        before.places("VDD"),
+        ["variable VCM", "variable VREF", in_the_other.as_str()]
+    );
+
+    assert_eq!(model.rename_variable(second, id, "VSUP"), Ok(3));
+    let after = model.variable_uses();
+    assert!(after.places("VDD").is_empty());
+    for place in before.places("VDD") {
+        assert!(after.places("VSUP").contains(place), "{place}");
+    }
+    assert_eq!(fields(&model), ["{VSUP*1u}", "{VSUP*1n}"]);
+    assert_eq!(
+        reads(&model, first),
+        pairs(&[("VSUP", "1.8"), ("VCM", "VSUP/2")])
+    );
+
+    undo(&mut model);
+    assert_eq!(*model.variable_uses(), *before);
+    assert_eq!(fields(&model), ["{vdd*1u}", "{VSUP*1n}"]);
+    redo(&mut model);
+    assert_eq!(*model.variable_uses(), *after);
+    assert_eq!(fields(&model), ["{VSUP*1u}", "{VSUP*1n}"]);
+    undo(&mut model);
+    assert_eq!(fields(&model), ["{vdd*1u}", "{VSUP*1n}"]);
+    undo(&mut model);
+    assert_eq!(
+        reads(&model, second),
+        pairs(&[("VDD", "1.8"), ("VCM", "VDD/2")]),
+        "the open test's own step undoes after it"
+    );
+    redo(&mut model);
+
+    // A test's own value for the name is the same variable with another
+    // value, so it is renamed with it.
+    set_own(&mut model, "Vdd", "3.3");
+    let own = reads(&model, second);
+    model.rename_variable(second, id, "VSUP").unwrap();
+    undo(&mut model);
+    assert_eq!(reads(&model, second), own);
+    redo(&mut model);
+    assert_eq!(
+        reads(&model, second),
+        pairs(&[("VCM", "VSUP/2"), ("VREF", "VSUP/3"), ("VSUP", "3.3")])
+    );
+    assert_eq!(
+        model.rename_variable(second, id, "vref"),
+        Err("vref is taken by a variable of the test ota_tran.".to_owned())
+    );
+}

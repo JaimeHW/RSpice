@@ -765,6 +765,28 @@ fn using_rload(harness: &mut FeatureHarness<SimulateFeature>) -> Option<Arc<Desi
     )
 }
 
+/// A new name typed in the table is taken by every place of the test that
+/// reads the variable, and a name that is taken changes none.
+#[test]
+fn a_name_typed_for_a_variable_reaches_what_reads_it() {
+    let (mut harness, _) = seeded(&[("W1", "4u"), ("W2", "2*W1"), ("W3", "W1+W2")]);
+    type_into(&mut harness, "W1", Col::Name, "Wn").expect("a free name");
+    assert_eq!(stored(&harness, "W2").expression, "2*Wn");
+    assert_eq!(stored(&harness, "W3").expression, "Wn+W2");
+
+    let taken = type_into(&mut harness, "Wn", Col::Name, "w2").expect_err("W2 has it");
+    assert_eq!(taken, "w2 is taken by another variable.");
+    assert_eq!(stored(&harness, "W3").expression, "Wn+W2");
+
+    harness.model.undo_simulation_setup();
+    assert_eq!(stored(&harness, "W1").expression, "4u");
+    assert_eq!(
+        stored(&harness, "W3").expression,
+        "W1+W2",
+        "one step of Undo"
+    );
+}
+
 /// What the design alone reads.
 fn drawn(design: Option<Arc<DesignParameterUses>>) -> Uses {
     Uses {

@@ -7,7 +7,7 @@
 //! with the reason, until it is corrected or let go. Several rows may be
 //! selected: Space, a box's click, the row menu's Tunable and Delete act on
 //! every selected row as one step.
-//! Uses counts the places in the design that read each name, and lists them
+//! Uses counts the places in the design and the tests that read each name, and lists them
 //! on hover, and the row menu's Find in design selects them on the drawing.
 //! Add variable appends a row with its name open; the row is a variable once
 //! its value is typed. A name the design uses that no variable defines waits
@@ -1844,15 +1844,7 @@ fn apply_cell(
             if text == stored.name {
                 return Ok(());
             }
-            let detail = format!("Renamed design variable {} to {text}.", stored.name);
-            let name = text.clone();
-            replace(cx, plan_id, id, &detail, move |variable| {
-                variable.name = name;
-            })?;
-            if cx.state.selected_design_variable.as_deref() == Some(stored.name.as_str()) {
-                cx.state.selected_design_variable = Some(text);
-            }
-            Ok(())
+            rename(cx, plan_id, &stored, text)
         }
         Col::Value => {
             if text == stored.expression {
@@ -1967,6 +1959,44 @@ fn apply_bound(
     })
 }
 
+/// Call the variable `stored` `to`, with every place of the tests that reads
+/// it, as one step of Undo.
+fn rename(
+    cx: &mut Cx<'_, SimulateFeature>,
+    plan_id: SimulationPlanId,
+    stored: &DesignVariable,
+    to: String,
+) -> Result<(), String> {
+    let mut named = stored.clone();
+    named.name.clone_from(&to);
+    named.validate().map_err(|reason| sentence(&reason))?;
+    if !is_shared(cx.model, stored.id) {
+        judged(cx.model, plan_id, |workspace, plan_id| {
+            workspace
+                .content
+                .replace_design_variable(plan_id, stored.id, named)
+                .map(|_| ())
+        })?;
+    }
+    let places = cx.model.rename_variable(plan_id, stored.id, &to)?;
+    invalidate_preflight(cx);
+    if cx.state.selected_design_variable.as_deref() == Some(stored.name.as_str()) {
+        cx.state.selected_design_variable = Some(to.clone());
+    }
+    if places > 0 {
+        cx.wb.prompt(format!(
+            "Renamed {} to {to} in {}.",
+            stored.name,
+            rspice_ui_kit::accessibility::counted(
+                places,
+                "place that reads it",
+                "places that read it"
+            )
+        ));
+    }
+    Ok(())
+}
+
 /// Replace one variable as one step of Undo.
 fn replace(
     cx: &mut Cx<'_, SimulateFeature>,
@@ -1998,6 +2028,35 @@ fn replace(
     })
 }
 
+/// What the pages hold after `change`, made on a copy, or why the plan
+/// refuses it in the page's words: the plan's own reason, and not the
+/// configuration's record path.
+fn judged(
+    model: &Model,
+    plan_id: SimulationPlanId,
+    change: impl FnOnce(
+        &mut ProjectWorkspace,
+        SimulationPlanId,
+    ) -> Result<(), SimulationConfigurationError>,
+) -> Result<ProjectWorkspace, String> {
+    let mut prepared = model.workspace.clone();
+    change(&mut prepared, plan_id)
+        .and_then(|()| prepared.content.validate_simulation_configuration())
+        .map_err(|error| plain(&error))?;
+    // A variable this test alone sets cannot be one a shared variable uses.
+    let reach_in = |workspace: &ProjectWorkspace| {
+        let own = workspace
+            .content
+            .plan_data(plan_id)
+            .map_or(&[][..], |payload| payload.design_variables.as_slice());
+        model.sim_setup.variables_of(own).reach()
+    };
+    if let (None, Some(reach)) = (reach_in(&model.workspace), reach_in(&prepared)) {
+        return Err(reach.sentence(model.sim_setup.active_plan_name().as_str()));
+    }
+    Ok(prepared)
+}
+
 /// Apply `change` to the plan as one step of Undo, or say in the page's words
 /// why the plan refused it.
 pub(super) fn commit(
@@ -2009,23 +2068,7 @@ pub(super) fn commit(
         SimulationPlanId,
     ) -> Result<(), SimulationConfigurationError>,
 ) -> Result<(), String> {
-    // Judged on a copy first, so the reason is the plan's own and not the
-    // configuration's record path.
-    let mut prepared = cx.model.workspace.clone();
-    change(&mut prepared, plan_id)
-        .and_then(|()| prepared.content.validate_simulation_configuration())
-        .map_err(|error| plain(&error))?;
-    // A variable this test alone sets cannot be one a shared variable uses.
-    let reach_in = |workspace: &ProjectWorkspace| {
-        let own = workspace
-            .content
-            .plan_data(plan_id)
-            .map_or(&[][..], |payload| payload.design_variables.as_slice());
-        cx.model.sim_setup.variables_of(own).reach()
-    };
-    if let (None, Some(reach)) = (reach_in(&cx.model.workspace), reach_in(&prepared)) {
-        return Err(reach.sentence(cx.model.sim_setup.active_plan_name().as_str()));
-    }
+    let prepared = judged(cx.model, plan_id, change)?;
     if commit_plan_change(
         cx,
         plan_id,

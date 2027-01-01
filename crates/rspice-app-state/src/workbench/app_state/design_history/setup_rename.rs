@@ -72,12 +72,13 @@ pub(super) struct RenamedSetup {
 /// What a rename moves in one test's setup, each part `None` when no name
 /// in it moves.
 #[derive(Debug, Clone)]
-struct MovedNames {
-    analyses: Option<SimulationPlan>,
-    run_set: Option<RunSetState>,
-    options: Option<SimulationOptions>,
-    soa_checks: Option<SoaDialogState>,
-    fields: usize,
+pub(super) struct MovedNames {
+    pub(super) analyses: Option<SimulationPlan>,
+    pub(super) run_set: Option<RunSetState>,
+    pub(super) options: Option<SimulationOptions>,
+    pub(super) soa_checks: Option<SoaDialogState>,
+    /// How many of the test's fields hold a name that moves.
+    pub(super) fields: usize,
 }
 
 impl SetupRename {
@@ -384,7 +385,7 @@ fn moved_devices(names: &str, paths: &PathMappings) -> Result<Option<String>, St
 
 /// Make `names` the open test's in `setup`, as one plan change named
 /// `detail`; the change's receipt.
-fn adopt_names(
+pub(super) fn adopt_names(
     setup: &mut SimulationSetup,
     names: MovedNames,
     detail: &str,

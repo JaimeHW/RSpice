@@ -9,12 +9,19 @@
 
 use std::collections::HashSet;
 
+use super::super::setup_rename::{MovedNames, adopt_names};
+use super::super::variable_rename::TestReaders;
 use super::*;
 use crate::product::{DesignVariableId, ObjectRevision};
+use crate::simulation::plan::OptionsDialogState;
 use crate::workbench::app_state::sim_setup::SimSetupState;
+use rspice_results::specification::SpecificationDefinition;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::effective_variables::{
     EffectiveDesignVariables, shared_list_refusal,
+};
+use rspice_simulation_contract::variable_uses::{
+    VariableReaders, VariableUses, rename_in_variables,
 };
 
 /// What a step of the shared list changed: the list, and the variables of
@@ -32,6 +39,80 @@ pub(super) struct TestVariables {
     pub(super) id: SimulationPlanId,
     pub(super) before: Vec<DesignVariable>,
     pub(super) after: Vec<DesignVariable>,
+}
+
+/// A shared variable called something else, and what that replaced, so that
+/// Undo gives back what stood there rather than the old name in every place
+/// that reads the new one.
+#[derive(Debug, Clone)]
+pub(super) struct SharedRename {
+    id: DesignVariableId,
+    before: Vec<DesignVariable>,
+    after: Vec<DesignVariable>,
+    /// Every test that read the variable, or its new name already.
+    tests: Vec<HeldReaders>,
+}
+
+/// What one test read its variables in before a rename.
+#[derive(Debug, Clone)]
+struct HeldReaders {
+    setup: SimulationPlanImportDocument,
+    variables: Vec<DesignVariable>,
+    specifications: Vec<SpecificationDefinition>,
+}
+
+impl HeldReaders {
+    fn readers(&self) -> VariableReaders<'_> {
+        VariableReaders {
+            variables: &self.variables,
+            analyses: &self.setup.analysis_plan,
+            run_set: &self.setup.run_set,
+            options: &self.setup.options,
+            specifications: &self.specifications,
+        }
+    }
+}
+
+impl SharedRename {
+    /// Whether the list stands as the rename left it (`Undo`) or as it was
+    /// before it (`Redo`).
+    pub(super) fn stands(&self, model: &Model, way: Way) -> bool {
+        let standing = if way == Way::Undo {
+            &self.after
+        } else {
+            &self.before
+        };
+        model.sim_setup.shared_variables == *standing
+    }
+
+    /// Take the rename back (`Undo`) or make it again (`Redo`) in `next`.
+    /// Returns the tests moved, from their revisions in `model`.
+    pub(super) fn put(
+        &self,
+        next: &mut TestsList,
+        model: &Model,
+        way: Way,
+    ) -> Result<Vec<Moved>, String> {
+        let (list, back) = match way {
+            Way::Undo => (&self.before, Some(self)),
+            Way::Redo => (&self.after, None),
+        };
+        let name = list
+            .iter()
+            .find(|variable| variable.id == self.id)
+            .map(|variable| variable.name.as_str())
+            .ok_or_else(no_longer_shared)?;
+        let (_, moved) = next.rename_shared(model, self.id, name, back)?;
+        Ok(moved)
+    }
+
+    /// About what the step holds in memory.
+    pub(super) fn bytes(&self) -> usize {
+        let tests = self.tests.iter().map(|held| {
+            held_bytes(&held.setup) + held_bytes(&held.variables) + held_bytes(&held.specifications)
+        });
+        held_bytes(&self.before) + held_bytes(&self.after) + tests.sum::<usize>()
+    }
 }
 
 /// A test whose revision a step moved, from and to.
@@ -138,6 +219,40 @@ impl Model {
         self.commit_shared_change(format!("keeping {name} in {test}"), next, Some(plan))
     }
 
+    /// Call the shared variable `id` `to`, with every place of every test
+    /// that reads it: one step of the tests list. A test that sets the name
+    /// itself gives its own value the new name too. Returns how many places
+    /// took the name.
+    pub(in crate::workbench::app_state::design_history) fn rename_shared_variable(
+        &mut self,
+        id: DesignVariableId,
+        to: &str,
+    ) -> Result<usize, String> {
+        let before = self.sim_setup.shared_variables.clone();
+        let from = before
+            .iter()
+            .find(|variable| variable.id == id)
+            .map(|variable| variable.name.clone())
+            .ok_or_else(no_longer_shared)?;
+        let mut next = self.clone_for_tests_list();
+        let tests = next.held_readers(&from, to)?;
+        let (places, moved) = next.rename_shared(self, id, to, None)?;
+        next.check_shared_list(self)?;
+        let after = next.setup.shared_variables.clone();
+        next.adopt(self)?;
+        self.project_design_history.setup.carry(&moved);
+        self.record_tests_list_change(
+            format!("renaming the shared variable {from}"),
+            TestCatalogChange::SharedRenamed(SharedRename {
+                id,
+                before,
+                after,
+                tests,
+            }),
+        );
+        Ok(places)
+    }
+
     /// Change the project's shared variables and the own variables of the
     /// test `plan` together with `change`, as one step of the tests list
     /// named `description`: an edit that reaches a shared variable and one
@@ -219,7 +334,7 @@ impl TestsList {
         let at = shared
             .iter()
             .position(|variable| variable.id == id)
-            .ok_or_else(|| "The variable is no longer shared.".to_owned())?;
+            .ok_or_else(no_longer_shared)?;
         let variable = shared.remove(at);
         let name = variable.name.clone();
         let own = &mut self.own_variables_mut(plan)?.design_variables;
@@ -230,6 +345,166 @@ impl TestsList {
             own.push(variable);
         }
         Ok(name)
+    }
+
+    /// What each test that reads the variable `from`, or `to` already, reads
+    /// its variables in, for Undo to give back after `from` is renamed `to`.
+    fn held_readers(&self, from: &str, to: &str) -> Result<Vec<HeldReaders>, String> {
+        let mut held = Vec::new();
+        for test in self.setup.plan_order() {
+            let payload = self.workspace.content.plan_data(test);
+            let readers = HeldReaders {
+                setup: self
+                    .setup
+                    .export_plan(test)
+                    .map_err(|error| error.to_string())?,
+                variables: own_variables(&self.workspace, test).to_vec(),
+                specifications: payload.map_or_else(Vec::new, |payload| {
+                    payload.specification_definitions.clone()
+                }),
+            };
+            let uses = VariableUses::of(readers.readers());
+            let sets_it = readers
+                .variables
+                .iter()
+                .any(|variable| variable.name.eq_ignore_ascii_case(from));
+            if sets_it || !uses.places(from).is_empty() || !uses.places(to).is_empty() {
+                held.push(readers);
+            }
+        }
+        Ok(held)
+    }
+
+    /// Call the shared variable `id` `to`, and write the name in every place
+    /// of every test that reads it. Where this takes the rename `back`, what
+    /// it replaced is put back instead. Returns how many places there were
+    /// and the tests moved, from their revisions in `model`.
+    fn rename_shared(
+        &mut self,
+        model: &Model,
+        id: DesignVariableId,
+        to: &str,
+        back: Option<&SharedRename>,
+    ) -> Result<(usize, Vec<Moved>), String> {
+        let tests = self.setup.plan_order();
+        let shared = &mut self.setup.shared_variables;
+        let at = shared
+            .iter()
+            .position(|variable| variable.id == id)
+            .ok_or_else(no_longer_shared)?;
+        let from = shared[at].name.clone();
+        let named = |variable: &DesignVariable| variable.name.eq_ignore_ascii_case(to);
+        if !from.eq_ignore_ascii_case(to) {
+            if shared.iter().any(named) {
+                return Err(format!("{to} is taken by another variable."));
+            }
+            if let Some(test) = tests
+                .iter()
+                .find(|test| own_variables(&self.workspace, **test).iter().any(named))
+            {
+                return Err(format!(
+                    "{to} is taken by a variable of the test {}.",
+                    model.test_name(*test)
+                ));
+            }
+        }
+        let mut places = rename_in_variables(shared, &from, to);
+        shared[at].name = to.to_owned();
+        shared[at].validate()?;
+        if let Some(rename) = back {
+            shared.clone_from(&rename.before);
+        }
+        let mut reading = Vec::new();
+        for test in tests {
+            let held = back.and_then(|rename| {
+                let mut tests = rename.tests.iter();
+                tests.find(|held| held.setup.source_plan_id == test)
+            });
+            let (names, count) = self.rename_in_test(test, &from, to, held)?;
+            places += count;
+            if names.analyses.is_some() || names.run_set.is_some() || names.options.is_some() {
+                reading.push((test, names));
+            }
+        }
+        // Every test that reads the variable reads it by another name now.
+        let mut moved = self.expire_runs(model)?;
+        let detail = format!("Renamed shared variable {from} to {to}.");
+        for (test, names) in reading {
+            self.adopt_in(test, names, &detail)?;
+        }
+        for (test, _, reached) in &mut moved {
+            *reached = revision_of(&self.setup, *test)?;
+        }
+        Ok((places, moved))
+    }
+
+    /// Write `to` for the shared variable `from` in what the pages of `test`
+    /// hold, its own value for the name included, or give them back what
+    /// they `held` before the rename this takes back. Returns the parts of
+    /// its setup that change with it, and how many places there were.
+    fn rename_in_test(
+        &mut self,
+        test: SimulationPlanId,
+        from: &str,
+        to: &str,
+        held: Option<&HeldReaders>,
+    ) -> Result<(MovedNames, usize), String> {
+        let setup = self
+            .setup
+            .export_plan(test)
+            .map_err(|error| error.to_string())?;
+        let payload = self.own_variables_mut(test)?;
+        let readers = TestReaders {
+            analyses: &setup.analysis_plan,
+            run_set: &setup.run_set,
+            options: &setup.options,
+        };
+        let changed = match held {
+            Some(held) => readers.rename_back(payload, held.readers(), to, from)?,
+            None => readers.rename(payload, from, to)?,
+        };
+        if let Some(own) = payload
+            .design_variables
+            .iter_mut()
+            .find(|variable| variable.name.eq_ignore_ascii_case(from))
+        {
+            // As the test wrote it, where it set the name before the rename.
+            own.name = held
+                .and_then(|held| held.variables.iter().find(|held| held.id == own.id))
+                .filter(|held| held.name.eq_ignore_ascii_case(to))
+                .map_or_else(|| to.to_owned(), |held| held.name.clone());
+            own.revision = own.revision.next().map_err(|error| error.to_string())?;
+        }
+        if self.setup.stable_analysis_plan()?.id() == test {
+            self.workspace.content.sync_legacy_specs_projection(test);
+        }
+        Ok(changed)
+    }
+
+    /// Make `names` those of `test`, as one change of it named `detail`. A
+    /// test put away takes them open, then goes back to its place.
+    fn adopt_in(
+        &mut self,
+        test: SimulationPlanId,
+        names: MovedNames,
+        detail: &str,
+    ) -> Result<(), String> {
+        let open = self.setup.stable_analysis_plan()?.id();
+        if test == open {
+            if let Some(options) = &names.options {
+                self.setup.session.options_draft = OptionsDialogState::from_options(options);
+            }
+            return adopt_names(&mut self.setup.setup, names, detail).map(|_| ());
+        }
+        let setup = &mut self.setup.setup;
+        setup
+            .activate_plan(test)
+            .map_err(|error| error.to_string())?;
+        adopt_names(setup, names, detail)?;
+        setup
+            .activate_plan(open)
+            .map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     /// The payload of the test `plan`, made where it has none yet.
@@ -316,6 +591,10 @@ impl TestsList {
         }
         Ok(moved)
     }
+}
+
+fn no_longer_shared() -> String {
+    "The variable is no longer shared.".to_owned()
 }
 
 /// The own variables of the test `id` in `workspace`; none where it holds

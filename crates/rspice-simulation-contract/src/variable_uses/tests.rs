@@ -143,6 +143,69 @@ fn every_place_that_reads_a_variable_is_listed_and_follows_its_rename() {
     assert_eq!(after.variables[0].name, "vdd", "its own name is not a use");
 }
 
+/// The way back gives each part what it read before the rename, capitals and
+/// places that read the new name already included, and turns the name back in
+/// a part edited since.
+#[test]
+fn the_way_back_of_a_rename_gives_back_what_stood_there() {
+    let (variables, mut analyses, run_set, options, specifications) = read_everywhere();
+    let (other, _) = analyses.insert(AnalysisKind::Transient).expect("a second");
+    let stop = |plan: &mut SimulationPlan, at: usize, text: &str| {
+        let id = plan.instances()[at].id();
+        plan.edit(id, |draft| {
+            if let AnalysisDraft::Transient(draft) = draft {
+                draft.stop = text.to_owned();
+            }
+        })
+        .expect("its settings");
+    };
+    let second = analyses
+        .instances()
+        .iter()
+        .position(|instance| instance.id() == other)
+        .expect("it is listed");
+    stop(&mut analyses, second, "{VSUP*VDD}");
+    let before = VariableReaders {
+        variables: &variables,
+        analyses: &analyses,
+        run_set: &run_set,
+        options: &options,
+        specifications: &specifications,
+    };
+    let renamed = renamed_readers(before, "vdd", "vsup").expect("every place takes it");
+    let mut left = renamed.analyses.expect("the analyses read it");
+    // The first one is edited after the rename.
+    stop(&mut left, 0, "{3*vsup}");
+    let after = VariableReaders {
+        variables: renamed.variables.as_deref().expect("half reads it"),
+        analyses: &left,
+        run_set: renamed.run_set.as_ref().expect("a row sweeps it"),
+        options: renamed.options.as_ref().expect("a net starts from it"),
+        specifications: renamed.specifications.as_deref().expect("a card reads it"),
+    };
+    let back = readers_before_rename(after, before, "vdd", "vsup").expect("every place");
+    assert_eq!(back.variables.as_deref(), Some(variables.as_slice()));
+    assert_eq!(
+        back.run_set.expect("the row").dimensions,
+        run_set.dimensions
+    );
+    assert_eq!(
+        back.options.expect("the net").initial_conditions,
+        options.initial_conditions
+    );
+    assert_eq!(
+        back.specifications.as_deref(),
+        Some(specifications.as_slice())
+    );
+    let analyses = back.analyses.expect("the analyses");
+    let stop = |at: usize| match analyses.instances()[at].draft() {
+        AnalysisDraft::Transient(draft) => draft.stop.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(stop(second), "{VSUP*VDD}");
+    assert_eq!(stop(0), "{3*vdd}");
+}
+
 /// A rename changes whole names and nothing that only looks like one.
 #[test]
 fn a_rename_changes_whole_names_alone() {
