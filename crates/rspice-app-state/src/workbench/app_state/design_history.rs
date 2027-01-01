@@ -1088,14 +1088,23 @@ impl Model {
             .pop()
             .expect("the guarded project transaction remains present");
         let cells_before = library_cell_keys(self);
-        if let Some(prepared) = prepared {
-            record
-                .body
-                .apply_prepared_reference(self, prepared, forward)?;
+        let applied = if let Some(prepared) = prepared {
+            (record.body).apply_prepared_reference(self, prepared, forward)
         } else if forward {
-            record.body.apply_after(self, selected_model, effects)?;
+            record.body.apply_after(self, selected_model, effects)
         } else {
-            record.body.apply_before(self, selected_model, effects)?;
+            record.body.apply_before(self, selected_model, effects)
+        };
+        if let Err(why) = applied {
+            // This one left everything as it was, so it can be taken later.
+            if matches!(record.body, ProjectDesignBody::CopiedFiles(_)) {
+                let history = &mut self.project_design_history;
+                match forward {
+                    true => history.redo.push(record),
+                    false => history.undo.push(record),
+                }
+            }
+            return Err(why);
         }
         Ok(AppliedProjectStep {
             forward,
