@@ -32,7 +32,7 @@ rspice-simulation-contract.workspace = true
 # Source-edge syntax retains the canonical netlist path grammar.
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v5", "serde"] }

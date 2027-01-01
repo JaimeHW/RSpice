@@ -66,6 +66,12 @@ impl ProjectFile {
             .flat_map(|context| &mut context.model_libraries)
             .filter(|held| held.name == library)
         {
+            let name = library.root_path.as_deref().map_or_else(
+                || library.name.clone(),
+                |path| file_name(&path.to_string_lossy()).to_owned(),
+            );
+            library.root_path = Some(PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}")));
+            library.source_authority = ModelSourceAuthority::External;
             library.leave_out_text();
         }
     }
@@ -399,13 +405,8 @@ impl ProjectModelLibrary {
         }
     }
 
-    fn leave_out_text(&mut self) {
-        let name = self.root_path.as_deref().map_or_else(
-            || self.name.clone(),
-            |path| file_name(&path.to_string_lossy()).to_owned(),
-        );
-        self.root_path = Some(PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}")));
-        self.source_authority = ModelSourceAuthority::External;
+    /// Holds nothing of its file but where it is.
+    pub(crate) fn leave_out_text(&mut self) {
         self.source_closure.clear();
         self.source_contents.clear();
         self.source_edges.clear();
