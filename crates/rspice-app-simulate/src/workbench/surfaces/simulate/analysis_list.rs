@@ -12,6 +12,7 @@ use crate::ui::widgets::table::{
 };
 use crate::workbench::app_state::design_history::SetupParts;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+use std::collections::HashMap;
 
 mod clipboard;
 mod order;
@@ -271,25 +272,80 @@ fn authored(task: &rspice_results::run_receipt::PreparedRunTaskReceipt) -> Analy
         .map_or(task.instance_id(), |derived| derived.authored())
 }
 
+/// How each analysis last ran, and what that was read from: the kept runs,
+/// the test, its newest run and whether that one goes, and how many of its
+/// tasks have started.
+#[derive(Clone)]
+struct KeptLastRuns {
+    runs: crate::state::RunHistoryRevision,
+    plan: SimulationPlanId,
+    plan_revision: crate::product::ObjectRevision,
+    newest: Option<(usize, bool)>,
+    started: usize,
+    last: std::sync::Arc<Vec<(AnalysisInstanceId, LastRun)>>,
+}
+
+/// [`last_runs`], kept until a run or the plan changes: a kept run can hold
+/// thousands of results, and the list is drawn on every frame.
+fn kept_last_runs(
+    ctx: &egui::Context,
+    model: &Model,
+    plan: &crate::simulation::plan::SimulationPlan,
+) -> std::sync::Arc<Vec<(AnalysisInstanceId, LastRun)>> {
+    let slot = egui::Id::new(LIST_TABLE).with("last-runs");
+    let runs = model.simulation.retained.runs.revision();
+    let newest = newest_run(model);
+    let started = model.simulation.execution.started_tasks.len();
+    let kept = ctx
+        .data(|data| data.get_temp::<KeptLastRuns>(slot))
+        .filter(|kept| {
+            kept.runs == runs
+                && kept.plan == plan.id()
+                && kept.plan_revision == plan.revision()
+                && kept.newest == newest
+                && kept.started == started
+        });
+    if let Some(kept) = kept {
+        return kept.last;
+    }
+    let last = std::sync::Arc::new(last_runs(model, plan));
+    let kept = KeptLastRuns {
+        runs,
+        plan: plan.id(),
+        plan_revision: plan.revision(),
+        newest,
+        started,
+        last: std::sync::Arc::clone(&last),
+    };
+    ctx.data_mut(|data| data.insert_temp(slot, kept));
+    last
+}
+
 /// How each analysis last ran: in the test's newest run that holds a task
 /// of it. A run of some of the test's tasks again holds only those, so the
-/// analyses it leaves out read the run before it that ran them.
-fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
+/// analyses it leaves out read the run before it that ran them. The runs are
+/// read from the newest back, until every analysis of `plan` has answered.
+fn last_runs(
+    model: &Model,
+    plan: &crate::simulation::plan::SimulationPlan,
+) -> Vec<(AnalysisInstanceId, LastRun)> {
     let Some((newest, executing)) = newest_run(model) else {
         return Vec::new();
     };
-    let plan_id = model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .map(|plan| plan.id());
     let mut last = run_states(model, newest, executing);
     let older = model.simulation.retained.runs.iter().enumerate();
     for (index, run) in older.skip(newest + 1) {
+        let answered = plan
+            .instances()
+            .iter()
+            .all(|instance| last.iter().any(|(id, _)| *id == instance.id()));
+        if answered {
+            break;
+        }
         let of_test = run
             .prepared_receipt()
             .and_then(crate::state::PreparedRunReceipt::simulation_plan_id)
-            == plan_id;
+            == Some(plan.id());
         if !of_test {
             continue;
         }
@@ -336,9 +392,14 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
     let mut stopped = vec![false; ids.len()];
     let mut stopped_for: Vec<Option<f64>> = vec![None; ids.len()];
     let stopped_by_reader = run.lifecycle == crate::state::SimulationRunLifecycle::Aborted;
+    let times = run
+        .task_times
+        .iter()
+        .map(|time| (time.task, time))
+        .collect::<HashMap<_, _>>();
     let mut stop = |at: usize, task: Option<AnalysisInstanceId>| {
         stopped[at] = true;
-        if let Some(time) = task.and_then(|task| run.task_time(task)) {
+        if let Some(time) = task.and_then(|task| times.get(&task)) {
             let ran = (time.ended - time.started).max(0.0);
             stopped_for[at] = Some(stopped_for[at].unwrap_or(0.0) + ran);
         }
@@ -395,19 +456,20 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
             );
         }
     }
+    // The tasks that kept a result, and those of them whose result is whole.
+    let of_tasks = |whole: bool| {
+        run.analyses
+            .iter()
+            .filter(|result| !(whole && result.is_live_partial()))
+            .filter_map(|result| Some(result.provenance.as_ref()?.source_instance_id()))
+            .collect::<HashSet<_>>()
+    };
     // A task Stop ended after it started that kept no result at all.
     if stopped_by_reader && !executing {
-        let kept_any = |task: AnalysisInstanceId| {
-            run.analyses.iter().any(|result| {
-                result
-                    .provenance
-                    .as_ref()
-                    .is_some_and(|provenance| provenance.source_instance_id() == task)
-            })
-        };
+        let kept_any = of_tasks(false);
         for task in receipt.tasks() {
             let instance = task.instance_id();
-            if kept_any(instance) || run.task_time(instance).is_none() {
+            if kept_any.contains(&instance) || !times.contains_key(&instance) {
                 continue;
             }
             if let Some(at) = ids.iter().position(|id| *id == authored(task)) {
@@ -421,23 +483,22 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
     // has tasks to solve and none of them has started.
     let mut waiting = vec![false; ids.len()];
     if executing {
-        let started = &model.simulation.execution.started_tasks;
-        let finished = |task: &rspice_results::run_receipt::PreparedRunTaskReceipt| {
-            run.analyses.iter().any(|result| {
-                !result.is_live_partial()
-                    && result.provenance.as_ref().is_some_and(|provenance| {
-                        provenance.source_instance_id() == task.instance_id()
-                    })
-            })
-        };
-        for task in receipt.tasks().iter().filter(|task| !finished(task)) {
+        let started = model
+            .simulation
+            .execution
+            .started_tasks
+            .iter()
+            .map(|started| started.instance)
+            .collect::<HashSet<_>>();
+        let finished = of_tasks(true);
+        for task in receipt.tasks() {
+            if finished.contains(&task.instance_id()) {
+                continue;
+            }
             let Some(at) = ids.iter().position(|id| *id == authored(task)) else {
                 continue;
             };
-            if started
-                .iter()
-                .any(|started| started.instance == task.instance_id())
-            {
+            if started.contains(&task.instance_id()) {
                 running[at] = true;
             } else {
                 waiting[at] = true;
@@ -549,7 +610,8 @@ pub(super) fn list_rows(
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
     let rows = plan_rows(setup, plan, &swept_names(model, plan));
-    Ok(with_runs(model, plan, participation, &rows))
+    let last = last_runs(model, plan);
+    Ok(with_runs(plan, participation, &rows, &last))
 }
 
 /// The names of the test's design variables, which a DC sweep's row tells
@@ -692,14 +754,14 @@ impl MenuRefusals {
 }
 
 /// `rows` with where each analysis runs and how it last ran, which change
-/// while the plan does not: with the run set, and with the runs.
+/// while the plan does not: with the run set, and with the runs, `last`
+/// being [`last_runs`].
 fn with_runs(
-    model: &Model,
     plan: &crate::simulation::plan::SimulationPlan,
     participation: &participation::PlanParticipation,
     rows: &[ListRow],
+    last: &[(AnalysisInstanceId, LastRun)],
 ) -> Vec<ListRow> {
-    let last = last_runs(model);
     rows.iter()
         .map(|row| {
             let mut row = row.clone();
@@ -737,7 +799,8 @@ fn kept_rows(
 ) -> Result<Vec<ListRow>, String> {
     let plan = model.sim_setup.stable_analysis_plan()?;
     let rows = kept_plan_rows(ui, model)?;
-    Ok(with_runs(model, plan, participation, &rows))
+    let last = kept_last_runs(ui.ctx(), model, plan);
+    Ok(with_runs(plan, participation, &rows, &last))
 }
 
 /// The rows the plan alone decides, in the list's order, kept since the plan,

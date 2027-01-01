@@ -228,6 +228,49 @@ fn an_analysis_the_newest_run_left_out_reads_the_run_that_ran_it() {
     }
 }
 
+/// How the analyses last ran is read again once a run, the plan or the tasks
+/// that have started change, and kept while none of them does.
+#[test]
+fn how_the_analyses_last_ran_is_kept_until_a_run_changes() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batches,
+    };
+    use rspice_simulation_contract::drafts::TranSetup;
+    use std::sync::Arc;
+
+    let state = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let mut state = run_generated_batches(state, 1);
+    let ctx = egui::Context::default();
+    let read = |model: &Model| {
+        let plan = model.sim_setup.stable_analysis_plan().expect("stable plan");
+        kept_last_runs(&ctx, model, plan)
+    };
+    let first = read(&state.model);
+    assert!(
+        first
+            .iter()
+            .any(|(_, state)| matches!(state, LastRun::Passed(_)))
+    );
+    assert!(Arc::ptr_eq(&first, &read(&state.model)), "nothing changed");
+
+    state.model.simulation.retained.runs[0].analyses[0].success = false;
+    let failed = read(&state.model);
+    assert!(
+        failed
+            .iter()
+            .any(|(_, state)| matches!(state, LastRun::Failed(_)))
+    );
+    state.model.simulation.retained.runs.clear();
+    assert!(read(&state.model).is_empty());
+}
+
 /// A task run again in its run a minute after the run ended counts the time
 /// it took toward its analysis, and the results kept before it keep theirs.
 #[test]
