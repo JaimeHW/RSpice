@@ -171,7 +171,7 @@ pub enum VariableImportEffect {
     /// The variable is new.
     Adds,
     /// A variable has the name already and takes what the row states: what
-    /// that changes, in words, as in "1.8 to 1.2 and its range".
+    /// that changes, in words, as in "1.8 becomes 1.2, and its range changes".
     Updates(String),
     /// A variable has the name and all the row states already.
     Keeps,

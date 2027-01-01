@@ -3134,9 +3134,7 @@ const PAINTED_UI_CRATES: &[&str] = &[
 /// all — and this is what was left.
 const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-app-results/src/workbench/docks/inspector/results.rs::trace_colour_row",
-    "rspice-app-simulate/src/workbench/surfaces/simulate.rs::paint_control_row_label",
     "rspice-app-simulate/src/workbench/surfaces/simulate/analysis_form/rows.rs::property_row",
-    "rspice-app-simulate/src/workbench/surfaces/simulate/workflows.rs::workflow_section_heading",
     "rspice-app-workbench/src/workbench/docks/drawers.rs::mobile_navigation_dialog",
     "rspice-app-workbench/src/workbench/docks/drawers.rs::mobile_navigation_group",
     "rspice-app/src/workbench/app/dialogs/help.rs::render_shortcuts_help_dialog",

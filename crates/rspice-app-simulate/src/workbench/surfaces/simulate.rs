@@ -84,9 +84,7 @@ use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{SimulationWorkflowDialog, WorkbenchSession, Workspace};
 use rspice_simulation::runner::{TfRunConfig, infer_tf_run_config};
 
-use super::super::design_system::{
-    WorkbenchIcon, property_row, property_row_control_columns, property_row_problem,
-};
+use super::super::design_system::{WorkbenchIcon, property_row, property_row_problem};
 use crate::workbench::simulate::commands::SimulateCommand;
 
 /// The window width at and under which the Analyses route stacks its list
@@ -473,29 +471,6 @@ fn prior_plan_run(model: &Model) -> Option<PriorPlanRun> {
 
 fn adjusted_scroll_for_stack_delta(scroll_y: f32, before: f32, after: f32) -> f32 {
     (scroll_y + after - before).max(0.0)
-}
-
-/// Paint a control row's label into the property list's label column, and
-/// leave the cursor at the value column.
-///
-/// `allocate_exact_size` rather than a laid-out label: a label allocation that
-/// shrinks to its own text is what put these rows' controls in a column of
-/// their own.
-pub(super) fn paint_control_row_label(ui: &mut Ui, label: &str, row_width: f32) {
-    let (label_left, value_left) = property_row_control_columns(ui, row_width);
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(value_left, ui.spacing().interact_size.y),
-        Sense::hover(),
-    );
-    ui.painter()
-        .with_clip_rect(rect.intersect(ui.clip_rect()))
-        .text(
-            egui::pos2(rect.left() + label_left, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            theme::sans(tokens::FS_0, FontWeight::Regular),
-            Tokens::get(ui.ctx()).color.text_dim,
-        );
 }
 
 #[cfg(any(test, feature = "test-support"))]

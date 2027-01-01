@@ -22,7 +22,11 @@ use crate::product::SimulationPlanId;
 use crate::state::{DesignVariable, DesignVariableDefect, DesignVariableQuantity, SimulationPage};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogSize, select};
+use crate::ui::widgets::table::{Cell, Column, DataTable, LineHeights};
+use crate::ui::widgets::{
+    CheckState, DIALOG_BODY_INSET, Dialog, DialogHintTone, DialogSize, FormRows, Problem,
+    band_header, dialog_band,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -31,10 +35,8 @@ use crate::workbench::state::{
     SimulationWorkflowDialog, VariableImportEffect, VariableImportRefusal,
 };
 
-use super::workflows::{
-    commit_plan_change, finish_workflow_choice, workflow_section_heading, workflow_setting_row,
-    workflow_split_over, workflow_validation_message,
-};
+use super::drafts::capitalised;
+use super::workflows::{commit_plan_change, finish_workflow_choice};
 
 /// The variable a row's draft describes, or the contract it breaks and why.
 ///
@@ -504,11 +506,21 @@ fn resolve_row(
             };
             (row_draft, shared, refusal)
         }
-        Err(refusal) => (
-            DesignVariableDraft::default(),
-            false,
-            Some(refusal.at_line(line)),
-        ),
+        // The row as the sheet writes it, so the table names what it refuses.
+        Err(refusal) => {
+            let cell = |column: usize| {
+                binding[column]
+                    .and_then(|field| cells.get(field))
+                    .map_or("", |cell| cell.trim())
+                    .to_owned()
+            };
+            let row_draft = DesignVariableDraft {
+                name: cell(NAME),
+                expression: cell(EXPRESSION),
+                ..DesignVariableDraft::default()
+            };
+            (row_draft, false, Some(refusal.at_line(line)))
+        }
     };
     let name = refusal
         .as_ref()
@@ -526,31 +538,31 @@ fn resolve_row(
     }
 }
 
-/// What taking `row` in the place of `before` changes, in words: "1.8 to 1.2
-/// and its range". `None` where it changes nothing.
+/// What taking `row` in the place of `before` changes, in words: "1.8 becomes
+/// 1.2, and its range changes". `None` where it changes nothing.
 fn changes(before: &DesignVariable, row: &DesignVariable) -> Option<String> {
-    let mut changed = Vec::new();
-    if before.expression != row.expression {
-        changed.push(format!("{} to {}", before.expression, row.expression));
-    }
-    for (differs, words) in [
-        (before.quantity != row.quantity, "its quantity"),
-        (before.allowed_range != row.allowed_range, "its range"),
-        (
-            before.tunable != row.tunable,
-            "whether the optimizer may tune it",
-        ),
-        (before.description != row.description, "its description"),
-    ] {
-        if differs {
-            changed.push(words.to_owned());
-        }
-    }
-    let last = changed.pop()?;
-    Some(if changed.is_empty() {
-        last
+    let value = (before.expression != row.expression)
+        .then(|| format!("{} becomes {}", before.expression, row.expression));
+    let mut others = [
+        (before.quantity != row.quantity, "quantity"),
+        (before.allowed_range != row.allowed_range, "range"),
+        (before.tunable != row.tunable, "tunable setting"),
+        (before.description != row.description, "description"),
+    ]
+    .into_iter()
+    .filter_map(|(differs, words)| differs.then_some(words))
+    .collect::<Vec<_>>();
+    let Some(last) = others.pop() else {
+        return value;
+    };
+    let others = if others.is_empty() {
+        format!("its {last} changes")
     } else {
-        format!("{} and {last}", changed.join(", "))
+        format!("its {} and {last} change", others.join(", "))
+    };
+    Some(match value {
+        Some(value) => format!("{value}, and {others}"),
+        None => capitalised(&others),
     })
 }
 
@@ -559,9 +571,7 @@ fn changes(before: &DesignVariable, row: &DesignVariable) -> Option<String> {
 /// says of one row depends on the others, so it is said again whenever one is
 /// switched.
 fn mark_rows(draft: &mut DesignVariableImportDraft) {
-    use std::collections::hash_map::Entry;
-
-    let mut taken = std::collections::HashMap::<(bool, String), u64>::new();
+    let mut taken = std::collections::HashSet::<(bool, String)>::new();
     for row in &mut draft.rows {
         if matches!(row.refusal, Some(VariableImportRefusal::Collision { .. })) {
             row.refusal = None;
@@ -570,18 +580,13 @@ fn mark_rows(draft: &mut DesignVariableImportDraft) {
         if !row.accepted {
             continue;
         }
-        match taken.entry((row.shared, row.name.to_ascii_lowercase())) {
-            Entry::Vacant(free) => {
-                free.insert(row.line);
-            }
-            Entry::Occupied(earlier) => {
-                row.accepted = false;
-                row.refusal = Some(VariableImportRefusal::Collision {
-                    line: row.line,
-                    subject: row.name.clone(),
-                    detail: format!("line {} is on and has the same name", earlier.get()),
-                });
-            }
+        if !taken.insert((row.shared, row.name.to_ascii_lowercase())) {
+            row.accepted = false;
+            row.refusal = Some(VariableImportRefusal::Collision {
+                line: row.line,
+                subject: row.name.clone(),
+                detail: "an earlier ticked row has this name".to_owned(),
+            });
         }
     }
 }
@@ -599,7 +604,7 @@ fn import_refusal(draft: &DesignVariableImportDraft) -> Option<String> {
         .iter()
         .any(DesignVariableImportRow::can_be_imported)
     {
-        "No row is switched on."
+        "No row is ticked."
     } else if draft.rows.iter().all(|row| row.refusal.is_none()) {
         "The variables have everything this sheet states already."
     } else {
@@ -617,12 +622,21 @@ fn import_label(rows: usize) -> String {
     }
 }
 
-/// What the mapping asks of a sheet's columns.
-const COLUMN_RULE: &str = "Every row must fill a column marked required. Where the sheet has no \
-                           column for another field, a variable keeps what it has and a new one \
-                           takes the default.";
+/// What the import asks of the sheet's columns.
+const COLUMN_RULE: &str = "Every row needs a name and a value. Where a field has no column, an \
+                           existing variable keeps what it has and a new one takes the default.";
 
-/// The guided design-variable import.
+/// How tall the window stands over a sheet it can read: the eight fields and
+/// what is said under them, with a longer list of rows scrolling beside them.
+const HEIGHT: f32 = 560.0;
+/// The width of the pane that says which column fills which field.
+const COLUMNS_WIDTH: f32 = 340.0;
+/// The body width from which the two panes stand side by side.
+const ACROSS: f32 = 720.0;
+/// The rows the list shows at least, however short of room the window is.
+const LEAST_ROWS: f32 = 4.0;
+
+/// The window that imports variables from a sheet.
 pub(super) fn design_variable_import_dialog(
     ctx: &egui::Context,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -634,148 +648,172 @@ pub(super) fn design_variable_import_dialog(
     };
     let plan_id = plan.id();
 
-    let mut changed = false;
-    draft.validation_error = import_refusal(&draft);
-    let enabled = draft.validation_error.is_none();
-    let importable = draft
-        .rows
-        .iter()
-        .filter(|row| row.can_be_imported())
-        .count();
-    let total = draft.rows.len();
-    let accepted = draft.accepted_count();
-
-    let choice = Dialog::new("Import variables", import_label(accepted))
+    let refused = import_refusal(&draft);
+    let mut dialog = Dialog::new("Import variables", import_label(draft.accepted_count()))
         .description(
             "Choose the column of the sheet that fills each field, and the rows to import. A row \
          whose name a variable has already updates that variable. The import is one step of Undo.",
         )
-        .size(DialogSize::SimulationWorkflow)
+        .size(DialogSize::WideWorkflow)
         .flush_body()
+        .overlay_scrollbar()
         .ghost("Cancel")
-        .primary_enabled(enabled)
-        .primary_on_enter(false)
-        .show(ctx, |ui| {
-            // The refusal first. It is the one thing that decides whether the
-            // primary control does anything, and under a tall left column it sat
-            // below the fold of the body it governs.
-            workflow_validation_message(ui, draft.validation_error.as_deref());
-            workflow_split_over(
-                ui,
-                &mut draft,
-                |ui, draft| {
-                    workflow_setting_row(ui, "Source", "The sheet this import is reading.", |ui| {
-                        ui.label(
-                            egui::RichText::new(&draft.source_name)
-                                .font(theme::mono(tokens::FS_0, FontWeight::Regular)),
-                        );
-                    });
-                    workflow_section_heading(ui, "Column mapping");
-                    if draft.headers.is_empty() {
-                        import_note(ui, "This sheet has no header row.");
-                    } else {
-                        changed |= mapping_rows(ui, draft);
-                        import_note(
-                            ui,
-                            &match unread_columns(draft) {
-                                Some(unread) => format!(
-                                    "{COLUMN_RULE} These columns of the sheet are not imported: \
-                                 {unread}."
-                                ),
-                                None => COLUMN_RULE.to_owned(),
-                            },
-                        );
-                    }
-                },
-                |ui, draft| {
-                    workflow_section_heading(
-                        ui,
-                        &format!("Rows \u{00b7} {importable} of {total} can be imported"),
-                    );
-                    if draft.rows.is_empty() {
-                        import_note(ui, "No row can be read yet, for the reason given above.");
-                    } else {
-                        row_table(ui, draft);
-                    }
-                    import_note(
-                        ui,
-                        &format!(
-                            "{accepted} of {total} row{} switched on.",
-                            if total == 1 { "" } else { "s" }
-                        ),
-                    );
-                },
+        .primary_enabled(refused.is_none())
+        .primary_on_enter(false);
+    // Why nothing can be imported, or why the last import failed.
+    if let Some(refusal) = refused.or_else(|| draft.validation_error.clone()) {
+        dialog = dialog.hint(refusal).hint_tone(DialogHintTone::Error);
+    }
+    // A sheet with no header row has nothing to choose from: its name, and
+    // why it cannot be read.
+    let read = !draft.headers.is_empty();
+    if read {
+        dialog = dialog.fixed_height(HEIGHT);
+    }
+    let mut asked = Asked::default();
+    let choice = dialog.show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        dialog_band(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&draft.source_name)
+                        .font(theme::sans(tokens::FS_1, FontWeight::SemiBold)),
+                )
+                .truncate(),
             );
         });
+        if read {
+            import_panes(ui, &draft, &mut asked);
+        }
+    });
 
-    if changed {
+    if let Some((column, field)) = asked.column {
+        bind_column(&mut draft, column, field);
+        draft.validation_error = None;
         resolve_rows(cx.model, plan_id, &mut draft);
+    }
+    if let Some((line, on)) = asked.switched {
+        draft.switch(line, on);
+        draft.validation_error = None;
+        mark_rows(&mut draft);
     }
     finish_workflow_choice(cx, choice, draft, commit_selected_rows);
 }
 
-/// One line per declared column, naming which of the sheet's own columns
-/// feeds it.
-///
-/// One line rather than the three a setting row takes. The note this drops was
-/// the same pair of sentences nine times over -- "Required. Every row must
-/// supply this." against "Optional. Unbound rows take the default." --
-/// which is one rule about the block, and belongs under it once.
-/// Nine two-line rows are also what pushed the row-validation table, which is
-/// the point of the import, below the fold of the body.
-fn mapping_rows(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
-    const UNBOUND: &str = "\u{2014} not in this sheet";
+/// What the reader asked of the window on this frame.
+#[derive(Default)]
+struct Asked {
+    /// The field given another column of the sheet, and the column: `None`
+    /// takes the field's column away.
+    column: Option<(usize, Option<usize>)>,
+    /// The line switched on or off, or every line where it is `None`.
+    switched: Option<(Option<u64>, bool)>,
+}
+
+/// Let `column` read `field` of the sheet. A field of the sheet feeds one
+/// column alone: two columns reading one cell is never what was meant, and
+/// the later choice is the one just made.
+fn bind_column(draft: &mut DesignVariableImportDraft, column: usize, field: Option<usize>) {
+    if field.is_some() {
+        for held in &mut draft.binding {
+            if *held == field {
+                *held = None;
+            }
+        }
+    }
+    if let Some(slot) = draft.binding.get_mut(column) {
+        *slot = field;
+    }
+}
+
+/// Which column fills which field, beside the rows that gives, or over them
+/// where the window is narrow. The rows scroll in their own pane, so the
+/// choice stays in sight beside a long sheet.
+fn import_panes(ui: &mut Ui, draft: &DesignVariableImportDraft, asked: &mut Asked) {
+    let t = Tokens::get(ui.ctx());
+    let origin = ui.cursor().left_top();
+    let width = ui.available_width();
+    let across = width >= ACROSS;
+    let pane = |ui: &mut Ui, rect: egui::Rect| {
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        pane.spacing_mut().item_spacing.y = 0.0;
+        pane
+    };
+    let side = if across { COLUMNS_WIDTH } else { width };
+    let mut columns = pane(
+        ui,
+        egui::Rect::from_min_size(origin, egui::vec2(side, ui.available_height().max(1.0))),
+    );
+    column_choices(&mut columns, draft, asked);
+    let chosen = columns.min_rect().height().ceil();
+
+    let lines = LineHeights::standard(&t);
+    let listed = crate::workbench::design_system::PANEL_SECTION_H
+        + lines.row.mul_add(LEAST_ROWS, lines.head);
+    let least = if across {
+        chosen.max(listed)
+    } else {
+        chosen + listed
+    };
+    let room =
+        Dialog::body_fill_floor(ui).map_or(least, |floor| (floor - origin.y).floor().max(least));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, room), egui::Sense::hover());
+    let rule = egui::Stroke::new(1.0, t.color.border);
+    let rows = if across {
+        ui.painter()
+            .vline(rect.left() + side - 0.5, rect.y_range(), rule);
+        rect.with_min_x(rect.left() + side)
+    } else {
+        ui.painter()
+            .hline(rect.x_range(), rect.top() + chosen - 0.5, rule);
+        rect.with_min_y(rect.top() + chosen)
+    };
+    let mut pane = pane(ui, rows);
+    pane.set_clip_rect(rows.intersect(ui.clip_rect()));
+    row_table(&mut pane, draft, asked);
+}
+
+/// One field a line, and the column of the sheet that fills it.
+fn column_choices(ui: &mut Ui, draft: &DesignVariableImportDraft, asked: &mut Asked) {
+    const UNBOUND: &str = "Not in the sheet";
+
+    band_header(ui, "Columns", None);
     let mut options = vec![UNBOUND.to_owned()];
     options.extend(draft.headers.iter().cloned());
-    let mut changed = false;
-
-    for (column, name) in COLUMNS.iter().enumerate() {
-        let bound = draft.binding.get(column).copied().flatten();
-        let current = bound
-            .and_then(|field| draft.headers.get(field))
-            .map_or(UNBOUND, String::as_str)
-            .to_owned();
-        let required = REQUIRED.contains(&column);
-        let label = if required {
-            format!("{name} \u{00b7} required")
-        } else {
-            (*name).to_owned()
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let row_width = ui.available_width().max(1.0);
-            let trailing = crate::workbench::design_system::panel_inset(ui);
-            super::paint_control_row_label(ui, &label, row_width);
-            let select_width = (ui.available_width() - trailing).max(1.0);
-            if let Some(picked) = select(
-                ui,
-                &format!("variable-import-column-{column}"),
-                name,
-                &current,
-                &options,
-                select_width,
-            ) {
-                let field = picked.checked_sub(1);
-                if draft.binding.get(column).copied().flatten() != field {
-                    // A field may feed only one declared column: two columns
-                    // reading one cell is never what was meant, and the second
-                    // choice is the one just made.
-                    if let Some(field) = field {
-                        for held in &mut draft.binding {
-                            if *held == Some(field) {
-                                *held = None;
-                            }
-                        }
-                    }
-                    if let Some(slot) = draft.binding.get_mut(column) {
-                        *slot = field;
-                    }
-                    changed = true;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(DIALOG_BODY_INSET as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut rows = FormRows::in_ui(ui);
+            for (column, name) in COLUMNS.iter().enumerate() {
+                let bound = draft.binding.get(column).copied().flatten();
+                let current = bound
+                    .and_then(|field| draft.headers.get(field))
+                    .map_or(UNBOUND, String::as_str);
+                if let Some(picked) = rows.select(
+                    &capitalised(name),
+                    &format!("variable-import-column-{column}"),
+                    current,
+                    &options,
+                ) && picked.checked_sub(1) != bound
+                {
+                    asked.column = Some((column, picked.checked_sub(1)));
                 }
             }
+            ui.add_space(DIALOG_BODY_INSET);
+            import_note(ui, COLUMN_RULE);
+            if let Some(unread) = unread_columns(draft) {
+                ui.add_space(6.0);
+                import_note(
+                    ui,
+                    &format!("These columns of the sheet are not imported: {unread}."),
+                );
+            }
         });
-    }
-    changed
 }
 
 /// The sheet's own columns that no declared field is reading.
@@ -790,173 +828,93 @@ fn unread_columns(draft: &DesignVariableImportDraft) -> Option<String> {
     (!unread.is_empty()).then(|| unread.join(", "))
 }
 
-/// The height the row table takes, and why it is not a constant.
-///
-/// The dialog gives its body a fixed height and the split hands each pane the
-/// room under the header; this table used a hard 220 points of it and left the
-/// rest of the surface blank. A five-row sheet showed two rows over three
-/// hundred points of empty dialog — and the rows it hid were the refused ones,
-/// which are the reason the import is being refused.
-///
-/// The body's own scroll viewport is the honest bound. Inside it `clip_rect` is
-/// that viewport, so this is the room the split actually left, less what the
-/// note under the table needs. Floored, because a stacked layout can put this
-/// pane where almost nothing is left and a table of no height states nothing.
-fn row_table_height(ui: &Ui) -> f32 {
-    /// What the sentence under the table takes at its two-line worst.
-    const NOTE_RESERVE: f32 = 56.0;
-    /// Enough for two rows and the edge of a third, so a table that is
-    /// scrollable looks scrollable.
-    const MINIMUM: f32 = 140.0;
-    (ui.clip_rect().bottom() - ui.cursor().top() - NOTE_RESERVE).max(MINIMUM)
+/// The rows of the sheet, each ticked while it is imported, with what
+/// importing it does or why it cannot be imported. The box at their head
+/// ticks or clears every row.
+fn row_table(ui: &mut Ui, draft: &DesignVariableImportDraft, asked: &mut Asked) {
+    let accepted = draft.accepted_count();
+    band_header(
+        ui,
+        "Rows",
+        Some(&format!("{accepted} of {} on", draft.rows.len())),
+    );
+    let importable = draft
+        .rows
+        .iter()
+        .filter(|row| row.can_be_imported())
+        .count();
+    let edge = DIALOG_BODY_INSET - crate::ui::widgets::table::CELL_PAD;
+    let mut columns = vec![
+        Column::name("Name", 110.0 + edge)
+            .checks(CheckState::of(accepted, importable))
+            .unsortable(),
+        Column::name("Value", 80.0).unsortable(),
+    ];
+    // Which variable a row changes: one every test reads, or the test's own.
+    let scopes = draft.rows.iter().any(|row| row.shared);
+    if scopes {
+        columns.push(Column::words("Scope", 84.0).unsortable());
+    }
+    columns.push(Column::reading("Change", 160.0 + edge).unsortable());
+    let response = DataTable::new("rspice.variable-import.rows", &columns, draft.rows.len())
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .max_height(ui.available_height())
+        .show(ui, |row| {
+            let row = &draft.rows[row];
+            let change = row_change(row);
+            let mut cells = vec![
+                Cell::text(row.name.as_str())
+                    .check(row.accepted)
+                    .check_refused((!row.can_be_imported()).then(|| change.clone())),
+                Cell::code(row.draft.expression.as_str()),
+            ];
+            if scopes {
+                cells.push(Cell::text(if row.shared {
+                    "All tests"
+                } else {
+                    "This test"
+                }));
+            }
+            cells.push(match (&row.refusal, &row.effect) {
+                (Some(_), _) => Cell::problem(change, Problem::Failure),
+                (None, VariableImportEffect::Keeps) => Cell::faint(change),
+                (None, _) => Cell::text(change),
+            });
+            cells
+        });
+    if let Some((row, on)) = response.checked {
+        asked.switched = Some((Some(draft.rows[row].line), on));
+    }
+    if let Some((_, on)) = response.checked_all {
+        asked.switched = Some((None, on));
+    }
 }
 
-/// A switch for every row, over one line per sheet row: what importing it
-/// adds or changes, or why it cannot be imported.
-fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) {
-    let mut switched = None;
-    let tokens = Tokens::get(ui.ctx());
-    let small = |words: &str| {
-        egui::RichText::new(words)
-            .font(theme::sans(tokens::FS_MICRO, FontWeight::Regular))
-            .color(tokens.color.text_dim)
-    };
-    ui.horizontal(|ui| {
-        let mut importable = draft
-            .rows
-            .iter()
-            .filter(|row| row.can_be_imported())
-            .peekable();
-        let any = importable.peek().is_some();
-        let mut every = any && importable.all(|row| row.accepted);
-        if ui
-            .add_enabled_ui(any, |ui| {
-                super::page_kit::switch_cell(ui, "Import every row", &mut every)
-            })
-            .inner
-            .changed()
-        {
-            switched = Some((None, every));
+/// What importing a row does, or why it cannot be imported.
+fn row_change(row: &DesignVariableImportRow) -> String {
+    match (&row.refusal, &row.effect) {
+        (Some(refusal), _) => {
+            let detail = refusal.detail().trim_end_matches('.');
+            // The row names its variable already.
+            capitalised(
+                detail
+                    .strip_prefix(row.name.as_str())
+                    .and_then(|detail| detail.strip_prefix(": "))
+                    .unwrap_or(detail),
+            )
         }
-        ui.label(small("Every row"));
-    });
-    // The height is given to the pane rather than to the scroll area alone:
-    // the split hands each pane a `Ui` of no height at all, so a scroll area
-    // asked only for a maximum collapsed to two rows whatever that maximum
-    // said. `auto_shrink` still shrinks it to a short sheet.
-    let height = row_table_height(ui);
-    // Every row is as tall as its switch, so only the rows in view are laid
-    // out: a sheet of ten thousand rows costs a frame what a screenful does.
-    let row_height = tokens.metrics.ctl_h;
-    let total = draft.rows.len();
-    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show_rows(ui, row_height, total, |ui, shown| {
-                for row in &draft.rows[shown] {
-                    ui.horizontal(|ui| {
-                        let mut accepted = row.accepted;
-                        // Named for the sheet line it imports: a column of
-                        // switches that publish nothing cannot be told apart.
-                        let name = format!("Import line {} \u{b7} {}", row.line, row.name);
-                        if ui
-                            .add_enabled_ui(row.can_be_imported(), |ui| {
-                                super::page_kit::switch_cell(ui, &name, &mut accepted)
-                            })
-                            .inner
-                            .changed()
-                        {
-                            switched = Some((Some(row.line), accepted));
-                        }
-                        ui.label(
-                            egui::RichText::new(format!("{:>4}", row.line))
-                                .font(theme::mono(tokens::FS_MICRO, FontWeight::Regular))
-                                .color(tokens.color.text_dim),
-                        );
-                        ui.label(
-                            egui::RichText::new(&row.name)
-                                .font(theme::mono(tokens::FS_0, FontWeight::Medium)),
-                        );
-                        // Which variable an update changes: a shared one
-                        // reaches the other tests too.
-                        if row.shared {
-                            ui.label(small("All tests"));
-                        } else if matches!(row.effect, VariableImportEffect::Updates(_)) {
-                            ui.label(small("This test"));
-                        }
-                        // The last cell takes the room the row has left and no
-                        // more. A refusal detail is a sentence, and an egui row
-                        // extends its items rather than wrapping them: laid out
-                        // at its natural width one sentence would carry the row
-                        // past the pane, and the pane's own width out with it,
-                        // so the note beneath the table would wrap at a width
-                        // the pane never had and the surface's border would be
-                        // drawn outside the header and footer it belongs to.
-                        match &row.refusal {
-                            Some(refusal) => {
-                                crate::ui::widgets::paint_problem_mark(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(
-                                        ui.cursor().left_center() + egui::vec2(5.5, 0.0),
-                                        egui::Vec2::splat(11.0),
-                                    ),
-                                    crate::ui::widgets::Problem::Failure,
-                                );
-                                ui.add_space(17.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(refusal.detail())
-                                            .font(theme::sans(
-                                                tokens::FS_MICRO,
-                                                FontWeight::Regular,
-                                            ))
-                                            .color(tokens.color.text_dim),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(refusal.detail());
-                            }
-                            None => {
-                                let value = row.draft.expression.as_str();
-                                let (text, hover) = match &row.effect {
-                                    VariableImportEffect::Adds => (
-                                        egui::RichText::new(value)
-                                            .font(theme::mono(
-                                                tokens::FS_MICRO,
-                                                FontWeight::Regular,
-                                            ))
-                                            .color(tokens.color.text_dim),
-                                        value.to_owned(),
-                                    ),
-                                    VariableImportEffect::Updates(changed) => {
-                                        let words = format!("updates {changed}");
-                                        (small(&words), words)
-                                    }
-                                    VariableImportEffect::Keeps => {
-                                        let words = format!("{value}, as it is now");
-                                        (small(&words), words)
-                                    }
-                                };
-                                ui.add(egui::Label::new(text).truncate())
-                                    .on_hover_text(hover);
-                            }
-                        }
-                    });
-                }
-            });
-    });
-    if let Some((line, on)) = switched {
-        draft.switch(line, on);
-        mark_rows(draft);
+        (None, VariableImportEffect::Adds) => "New".to_owned(),
+        (None, VariableImportEffect::Updates(changed)) => changed.clone(),
+        (None, VariableImportEffect::Keeps) => "No change".to_owned(),
     }
 }
 
 fn import_note(ui: &mut Ui, text: &str) {
-    let tokens = Tokens::get(ui.ctx());
     ui.label(
         egui::RichText::new(text)
-            .font(theme::sans(tokens::FS_MICRO, FontWeight::Regular))
-            .color(tokens.color.text_dim),
+            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+            .color(Tokens::get(ui.ctx()).color.text_dim),
     );
 }
 
@@ -1562,8 +1520,8 @@ pub(crate) mod tests {
              RLOAD,5,all tests\n",
         );
         let effects = [
-            VariableImportEffect::Updates("1.8 to 1.2".to_owned()),
-            VariableImportEffect::Updates("10k to 22k".to_owned()),
+            VariableImportEffect::Updates("1.8 becomes 1.2".to_owned()),
+            VariableImportEffect::Updates("10k becomes 22k".to_owned()),
             VariableImportEffect::Keeps,
             VariableImportEffect::Adds,
             VariableImportEffect::Adds,
