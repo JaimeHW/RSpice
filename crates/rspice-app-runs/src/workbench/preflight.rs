@@ -1685,7 +1685,7 @@ fn preparation_requirement(
     match stage {
         PreparationStage::DesignChecks => Some("Correct what Check design reports"),
         PreparationStage::SourceChecks => {
-            Some("Make every file the design includes exist and read")
+            Some("Provide a file that can be read, or correct the line that includes it")
         }
         PreparationStage::ModelBindings => Some("Bind each library to a model file that is found"),
         PreparationStage::AnalysisPlan | PreparationStage::Netlist => None,
