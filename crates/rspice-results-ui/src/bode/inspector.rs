@@ -554,7 +554,12 @@ fn member_table(
                     frequency(m.f3db),
                 ]
             } else {
-                vec![name, gain(m.adc_db), frequency(m.f3db), frequency(m.ugf)]
+                vec![
+                    name,
+                    gain(m.adc_db),
+                    frequency(m.f3db),
+                    frequency(m.unity_gain),
+                ]
             }
         })
         .collect();
@@ -807,7 +812,7 @@ fn response_rows(
             true,
         ),
         (bandwidth.into(), frequency(m.f3db), true),
-        ("Unity-gain freq".into(), frequency(m.ugf), false),
+        ("Unity-gain freq".into(), frequency(m.unity_gain), false),
     ]
 }
 
@@ -1053,6 +1058,7 @@ mod tests {
             adc_db: Some(12.04),
             adc_is_dc: true,
             ugf: Some(1_232.8),
+            unity_gain: Some(1_232.8),
             pm_deg: Some(27.144_6),
             pm_phase_deg: Some(-152.855_4),
             f180: Some(1_732.05),
@@ -1543,7 +1549,7 @@ mod tests {
                     adc_db: Some(40.0),
                     adc_is_dc: true,
                     f3db: Some(123.456e3),
-                    ugf: (index % 4 != 1).then_some(12.3456e6),
+                    unity_gain: (index % 4 != 1).then_some(12.3456e6),
                     ..Default::default()
                 },
                 peak_db: None,
@@ -1583,7 +1589,7 @@ mod tests {
                 adc_db: Some(first),
                 adc_is_dc: true,
                 f3db: Some(2.5e5),
-                ugf: Some(9.9e6),
+                unity_gain: Some(9.9e6),
                 ..Default::default()
             },
             peak_db: Some(peak),

@@ -44,6 +44,10 @@ pub struct AcBodeMetrics {
     pub adc_is_dc: bool,
     /// Frequency of the unity-gain crossing the phase margin was measured at.
     pub ugf: Option<f64>,
+    /// The response's unity-gain frequency: the first at which its gain falls
+    /// through 0 dB. `None` of a gain that only rises to 0 dB, or lies on it
+    /// over the whole sweep as a follower's does.
+    pub unity_gain: Option<f64>,
     /// Binding phase margin: the smallest `|PM|` over every unity-gain
     /// crossing in the swept band, reported signed and folded into one turn.
     pub pm_deg: Option<f64>,
@@ -77,6 +81,18 @@ pub fn log_frequency_crossing(frequency: &[f64], series: &[f64], level: f64) -> 
     log_frequency_crossings(frequency, series, level)
         .into_iter()
         .next()
+}
+
+/// The first frequency at which a gain in decibels falls from above 0 dB to
+/// it, on log-frequency between samples.
+fn falls_through_unity(frequency: &[f64], gain_db: &[f64]) -> Option<f64> {
+    let n = frequency.len().min(gain_db.len());
+    (1..n).find_map(|i| {
+        let (f0, f1) = (frequency[i - 1], frequency[i]);
+        let (y0, y1) = (gain_db[i - 1], gain_db[i]);
+        (f0 > 0.0 && f1 > 0.0 && y0 > 0.0 && y1 <= 0.0)
+            .then(|| interpolate_log_frequency(f0, f1, y0 / (y0 - y1)))
+    })
 }
 
 /// Every frequency in the swept band at which `series` reaches `level`, in
@@ -188,12 +204,13 @@ pub fn metrics_from_curves(
     let adc_db = gain_db.first().copied();
     // Without a phase trace no unity-gain crossing can be shown to bind, so the
     // first one is all that can be named.
-    let ugf = log_frequency_crossing(frequency, gain_db, 0.0);
+    let unity_gain = falls_through_unity(frequency, gain_db);
     let f3db = adc_db.and_then(|adc| log_frequency_crossing(frequency, gain_db, adc - 3.0));
     let mut metrics = AcBodeMetrics {
         adc_db,
         adc_is_dc: low_frequency_gain_is_dc(frequency, gain_db),
-        ugf,
+        ugf: unity_gain,
+        unity_gain,
         pm_deg: None,
         pm_phase_deg: None,
         f180: None,
@@ -360,6 +377,32 @@ mod tests {
         assert!((ugf / engine_pm.frequency - 1.0).abs() < 1.0e-9, "{ugf}");
         let f180 = sheet.f180.expect("the sheet's phase crossover");
         assert!((f180 / engine_gm.frequency - 1.0).abs() < 1.0e-9, "{f180}");
+    }
+
+    /// Only a gain that falls through 0 dB has a unity-gain frequency: one
+    /// that lies on it, as a follower's does, and one that rises to it have
+    /// none, with a phase beside them or without.
+    #[test]
+    fn only_a_gain_that_falls_through_unity_has_a_unity_gain_frequency() {
+        let f = [1.0, 10.0, 100.0, 1_000.0];
+        for (gain, at) in [
+            ([0.0, 0.0, 0.0, 0.0], None),
+            ([0.0, 0.0, -3.0, -20.0], None),
+            ([-20.0, -10.0, 10.0, 20.0], None),
+            ([-20.0, 20.0, 0.0, -20.0], Some(100.0)),
+            ([20.0, 0.0, -20.0, -40.0], Some(10.0)),
+            ([20.0, 10.0, -10.0, -30.0], Some(10f64.powf(1.5))),
+        ] {
+            for phase in [None, Some(&[0.0, -45.0, -90.0, -135.0][..])] {
+                let found = metrics_from_curves(&f, &gain, phase).unity_gain;
+                match (found, at) {
+                    (Some(found), Some(at)) => {
+                        assert!((found / at - 1.0).abs() < 1.0e-12, "{gain:?}: {found}");
+                    }
+                    (found, at) => assert_eq!(found, at, "{gain:?}"),
+                }
+            }
+        }
     }
 
     #[test]

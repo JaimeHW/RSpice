@@ -933,7 +933,7 @@ pub fn active_measurement_rows(app: &impl WorkbenchHost) -> Vec<MeasurementTable
         for (name, value, event_axis) in [
             ("phase_margin", metrics.pm_deg, metrics.ugf),
             ("gain_margin", metrics.gm_db, metrics.f180),
-            ("unity_gain_freq", metrics.ugf, metrics.ugf),
+            ("unity_gain_freq", metrics.unity_gain, metrics.unity_gain),
             ("bandwidth_3db", metrics.f3db, metrics.f3db),
         ] {
             let Some(value) = value else { continue };
