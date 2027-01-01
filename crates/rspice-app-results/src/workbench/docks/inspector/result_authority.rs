@@ -7,11 +7,14 @@
 use egui::{Pos2, Rect, Ui};
 
 use super::super::super::design_system::{
-    panel_inset, property_row, property_row_problem, property_row_whole, section_header,
+    panel_inset, property_row, property_row_problem, property_row_toned, property_row_whole,
+    section_header,
 };
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Button;
 use crate::workbench::documents::result_document::operational_state::{RunMark, run_state_words};
 use rspice_app_workbench::workbench::docks::navigator::grouped_count;
+use rspice_results::cut_short::{self, CutShort};
 use rspice_results::saved_output::{SavedOutputMaterializationStatus, SavedOutputReceipt};
 use rspice_results_ui::operational::{self, OperationalResponse};
 use rspice_ui_kit::panels::Problem;
@@ -158,10 +161,13 @@ pub(super) fn result_run(
 /// points it holds, or why it holds none. `point` names the point of the run
 /// they are of, where the run solved more than one. A deferred output keeps its recipe
 /// rather than its samples, and its row carries the action that evaluates it.
+/// `cut_short` says where the run ended before the analysis did, which leaves
+/// a number that reads on past there undecided.
 /// Returns the receipt the reader asked to materialize.
 pub(super) fn saved_outputs(
     ui: &mut Ui,
     receipts: &[SavedOutputReceipt],
+    cut_short: Option<&CutShort>,
     point: Option<&str>,
 ) -> Option<usize> {
     if receipts.is_empty() {
@@ -171,7 +177,21 @@ pub(super) fn saved_outputs(
     let mut requested = None;
     for (index, receipt) in receipts.iter().enumerate() {
         let (status, detail) = saved_output_status(&receipt.status, receipt.scalar_display_unit());
-        let row = property_row(ui, &receipt.name, &status);
+        let open = cut_short.filter(|cut| {
+            receipt.value().is_some() && cut.leaves_output_open(&receipt.source_expression, true)
+        });
+        let (row, detail) = match open {
+            Some(cut) => (
+                property_row_toned(
+                    ui,
+                    &receipt.name,
+                    &cut_short::undecided(&status),
+                    Tokens::get(ui.ctx()).color.warn,
+                ),
+                Some(cut_short::note(&cut.reason())),
+            ),
+            None => (property_row(ui, &receipt.name, &status), detail),
+        };
         let row = match detail {
             Some(detail) => row.on_hover_text(detail),
             None => row,

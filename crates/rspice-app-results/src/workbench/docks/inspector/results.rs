@@ -151,9 +151,12 @@ fn saved_outputs(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     };
     let (run_id, analysis_id) = (run.run_id, analysis.id);
     let point = solved_point(run, analysis);
-    let Some(receipt_index) =
-        result_authority::saved_outputs(ui, &analysis.saved_output_receipts, point.as_deref())
-    else {
+    let Some(receipt_index) = result_authority::saved_outputs(
+        ui,
+        &analysis.saved_output_receipts,
+        analysis.checks.cut_short.as_ref(),
+        point.as_deref(),
+    ) else {
         return;
     };
     match state.model.simulation.materialize_deferred_saved_output(
