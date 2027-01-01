@@ -32,6 +32,13 @@ pub enum EachSave {
     StaysHere,
 }
 
+impl EachSave {
+    /// Whether a Save goes to the cloud.
+    pub fn sends(self) -> bool {
+        self != Self::StaysHere
+    }
+}
+
 /// What this computer knows of one project file that is in the cloud.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -45,7 +52,8 @@ pub struct Record {
     /// The project's name in the cloud.
     pub name: String,
     pub each_save: EachSave,
-    /// The version that was last sent from this file or taken into it.
+    /// The version that was last sent from this file or taken into it. `None`
+    /// for a project that is not in the cloud yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<KnownVersion>,
     /// When the person last saved the file, while that Save is not in the
@@ -71,6 +79,7 @@ pub struct Record {
 /// A version of a project in the cloud, as this computer knows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KnownVersion {
+    /// 0 when it is not known which version the file is.
     pub number: u32,
     /// When it was saved (RFC 3339).
     pub saved_at: String,
@@ -117,6 +126,20 @@ impl Record {
             unanswered: Vec::new(),
             read: Vec::new(),
             results_elsewhere: Vec::new(),
+        }
+    }
+
+    /// The same for a file that says it is in the cloud, when nothing else is
+    /// known of it on this computer.
+    pub fn of_unknown_version(project: Uuid, account: Uuid, file: PathBuf, name: String) -> Self {
+        Self {
+            version: Some(KnownVersion {
+                number: 0,
+                saved_at: String::new(),
+                files: Vec::new(),
+                design: None,
+            }),
+            ..Self::new(project, account, file, name)
         }
     }
 
@@ -210,7 +233,7 @@ impl Default for Records {
 
 impl Records {
     /// The records in `folder`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
     pub fn in_folder(folder: PathBuf) -> Self {
         Self {
             folder: Some(folder),

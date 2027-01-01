@@ -7,10 +7,10 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub use rspice_cloud_client::contract::ProjectFileRole;
 use rspice_cloud_client::contract::{
-    ArtifactDownload, ArtifactKind, NewerSave, Page, Project, ProjectFileRole, ProjectVersion,
-    ProjectVersionFiles, RenameProjectRequest, RestoreProjectVersionRequest, StoredProjectFile,
-    StoredProjectFilePart,
+    ArtifactDownload, ArtifactKind, NewerSave, Page, Project, ProjectVersion, ProjectVersionFiles,
+    RenameProjectRequest, RestoreProjectVersionRequest, StoredProjectFile, StoredProjectFilePart,
 };
 use rspice_cloud_live::Uuid;
 use sha2::{Digest as _, Sha256};
@@ -251,6 +251,9 @@ impl TestCloud {
         let mut body = vec![0; length];
         if reader.read_exact(&mut body).is_err() || self.has().is_down {
             return;
+        }
+        if first.starts_with("PUT") {
+            self.wait_while_held();
         }
         let mut words = first.split_whitespace();
         let method = words.next().unwrap_or_default().to_owned();

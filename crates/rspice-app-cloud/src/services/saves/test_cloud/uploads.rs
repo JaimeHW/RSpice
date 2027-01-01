@@ -33,6 +33,7 @@ pub(super) struct Uploads {
     has_no_plan: bool,
     /// The next upload breaks off after so many bytes, and the connection.
     breaks_after: Option<usize>,
+    is_held: bool,
     /// The connection is lost before the answer that a version is made.
     loses_answer: bool,
     /// The people who asked for anything.
@@ -43,6 +44,17 @@ impl TestCloud {
     /// Lose the connection once the next upload has brought `bytes`.
     pub fn break_upload_after(&self, bytes: usize) {
         self.has().uploads.breaks_after = Some(bytes);
+    }
+
+    /// Have uploads take as long as this is set.
+    pub fn hold_uploads(&self, is_held: bool) {
+        self.has().uploads.is_held = is_held;
+    }
+
+    pub(super) fn wait_while_held(&self) {
+        while self.has().uploads.is_held {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Make the next version, and lose the connection before the answer.
