@@ -19,6 +19,39 @@ fn negative_explicit_capacitance_cannot_select_a_model_default() {
     }
 }
 
+/// A capacitor or an inductor whose value divides by zero is refused by its
+/// name; a value that reads the circuit, the time or the temperature is the
+/// run's to work out, and so is one whose divisor is not zero.
+#[test]
+fn a_capacitor_or_an_inductor_that_divides_by_zero_is_refused() {
+    let build = |element: &str, n: u32| {
+        let source = format!(
+            "Divided\n.param n={n}\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n{element}\n.end\n"
+        );
+        let netlist = Netlist::parse(&source).unwrap();
+        Engine::default().build_circuit(&netlist).map(drop)
+    };
+    for element in [
+        "C2 out 0 {1u/(n-1)}",
+        "C2 out 0 C={1u/(n-1)}",
+        "L2 out 0 {1m/(n-1)}",
+        "L2 out 0 L={1m/(n-1)}",
+    ] {
+        let refusal = build(element, 1).expect_err(element).to_string();
+        let said = format!("The value of {} divides by zero", &element[..2]);
+        assert!(refusal.contains(&said), "{element}: {refusal}");
+        build(element, 2).unwrap_or_else(|error| panic!("{element}: {error}"));
+    }
+    for element in [
+        "C2 out 0 {1u/(V(out)+n-1)}",
+        "C2 out 0 {1u/(time+n-1)}",
+        "C2 out 0 {1u/(temper-27+n-1)}",
+        "C2 out 0 {1u*(1+V(in)/2)}",
+    ] {
+        build(element, 1).unwrap_or_else(|error| panic!("{element}: {error}"));
+    }
+}
+
 #[test]
 fn nonpositive_explicit_inductance_cannot_select_a_model_default() {
     // An authored zero is a short (ngspice 46 and Spectre) and a negative

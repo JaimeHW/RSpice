@@ -17,11 +17,11 @@ fn refusals_of(deck: &str, tasks: Vec<PreparedTask>) -> Vec<EngineRefusal> {
 /// the design itself cannot build is not.
 #[test]
 fn a_part_value_a_row_makes_impossible_is_refused_on_the_row() {
-    let of = |own: &str| {
+    let of = |part: &str, own: &str| {
         let mut run = parts();
         run.executable_netlist = format!(
             "a divider\n.param N={own}\nV1 in 0 1\nR1 in out 1k\n\
-             R2 out 0 {{1k/(N-1)}}\n.op\n.end\n"
+             {part} out 0 {{1m/(N-1)}}\n.op\n.end\n"
         );
         run.tasks = vec![prepared("op", "DC Operating Point", task())];
         let run_set = global_parameter_run_set("N", &["1", "2", "3"]);
@@ -38,26 +38,28 @@ fn a_part_value_a_row_makes_impossible_is_refused_on_the_row() {
         (refusals, row)
     };
 
-    let (refusals, row) = of("2");
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    let EngineRefusalKind::PointValues {
-        message,
-        dimension_id,
-    } = &refusals[0].kind
-    else {
-        panic!("{refusals:?}");
-    };
-    assert_eq!(dimension_id.as_deref(), Some(row.id.as_str()));
-    assert_eq!(
-        message,
-        "N = 1 cannot run: the value of R2 divides by zero."
-    );
+    for part in ["R2", "C2", "L2"] {
+        let (refusals, row) = of(part, "2");
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        let EngineRefusalKind::PointValues {
+            message,
+            dimension_id,
+        } = &refusals[0].kind
+        else {
+            panic!("{refusals:?}");
+        };
+        assert_eq!(dimension_id.as_deref(), Some(row.id.as_str()));
+        assert_eq!(
+            *message,
+            format!("N = 1 cannot run: the value of {part} divides by zero.")
+        );
 
-    let (refusals, _) = of("1");
-    assert!(
-        matches!(refusals[0].kind, EngineRefusalKind::Build { .. }),
-        "the design's own value is at fault: {refusals:?}"
-    );
+        let (refusals, _) = of(part, "1");
+        assert!(
+            matches!(refusals[0].kind, EngineRefusalKind::Build { .. }),
+            "the design's own value is at fault: {refusals:?}"
+        );
+    }
 }
 
 const FORCED_ISLAND: &str = "forced island\n\

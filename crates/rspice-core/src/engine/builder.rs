@@ -8910,6 +8910,12 @@ impl Engine {
                         let drawn =
                             drawn_value_expression(netlist, &element.name, expression, abort)?;
                         let expression = drawn.as_deref().unwrap_or(expression);
+                        refuse_constant_without_a_value(
+                            netlist,
+                            &element.name,
+                            expression,
+                            self.config.temperature,
+                        )?;
                         let scale = resolve_capacitor_instance_value(
                             netlist,
                             &element.name,
@@ -9031,6 +9037,12 @@ impl Engine {
                             &netlist.params,
                             &element.name,
                             expression,
+                        )?;
+                        refuse_constant_without_a_value(
+                            netlist,
+                            &element.name,
+                            expression,
+                            self.config.temperature,
                         )?;
                     }
                     if let Some(core_plan) =

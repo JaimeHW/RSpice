@@ -61,6 +61,39 @@ pub(super) fn part_without_a_value(name: &str, error: &crate::netlist::expr::Exp
     }
 }
 
+/// Refuses `expression`, the value of the part `name`, where it reads nothing
+/// that changes in a run and has no finite value. One that follows the
+/// circuit, the time or the temperature is the run's to evaluate, and a name
+/// or a function that is not known here is its evaluator's to refuse.
+pub(super) fn refuse_constant_without_a_value(
+    netlist: &Netlist,
+    name: &str,
+    expression: &str,
+    temperature_kelvin: f64,
+) -> Result<(), SimulationError> {
+    use crate::netlist::expr::ExprError;
+    if expression_references_circuit_state(expression) {
+        return Ok(());
+    }
+    let context = instance_parameter_eval_context(netlist, temperature_kelvin);
+    let Ok(prepared) = prepare_behavioral_expression(expression, &context) else {
+        return Ok(());
+    };
+    if expression_references_circuit_state(&prepared) {
+        return Ok(());
+    }
+    let refusal = match context.evaluate_parameter_binding(&prepared) {
+        Err(error @ (ExprError::DivisionByZero | ExprError::InvalidArgument(_))) => {
+            part_without_a_value(name, &error)
+        }
+        Ok((value, _)) if !value.re.is_finite() => {
+            format!("The value of {name} is not a finite number")
+        }
+        _ => return Ok(()),
+    };
+    Err(SimulationError::Circuit(refusal))
+}
+
 fn materialize_model_parameters(
     context: &mut crate::netlist::ParamContext,
     abort: &dyn AbortSignal,
