@@ -145,7 +145,8 @@ impl Engine {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
-        let built = engine.build_circuit_with_rf_ports(netlist, default_ports, abort)?;
+        let building = super::progress::PartSignal::building(abort);
+        let built = engine.build_circuit_with_rf_ports(netlist, default_ports, &building)?;
         if !default_ports.is_empty() && built.rf_port_origin == RfPortOrigin::Circuit {
             return Err(SimulationError::Circuit(format!(
                 "the circuit declares {} RF port(s) and the .SP request names {} analysis \
@@ -185,7 +186,7 @@ impl Engine {
             circuit,
             super::CapabilityAnalysis::Sp,
             frequencies,
-            abort,
+            &building,
         )?;
         engine.ensure_result_shape(
             frequencies.len(),
@@ -263,6 +264,7 @@ impl Engine {
             || noise_bias
                 .as_ref()
                 .is_some_and(|circuit| circuit.has_point_analog_tasks());
+        let progress = super::progress::PointProgress::new(abort, frequencies.len());
         let solve_point =
             |ac_point: &mut crate::CircuitData,
              ac_workspace: &mut ComplexMatrix,
@@ -355,6 +357,7 @@ impl Engine {
                 } else {
                     None
                 };
+                progress.solved();
                 Ok((matrix, noise))
             };
 

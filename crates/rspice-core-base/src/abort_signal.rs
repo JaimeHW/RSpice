@@ -302,6 +302,9 @@ pub enum EnginePhase {
     /// Gathering the results once the analysis has run to its end: what a host reads back of
     /// what the run stored, its measurements and its spectra.
     Finishing,
+    /// `done` of the `trials` trials of a Monte Carlo study are solved: said at its start and
+    /// again after each trial, whose own stages are not reported.
+    Trials { done: usize, trials: usize },
 }
 
 //=============================================================================

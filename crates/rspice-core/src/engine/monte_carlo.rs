@@ -773,6 +773,10 @@ impl Engine {
         // None retains the identity of a failed solve or measurement.
         type RunOutcome<T> = Result<Option<T>, SimulationError>;
         let trial_draws = std::sync::Mutex::new(Vec::<(usize, TrialDraws)>::new());
+        // One trial is the run itself, and says what it is doing; of several,
+        // the study counts them.
+        let counted = num_runs > 1;
+        let trial_signal = super::progress::PartSignal::member(abort);
         let evaluate_run = |engine: &Engine, offset: usize| -> RunOutcome<T> {
             let index = first_trial + offset;
             // Serial or on a worker, a sample's lines and notices say which
@@ -810,7 +814,12 @@ impl Engine {
             let selected = physical_temperature(offset)
                 .map(|celsius| engine.temperature_point_engine(&trial, celsius))
                 .transpose()?;
-            let outcome = evaluate(selected.as_ref().unwrap_or(engine), &trial, index, abort);
+            let outcome = evaluate(
+                selected.as_ref().unwrap_or(engine),
+                &trial,
+                index,
+                if counted { &trial_signal } else { abort },
+            );
             keep_draws();
             let outcome = match outcome {
                 Ok(values) => Some(values),
@@ -826,6 +835,26 @@ impl Engine {
             Ok(outcome)
         };
 
+        let done = std::sync::Mutex::new(0_usize);
+        let trial_done = || {
+            if counted {
+                let mut done = done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *done += 1;
+                abort.observe_phase(crate::abort_signal::EnginePhase::Trials {
+                    done: *done,
+                    trials: num_runs,
+                });
+            }
+        };
+        if counted {
+            abort.observe_phase(crate::abort_signal::EnginePhase::Trials {
+                done: 0,
+                trials: num_runs,
+            });
+        }
+
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)
@@ -839,6 +868,7 @@ impl Engine {
                 }
                 run_outcomes.push(Ok(evaluate_run(self, run_index)
                     .map_err(|error| error.with_abort_reason(abort))?));
+                trial_done();
             }
         } else {
             use std::sync::Mutex;
@@ -857,8 +887,14 @@ impl Engine {
             let log_scope = crate::log_scope::capture();
 
             std::thread::scope(|scope| {
-                let (next, stopped, slots, log_scope, evaluate_run) =
-                    (&next, &stopped, &slots, &log_scope, &evaluate_run);
+                let (next, stopped, slots, log_scope, evaluate_run, trial_done) = (
+                    &next,
+                    &stopped,
+                    &slots,
+                    &log_scope,
+                    &evaluate_run,
+                    &trial_done,
+                );
                 for _ in 0..workers {
                     // Retain the run's override precedence and diagnostic sinks.
                     let engine = self.try_sweep_engine(worker_config.clone(), None)?;
@@ -881,6 +917,7 @@ impl Engine {
                                     stopped.store(true, Ordering::Release);
                                     break;
                                 }
+                                trial_done();
                             }
                         })
                     });

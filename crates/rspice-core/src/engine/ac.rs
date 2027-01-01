@@ -3472,6 +3472,7 @@ impl Engine {
             } => (operating_point, keep_saves, None),
             AcObservation::Probe(sweep) => (None, false, sweep),
         };
+        let progress = super::progress::PointProgress::new(abort, frequencies.len());
         let PreparedAc {
             mut circuit,
             mut matrix,
@@ -3482,7 +3483,7 @@ impl Engine {
             super::CapabilityAnalysis::Ac,
             frequencies,
             sweep,
-            abort,
+            &super::progress::PartSignal::building(abort),
         )?;
         let dc_solution = &linearization.bias;
         if let Some(report) = operating_point {
@@ -3624,14 +3625,16 @@ impl Engine {
                 },
                 Some(kept) => kept.point(freq, &solution, &currents),
             };
-            observe(SolvedAcPoint {
+            let observed = observe(SolvedAcPoint {
                 result,
                 circuit,
                 matrix: ac_matrix,
                 solution: &solution,
                 rhs: point_rhs,
                 kept: kept.as_ref(),
-            })
+            })?;
+            progress.solved();
+            Ok(observed)
         };
 
         if circuit.has_point_analog_tasks() || (size == 0 && circuit.has_any_veriloga_devices()) {

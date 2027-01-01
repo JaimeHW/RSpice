@@ -227,6 +227,8 @@ impl Engine {
         }
         let mut retained_values = coordinate_values;
         let mut retained_source_bytes = 0usize;
+        let progress = super::progress::PointProgress::new(abort, table.rows.len());
+        let row_signal = super::progress::PartSignal::member(abort);
         for (row_index, values) in table.rows.iter().enumerate() {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -292,7 +294,8 @@ impl Engine {
                 self.frequency_row_config(&row, temperature, options.default_temperature);
             config.resource_limits.max_result_values -= row_retained_values;
             let bounded = self.try_resolved_with_config(config)?;
-            let mut points = match solve_row(&bounded, &row, values[frequency_column], abort) {
+            let mut points = match solve_row(&bounded, &row, values[frequency_column], &row_signal)
+            {
                 Err(SimulationError::ModelFinished(finish)) if !result.points.is_empty() => {
                     result.finish = Some(*finish);
                     break;
@@ -323,6 +326,7 @@ impl Engine {
             }
             result.parameters.commit_row(pending_parameters, abort)?;
             result.points.push(point);
+            progress.solved();
             if options.retain_netlists {
                 row_netlists.push(row);
             }

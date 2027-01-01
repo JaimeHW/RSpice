@@ -3801,7 +3801,8 @@ impl Engine {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
-        let circuit = engine.build_circuit_with_abort(netlist, abort)?;
+        let building = super::progress::PartSignal::building(abort);
+        let circuit = engine.build_circuit_with_abort(netlist, &building)?;
         circuit.resistors.validate_ac_overrides()?;
         Self::ensure_device_noise_implemented(&circuit, super::CapabilityAnalysis::Noise)?;
         let resolve_node = |name: &str| {
@@ -3832,9 +3833,9 @@ impl Engine {
                 super::CapabilityAnalysis::Noise,
                 3,
                 super::small_signal_bias::BiasSource::OperatingPoint,
-                abort,
+                &building,
             )?
-            .with_ac_capacitor_currents(&engine, frequencies, abort)?;
+            .with_ac_capacitor_currents(&engine, frequencies, &building)?;
         let spectra_only = matches!(retention, NoiseRetention::Spectra);
         let mut band = match retention {
             NoiseRetention::Detailed | NoiseRetention::Spectra => None,
@@ -4008,6 +4009,8 @@ impl Engine {
         );
         let noise_reference = engine.config.noise_reference;
         let gain_squared_floor = engine.config.resolved_noise_gain_squared_floor();
+
+        let progress = super::progress::PointProgress::new(abort, frequencies.len());
 
         // Solve one frequency using caller-owned workspaces. Keeping every
         // mutable cache/work vector explicit lets the sequential path reuse a
@@ -4425,6 +4428,7 @@ impl Engine {
                 ac_solution[..num_nodes].to_vec()
             };
 
+            progress.solved();
             Ok(NoiseResult {
                 input_quantity,
                 frequency: freq,
