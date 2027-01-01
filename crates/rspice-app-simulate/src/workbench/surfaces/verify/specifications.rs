@@ -59,6 +59,11 @@ use crate::ui::widgets::table::{
     TABLE_EDGE_INSET, TextRun, fitted_standard_width,
 };
 
+/// Why nothing here can be edited.
+const NO_TEST: &str = "No test is open.";
+/// Why a specification is not shown in Corners.
+const ONE_POINT: &str = "Corners shows a run of more than one point.";
+
 const TABLE_ID: &str = "verify.specifications";
 const MENU_W: f32 = 240.0;
 
@@ -178,7 +183,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let actions = [
         ToolbarAction::new("Add specification")
             .enabled(view.editable)
-            .disabled_reason("No test is open."),
+            .disabled_reason(NO_TEST),
         ToolbarAction::new("Export CSV")
             .enabled(!view.rows.is_empty())
             .disabled_reason("There are no specifications to export."),
@@ -605,10 +610,25 @@ fn worst_evidence(sheet: &Sheet, row: &Row) -> Option<Evidence> {
     })
 }
 
+/// That the view states no run, and why: the test has none, or none of its
+/// runs is the one shown. `None` while it states one.
+fn no_run(model: &Model) -> Option<&'static str> {
+    if verification_run(model).is_some() {
+        None
+    } else if verification_run_held(model) {
+        Some("No run is selected.")
+    } else {
+        Some("This test has no run yet.")
+    }
+}
+
 /// Why the menu cannot open `measurement`'s worst value in Results; `None`
 /// where it can.
 fn worst_point_refusal(model: &Model, measurement: &str) -> Option<&'static str> {
     const NO_VALUE: &str = "This run holds no value of this specification.";
+    if let Some(no_run) = no_run(model) {
+        return Some(no_run);
+    }
     let found = (|| {
         let run = model.simulation.active_run()?;
         let sheet = model.simulation.verification_sheet()?;
@@ -665,10 +685,7 @@ fn show_in_corners(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
         .verification_sheet()
         .filter(|sheet| sheet.points.len() > 1)
     else {
-        record_action(
-            &mut cx.state.verification,
-            Err("Corners shows a run of more than one point.".to_owned()),
-        );
+        record_action(&mut cx.state.verification, Err(ONE_POINT.to_owned()));
         return;
     };
     let Some(spec) = sheet
@@ -760,6 +777,25 @@ pub(crate) fn new_definition(measurement: &str, unit: &str) -> SpecificationDefi
         unit: unit.to_owned(),
         scope: SpecPointScope::AllPoints,
     })
+}
+
+/// Whether `run` holds any measurement a specification can limit.
+fn measures_something(run: &crate::state::SimulationRun) -> bool {
+    let limitable = |name: &str| new_definition(name, "").validate().is_ok();
+    run.analyses
+        .iter()
+        .filter(|analysis| analysis.success)
+        .any(|analysis| {
+            let names = analysis.scalar_evidence_names();
+            names.iter().any(|name| limitable(name))
+                || analysis.family_metadata.as_ref().is_some_and(|family| {
+                    let mut members = family.member_measurements().iter();
+                    members.any(|member| {
+                        let mut measured = member.measurements.iter();
+                        measured.any(|measurement| limitable(&measurement.name))
+                    })
+                })
+        })
 }
 
 /// The measurements the run holds that no specification names, with the unit
@@ -890,6 +926,9 @@ pub(crate) fn measurement_name_for(name: &str, taken: &[String]) -> Option<Strin
         .then_some(candidate)
 }
 
+/// What a menu row does, or why it does nothing.
+type MenuAction = Result<MenuChoice, &'static str>;
+
 /// What a menu row does.
 #[derive(Debug, Clone, PartialEq)]
 enum MenuChoice {
@@ -916,9 +955,9 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     let Some(menu) = cx.state.verification.specifications_menu.clone() else {
         return;
     };
-    let mut items: Vec<(String, Option<MenuChoice>)> = Vec::new();
-    // Why opening the worst value is greyed.
-    let mut refusal = None;
+    let mut items: Vec<(String, MenuAction)> = Vec::new();
+    // What the menu says in place of its rows.
+    let mut note = None;
     match &menu.kind {
         SpecificationsMenuKind::Add => {
             // A specification is a limit on one of the plan's outputs, or on a
@@ -935,7 +974,7 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
             items.extend(outputs.into_iter().map(|offered| {
                 (
                     offered.name,
-                    Some(MenuChoice::AddOutput {
+                    Ok(MenuChoice::AddOutput {
                         output: offered.id,
                         measurement: offered.measurement,
                         unit: offered.unit,
@@ -943,17 +982,18 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
                 )
             }));
             if items.is_empty() && unnamed.is_empty() {
-                let note = if cx.model.simulation.active_run().is_some() {
-                    "Every measurement of this run is named"
-                } else {
-                    "No run to read measurements from"
-                };
-                items.push((note.to_owned(), None));
+                note = Some(match cx.model.simulation.active_run() {
+                    None => "This test has no run yet to read measurements from.",
+                    Some(run) if measures_something(run) => {
+                        "Every measurement of this run has a specification."
+                    }
+                    Some(_) => "This run has no measurement to limit.",
+                });
             }
             items.extend(unnamed.into_iter().map(|(measurement, unit)| {
                 (
                     measurement.clone(),
-                    Some(MenuChoice::Add { measurement, unit }),
+                    Ok(MenuChoice::Add { measurement, unit }),
                 )
             }));
         }
@@ -964,26 +1004,38 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
             }
             let sheet = cx.model.simulation.verification_sheet();
             let corners = sheet.is_some_and(|sheet| sheet.points.len() > 1);
-            refusal = worst_point_refusal(cx.model, measurement);
             items.push((
                 "Show in Corners".to_owned(),
-                corners.then(|| MenuChoice::ShowInCorners(measurement.clone())),
+                if corners {
+                    Ok(MenuChoice::ShowInCorners(measurement.clone()))
+                } else {
+                    Err(no_run(cx.model).unwrap_or(ONE_POINT))
+                },
             ));
             items.push((
                 OPEN_WORST_POINT.to_owned(),
-                refusal
-                    .is_none()
-                    .then(|| MenuChoice::OpenWorstPoint(measurement.clone())),
+                match worst_point_refusal(cx.model, measurement) {
+                    None => Ok(MenuChoice::OpenWorstPoint(measurement.clone())),
+                    Some(why) => Err(why),
+                },
             ));
             items.push((
                 "Duplicate".to_owned(),
-                (view.editable && duplicable(cx.model, measurement))
-                    .then(|| MenuChoice::Duplicate(measurement.clone())),
+                if !view.editable {
+                    Err(NO_TEST)
+                } else if duplicable(cx.model, measurement) {
+                    Ok(MenuChoice::Duplicate(measurement.clone()))
+                } else {
+                    Err("Only a limit on one of the test's outputs can be copied.")
+                },
             ));
             items.push((
                 "Delete".to_owned(),
-                view.editable
-                    .then(|| MenuChoice::Delete(measurement.clone())),
+                if view.editable {
+                    Ok(MenuChoice::Delete(measurement.clone()))
+                } else {
+                    Err(NO_TEST)
+                },
             ));
         }
     }
@@ -994,7 +1046,8 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(menu.position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        // The layer it opens from, so a greyed row's reason shows on hover.
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1007,15 +1060,20 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     .width(MENU_W)
     .show(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        for (label, choice) in &items {
-            let row = menu_row(ui, label, choice.is_some());
-            let row = match refusal.filter(|_| label == OPEN_WORST_POINT) {
-                Some(why) => row.menu_row_reason(why),
-                None => row,
-            };
-            if row.clicked() {
-                chosen.clone_from(choice);
-                ui.close();
+        if let Some(note) = note {
+            menu_note(ui, note);
+        }
+        for (label, action) in &items {
+            let row = menu_row(ui, label, action.is_ok());
+            match action {
+                Ok(choice) if row.clicked() => {
+                    chosen = Some(choice.clone());
+                    ui.close();
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    row.menu_row_reason(*why);
+                }
             }
         }
     });
@@ -1040,6 +1098,17 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
         Some(MenuChoice::Delete(measurement)) => delete_specification(cx, &measurement),
         None => {}
     }
+}
+
+/// What the menu says in place of its rows, on as many lines as it takes.
+fn menu_note(ui: &mut Ui, text: &str) {
+    let color = Tokens::get(ui.ctx()).color.text_dim;
+    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    egui::Frame::new()
+        .inner_margin(egui::vec2(TABLE_EDGE_INSET, 6.0))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).wrap());
+        });
 }
 
 /// One menu row: its label, faint when it does nothing.

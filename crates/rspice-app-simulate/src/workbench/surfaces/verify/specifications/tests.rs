@@ -948,6 +948,10 @@ fn a_worst_point_with_no_value_is_greyed_with_why() {
     let ctx = context();
     let mut harness = corner_harness();
     assert_eq!(worst_point_refusal(&harness.model, "gain"), None);
+    assert_eq!(
+        worst_point_refusal(&harness.model, "unmeasured"),
+        Some("This run holds no value of this specification.")
+    );
     harness.model.simulation.clear_runs();
     refresh(&mut harness);
     let output = first_rows_menu(&ctx, &mut harness);
@@ -958,13 +962,29 @@ fn a_worst_point_with_no_value_is_greyed_with_why() {
     let _ = frame(&ctx, &mut harness, pressed);
     let _ = frame(&ctx, &mut harness, released);
     let (output, _) = frame(&ctx, &mut harness, Vec::new());
-    for words in [
-        "This run holds no value of this specification.",
-        OPEN_WORST_POINT,
-    ] {
+    for words in ["This test has no run yet.", OPEN_WORST_POINT] {
         assert!(painted_at(&output, words).is_some(), "{words}");
     }
     assert_eq!(harness.wb.workspace, Workspace::Verify);
+}
+
+/// A greyed row says why to a pointer that only rests on it, as a greyed row
+/// of every other menu does.
+#[test]
+fn a_greyed_row_says_why_under_a_resting_pointer() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    harness.model.simulation.clear_runs();
+    refresh(&mut harness);
+    let output = first_rows_menu(&ctx, &mut harness);
+    let at = painted_at(&output, "Show in Corners").expect("the menu lists it");
+    let _ = frame(&ctx, &mut harness, vec![egui::Event::PointerMoved(at)]);
+    // A pass is a sixtieth of a second: the pointer rests for one.
+    let said = (0..60).any(|_| {
+        let (output, _) = frame(&ctx, &mut harness, Vec::new());
+        painted_at(&output, "This test has no run yet.").is_some()
+    });
+    assert!(said, "the reason shows without a press");
 }
 
 /// A limit on a plan output duplicates as one plan change: the same output
