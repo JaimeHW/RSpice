@@ -217,70 +217,72 @@ pub(crate) fn worker_response_from_request(mut request: WorkerRequest) -> Worker
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
 thread_local! {
     static ACTIVE_WORKER_PROGRESS_ID: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The points and progress of the active request not posted yet.
+    static ACTIVE_WORKER_STREAM: std::cell::RefCell<super::stream::RequestStream> = std::cell::RefCell::default();
     static PENDING_WASM_JIT_REQUEST: std::cell::RefCell<Option<PendingWasmJitRequest>> = const { std::cell::RefCell::new(None) };
     static NEXT_WASM_JIT_DISPATCH_TOKEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
 pub(super) fn emit_worker_progress_snapshot(progress: &SimulationProgress) {
-    use wasm_bindgen::JsCast as _;
-    use wasm_bindgen::JsValue;
-
-    let id = ACTIVE_WORKER_PROGRESS_ID.with(|active| active.get());
-    let Some(id) = id else {
+    let Some(id) = ACTIVE_WORKER_PROGRESS_ID.with(|active| active.get()) else {
         return;
     };
-
     let snapshot = WorkerProgressSnapshot::from_status(id, &progress.status, progress.elapsed);
-    let message = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &message,
-        &JsValue::from_str("type"),
-        &JsValue::from_str("progress"),
-    );
-    let _ = js_sys::Reflect::set(
-        &message,
-        &JsValue::from_str("id"),
-        &JsValue::from_f64(id as f64),
-    );
-    if let Ok(snapshot) = serde_wasm_bindgen::to_value(&snapshot) {
-        let _ = js_sys::Reflect::set(&message, &JsValue::from_str("progress"), &snapshot);
-    }
-
-    let global = js_sys::global();
-    let Ok(post_message) = js_sys::Reflect::get(&global, &JsValue::from_str("postMessage"))
-        .and_then(|value| value.dyn_into::<js_sys::Function>())
-    else {
-        return;
-    };
-    let _ = post_message.call1(&global, &JsValue::from(message));
+    let message = ACTIVE_WORKER_STREAM
+        .with_borrow_mut(|stream| stream.progress(snapshot, web_time::Instant::now()));
+    post_worker_stream(id, message);
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
-pub(super) fn emit_worker_transient_sample(sample: &crate::live_transient::TransientSampleDelta) {
+pub(super) fn emit_worker_transient_sample(point: crate::live_transient::TransientSampleDelta) {
+    let Some(id) = ACTIVE_WORKER_PROGRESS_ID.with(|active| active.get()) else {
+        return;
+    };
+    let message = ACTIVE_WORKER_STREAM
+        .with_borrow_mut(|stream| stream.point(point, web_time::Instant::now()));
+    post_worker_stream(id, message);
+}
+
+/// Post the points a running request accepted and how far it is. The numbers
+/// go as arrays the page takes over without a copy.
+#[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
+fn post_worker_stream(id: u64, message: Option<super::stream::StreamMessage>) {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::JsValue;
 
-    let id = ACTIVE_WORKER_PROGRESS_ID.with(|active| active.get());
-    let Some(id) = id else {
+    let Some(super::stream::StreamMessage { progress, points }) = message else {
         return;
     };
     let message = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &message,
-        &JsValue::from_str("type"),
-        &JsValue::from_str("transientSample"),
-    );
-    let _ = js_sys::Reflect::set(
-        &message,
-        &JsValue::from_str("id"),
-        &JsValue::from_f64(id as f64),
-    );
-    if let Ok(sample) = serde_wasm_bindgen::to_value(sample) {
-        let _ = js_sys::Reflect::set(&message, &JsValue::from_str("sample"), &sample);
-    } else {
-        return;
+    let set = |target: &js_sys::Object, key: &str, value: &JsValue| {
+        let _ = js_sys::Reflect::set(target, &JsValue::from_str(key), value);
+    };
+    set(&message, "type", &JsValue::from_str("stream"));
+    set(&message, "id", &JsValue::from_f64(id as f64));
+    if let Some(progress) = progress
+        && let Ok(progress) = serde_wasm_bindgen::to_value(&progress)
+    {
+        set(&message, "progress", &progress);
     }
+    let batches = js_sys::Array::new();
+    let transfer = js_sys::Array::new();
+    for packed in points {
+        let batch = js_sys::Object::new();
+        // A batch the browser has no room for is left out, and the page is
+        // told that points are missing by the header it cannot read.
+        if let (Ok(header), Ok(numbers)) = (
+            serde_wasm_bindgen::to_value(&packed.header),
+            new_float64_array(packed.numbers.len()),
+        ) {
+            numbers.copy_from(&packed.numbers);
+            set(&batch, "header", &header);
+            set(&batch, "numbers", &numbers);
+            transfer.push(&numbers.buffer());
+        }
+        batches.push(&batch);
+    }
+    set(&message, "points", &batches);
 
     let global = js_sys::global();
     let Ok(post_message) = js_sys::Reflect::get(&global, &JsValue::from_str("postMessage"))
@@ -288,7 +290,7 @@ pub(super) fn emit_worker_transient_sample(sample: &crate::live_transient::Trans
     else {
         return;
     };
-    let _ = post_message.call1(&global, &JsValue::from(message));
+    let _ = post_message.call2(&global, &message, &transfer);
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
@@ -334,8 +336,7 @@ fn emit_worker_checkpoint(bytes: &[u8], kind: &str) -> Result<(), SimulationErro
 /// Post one line the engine logged back to the UI instance.
 ///
 /// The worker is its own wasm instance, so there is no queue on this side of
-/// the boundary for a run to write: the same shape as
-/// [`emit_worker_transient_sample`], one message per line, keyed by the active
+/// the boundary for a run to write: one message per line, keyed by the active
 /// request so a superseded run's lines cannot land in a newer run's Console.
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
 pub(super) fn emit_worker_engine_log(line: &crate::engine_log::EngineLogLine) {
@@ -483,6 +484,7 @@ fn run_decoded_worker_request(
     }
     let id = request.id;
     ACTIVE_WORKER_PROGRESS_ID.with(|active| active.set(Some(id)));
+    ACTIVE_WORKER_STREAM.take();
     let stream_transient_samples = request.stream_transient_samples;
     let transient_states = crate::engine_services::TransientStateHandoff::new(
         TRANSIENT_STATES.with(Arc::clone),
@@ -520,6 +522,11 @@ fn run_decoded_worker_request(
         ),
     )
     .with_hdl_run_files(hdl_run_files);
+    // Before the result, which the page takes as the end of the run.
+    post_worker_stream(
+        id,
+        ACTIVE_WORKER_STREAM.with_borrow_mut(super::stream::RequestStream::finish),
+    );
     ACTIVE_WORKER_PROGRESS_ID.with(|active| active.set(None));
     worker_response_transport_value(response, backends.snapshot())
 }

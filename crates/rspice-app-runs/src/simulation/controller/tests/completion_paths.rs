@@ -1187,9 +1187,9 @@ fn live_transient_accumulator_rejects_partial_or_schema_changing_points() {
             .iter()
             .map(
                 |(name, value)| rspice_simulation::live_transient::TransientWaveformSample {
-                    name: (*name).to_owned(),
+                    name: (*name).into(),
                     value: *value,
-                    y_unit: "V".to_owned(),
+                    y_unit: "V".into(),
                 },
             )
             .collect(),
@@ -1227,9 +1227,9 @@ fn live_transient_accumulator_keeps_a_change_compressed_event_history() {
             current_impulses: None,
             time,
             waveforms: vec![rspice_simulation::live_transient::TransientWaveformSample {
-                name: "out".to_owned(),
+                name: "out".into(),
                 value: time,
-                y_unit: "V".to_owned(),
+                y_unit: "V".into(),
             }],
             events: events
                 .iter()
@@ -1460,14 +1460,14 @@ fn two_signal_point(index: usize) -> TransientSampleDelta {
         time: index as f64,
         waveforms: vec![
             rspice_simulation::live_transient::TransientWaveformSample {
-                name: "out".to_owned(),
+                name: "out".into(),
                 value: (index as f64 / 10.0).sin(),
-                y_unit: "V".to_owned(),
+                y_unit: "V".into(),
             },
             rspice_simulation::live_transient::TransientWaveformSample {
-                name: "ref".to_owned(),
+                name: "ref".into(),
                 value: (index as f64 / 17.0).cos(),
-                y_unit: "V".to_owned(),
+                y_unit: "V".into(),
             },
         ],
         events: Vec::new(),

@@ -254,7 +254,7 @@ impl LiveTransientAccumulator {
                 self.waveforms = samples
                     .into_iter()
                     .map(|(name, value)| LiveTransientWaveform {
-                        name,
+                        name: name.to_string(),
                         x: vec![delta.time],
                         y: vec![value],
                     })
@@ -263,7 +263,7 @@ impl LiveTransientAccumulator {
             }
             if samples.len() != self.waveforms.len()
                 || self.waveforms.iter().any(|waveform| {
-                    !samples.contains_key(&waveform.name)
+                    !samples.contains_key(waveform.name.as_str())
                         || waveform
                             .x
                             .last()
@@ -295,7 +295,7 @@ impl LiveTransientAccumulator {
             }
             for waveform in &mut self.waveforms {
                 waveform.x.push(delta.time);
-                waveform.y.push(samples[&waveform.name]);
+                waveform.y.push(samples[waveform.name.as_str()]);
             }
         }
         self.thin_if_needed();

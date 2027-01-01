@@ -23,6 +23,8 @@ use qpxf::validate_worker_qpxf_result;
 mod qpss;
 use qpac::validate_worker_qpac_result;
 use qpss::validate_worker_qpss_result;
+#[cfg(any(all(target_arch = "wasm32", feature = "browser-worker"), test))]
+mod stream;
 mod transport;
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub(crate) mod wire;

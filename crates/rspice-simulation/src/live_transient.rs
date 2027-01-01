@@ -6,6 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 mod impulses;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod packed;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::engine_bridge::live::{LiveRows, open_live_rows};
 pub use impulses::{
@@ -80,6 +82,22 @@ pub struct DroppedSamples {
 }
 
 impl TransientSampleDelta {
+    /// A point at `time` that carries nothing else.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn at(time: f64) -> Self {
+        Self {
+            event_delivery_complete: true,
+            time,
+            waveforms: Vec::new(),
+            events: Vec::new(),
+            real_events: Vec::new(),
+            buses: Vec::new(),
+            current_impulses: None,
+            voltage_impulses: None,
+            dropped_before: None,
+        }
+    }
+
     /// Whether the point carries no value, event, bus or charge: a point whose analog values the
     /// host reads from the run's segment and which changed nothing else.
     fn carries_nothing(&self) -> bool {
@@ -126,9 +144,9 @@ pub struct TransientDigitalBusSample {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransientWaveformSample {
-    pub name: String,
+    pub name: Arc<str>,
     pub value: f64,
-    pub y_unit: String,
+    pub y_unit: Arc<str>,
 }
 
 /// One digital event node's newly committed value.
@@ -163,7 +181,7 @@ pub struct LiveTransientPublisher {
     published_events: Mutex<PublishedEventValues>,
 }
 
-pub type TransientSampleObserver = fn(&TransientSampleDelta);
+pub type TransientSampleObserver = fn(TransientSampleDelta);
 
 impl LiveTransientPublisher {
     pub fn new(
@@ -187,15 +205,14 @@ impl LiveTransientPublisher {
         let analog = !analog_rows_in_segment();
         let mut waveforms = Vec::with_capacity(if analog { sample.row.values.len() } else { 0 });
         for (index, value) in sample.row.node_voltages().filter(|_| analog) {
-            let name = sample
-                .node_names
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| (index + 1).to_string());
+            let name = sample.node_names.get(index).map_or_else(
+                || (index + 1).to_string().into(),
+                |name| name.as_str().into(),
+            );
             waveforms.push(TransientWaveformSample {
                 name,
                 value,
-                y_unit: "V".to_owned(),
+                y_unit: "V".into(),
             });
         }
         for (index, value) in sample.row.branch_currents().filter(|_| analog) {
@@ -208,14 +225,14 @@ impl LiveTransientPublisher {
                 && (branch.starts_with("I(") || branch.starts_with("i("))
                 && branch.ends_with(')')
             {
-                branch
+                branch.into()
             } else {
-                format!("I({branch})")
+                format!("I({branch})").into()
             };
             waveforms.push(TransientWaveformSample {
                 name,
                 value,
-                y_unit: "A".to_owned(),
+                y_unit: "A".into(),
             });
         }
         let (events, real_events, event_delivery_complete) = self.changed_event_values(&sample);
@@ -246,7 +263,7 @@ impl LiveTransientPublisher {
             push_live_transient_sample(samples, delta.clone());
         }
         if let Some(observer) = self.transient_sample_observer {
-            observer(&delta);
+            observer(delta);
         }
     }
 }
@@ -547,12 +564,12 @@ mod tests {
         let sample = samples.lock().unwrap().drain().remove(0);
         assert_eq!(sample.time, 2.5e-9);
         assert_eq!(sample.waveforms.len(), 2);
-        assert_eq!(sample.waveforms[0].name, "out");
+        assert_eq!(&*sample.waveforms[0].name, "out");
         assert_eq!(sample.waveforms[0].value, 1.25);
-        assert_eq!(sample.waveforms[0].y_unit, "V");
-        assert_eq!(sample.waveforms[1].name, "I(V1)");
+        assert_eq!(&*sample.waveforms[0].y_unit, "V");
+        assert_eq!(&*sample.waveforms[1].name, "I(V1)");
         assert_eq!(sample.waveforms[1].value, -2.0e-3);
-        assert_eq!(sample.waveforms[1].y_unit, "A");
+        assert_eq!(&*sample.waveforms[1].y_unit, "A");
         assert!(sample.events.is_empty());
         assert!(sample.real_events.is_empty());
     }
@@ -789,9 +806,9 @@ mod tests {
             current_impulses: None,
             time,
             waveforms: vec![TransientWaveformSample {
-                name: "out".to_owned(),
+                name: "out".into(),
                 value: time,
-                y_unit: "V".to_owned(),
+                y_unit: "V".into(),
             }],
             events: Vec::new(),
             real_events: Vec::new(),

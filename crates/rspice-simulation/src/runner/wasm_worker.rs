@@ -81,9 +81,8 @@ mod browser {
     use crate::engine_log::{EngineLogLine, EngineLogQueue, EngineLogSeal};
     use crate::error::SimulationError;
     use crate::js_error::js_error_message;
-    use crate::live_transient::{
-        LiveTransientQueue, TransientSampleDelta, push_live_transient_sample,
-    };
+    use crate::live_transient::packed::{PackedHeader, PackedPoints, PointUnpacker};
+    use crate::live_transient::{LiveTransientQueue, push_live_transient_sample};
     use crate::results::SimulationResult;
     use crate::runner::worker_contract::{
         WORKER_REQUEST_TRANSPORT_PROTOCOL, WorkerProgressSnapshot, WorkerRequest,
@@ -112,6 +111,9 @@ mod browser {
         active_request_id: Option<u64>,
         active_progress: Option<Arc<Mutex<SimulationProgress>>>,
         active_transient_samples: Option<Arc<Mutex<LiveTransientQueue>>>,
+        /// Reads the points the running transient sends, which name their
+        /// signals once.
+        active_points: PointUnpacker,
         /// Where every row the running transient sends is kept, in case it is
         /// stopped or fails.
         active_streamed_rows: Option<StreamedRowsSlot>,
@@ -413,6 +415,7 @@ mod browser {
             state.active_request_id = Some(id);
             state.active_progress = Some(Arc::clone(&progress));
             state.active_transient_samples = transient_samples;
+            state.active_points = PointUnpacker::default();
             state.active_streamed_rows = streamed_rows;
             state.active_engine_log = Some(engine_log);
             state.active_transient_checkpoint = Some((
@@ -471,8 +474,7 @@ mod browser {
                 set_global_worker_ready(true, state);
                 handle_ready_message(state, &data);
             }
-            "progress" => handle_progress_message(state, &data),
-            "transientSample" => handle_transient_sample_message(state, &data),
+            "stream" => handle_stream_message(state, &data),
             "engineLog" => handle_engine_log_message(state, &data),
             "engineNotices" => handle_engine_notices_message(state, &data),
             "transientCheckpoint" => handle_checkpoint_message(state, worker, &data),
@@ -522,40 +524,85 @@ mod browser {
         }
     }
 
-    fn handle_progress_message(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
+    /// How far the running request is, and the points it accepted since the
+    /// last such message.
+    fn handle_stream_message(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
         let id = numeric_property(data, "id").unwrap_or(0);
-        let active_progress = {
-            let state = state.borrow();
-            if stale_result(state.active_request_id, id) {
-                web_sys::console::warn_1(&JsValue::from_str(&format!(
-                    "Ignoring stale simulation worker progress id {id}"
-                )));
-                return;
-            }
-            state.active_progress.as_ref().cloned()
-        };
+        if stale_result(state.borrow().active_request_id, id) {
+            web_sys::console::warn_1(&JsValue::from_str(&format!(
+                "Ignoring stale simulation worker stream id {id}"
+            )));
+            return;
+        }
+        take_streamed_points(state, data);
 
-        let Some(active_progress) = active_progress else {
+        let Some(active_progress) = state.borrow().active_progress.clone() else {
             return;
         };
-        let snapshot = Reflect::get(data, &JsValue::from_str("progress"))
-            .map_err(js_error_message)
-            .and_then(|value| {
-                serde_wasm_bindgen::from_value::<WorkerProgressSnapshot>(value)
-                    .map_err(|error| error.to_string())
-            });
-        let Ok(snapshot) = snapshot else {
+        let snapshot = Reflect::get(data, &JsValue::from_str("progress")).unwrap_or(JsValue::NULL);
+        if snapshot.is_null() || snapshot.is_undefined() {
+            return;
+        }
+        let Ok(snapshot) = serde_wasm_bindgen::from_value::<WorkerProgressSnapshot>(snapshot)
+        else {
             web_sys::console::warn_1(&JsValue::from_str(
-                "Ignoring malformed simulation worker progress message",
+                "Ignoring malformed simulation worker progress",
             ));
             return;
         };
-
         let mut progress = match active_progress.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         apply_worker_progress_snapshot(snapshot, &mut progress);
+    }
+
+    /// Hand the points of a stream message to the live plot, and to the rows
+    /// a stopped run keeps.
+    fn take_streamed_points(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
+        let mut state = state.borrow_mut();
+        let state = &mut *state;
+        let Some(samples) = &state.active_transient_samples else {
+            return;
+        };
+        let Ok(batches) = Reflect::get(data, &JsValue::from_str("points"))
+            .and_then(|points| points.dyn_into::<Array>())
+        else {
+            return;
+        };
+        let mut rows = state
+            .active_streamed_rows
+            .as_ref()
+            .map(|rows| rows.lock().unwrap_or_else(|p| p.into_inner()));
+        for batch in batches.iter() {
+            let packed = Reflect::get(&batch, &JsValue::from_str("header"))
+                .ok()
+                .and_then(|header| serde_wasm_bindgen::from_value::<PackedHeader>(header).ok())
+                .and_then(|header| {
+                    let numbers = Reflect::get(&batch, &JsValue::from_str("numbers"))
+                        .ok()?
+                        .dyn_into::<js_sys::Float64Array>()
+                        .ok()?
+                        .to_vec();
+                    Some(PackedPoints { header, numbers })
+                });
+            let Some(points) = packed.and_then(|packed| state.active_points.unpack(packed)) else {
+                match samples.lock() {
+                    Ok(mut queue) => queue.mark_event_delivery_lost(),
+                    Err(poisoned) => poisoned.into_inner().mark_event_delivery_lost(),
+                }
+                web_sys::console::warn_1(&JsValue::from_str(
+                    "Ignoring malformed simulation worker transient points",
+                ));
+                continue;
+            };
+            for point in points {
+                if let Some(rows) = &mut rows {
+                    rows.push(&point);
+                }
+                push_live_transient_sample(samples, point);
+            }
+        }
     }
 
     fn handle_result_message(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
@@ -643,46 +690,6 @@ mod browser {
             }
             Err(error) => fail_worker(state, worker, format!("Invalid checkpoint stream: {error}")),
         }
-    }
-
-    fn handle_transient_sample_message(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
-        let id = numeric_property(data, "id").unwrap_or(0);
-        let samples = {
-            let state = state.borrow();
-            if stale_result(state.active_request_id, id) {
-                web_sys::console::warn_1(&JsValue::from_str(&format!(
-                    "Ignoring stale simulation worker transient sample id {id}"
-                )));
-                return;
-            }
-            (
-                state.active_transient_samples.clone(),
-                state.active_streamed_rows.clone(),
-            )
-        };
-        let (Some(samples), rows) = samples else {
-            return;
-        };
-        let sample = Reflect::get(data, &JsValue::from_str("sample"))
-            .map_err(js_error_message)
-            .and_then(|value| {
-                serde_wasm_bindgen::from_value::<TransientSampleDelta>(value)
-                    .map_err(|error| error.to_string())
-            });
-        let Ok(sample) = sample else {
-            match samples.lock() {
-                Ok(mut queue) => queue.mark_event_delivery_lost(),
-                Err(poisoned) => poisoned.into_inner().mark_event_delivery_lost(),
-            }
-            web_sys::console::warn_1(&JsValue::from_str(
-                "Ignoring malformed simulation worker transient sample message",
-            ));
-            return;
-        };
-        if let Some(rows) = rows {
-            rows.lock().unwrap_or_else(|p| p.into_inner()).push(&sample);
-        }
-        push_live_transient_sample(&samples, sample);
     }
 
     /// One line the worker's run logged, into this run's Console queue.

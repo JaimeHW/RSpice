@@ -507,11 +507,11 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn("WorkerF64Series", contract)
         self.assertRegex(
             contract,
-            re.compile(r'JsValue::from_str\("progress"\)', re.S),
+            re.compile(r'set\(&message, "progress", &progress\)', re.S),
             "worker-side wasm must post typed progress messages while the solve runs",
         )
 
-        self.assertIn('"progress" => handle_progress_message', wasm_worker)
+        self.assertIn('"stream" => handle_stream_message', wasm_worker)
         self.assertIn("active_progress", wasm_worker)
         self.assertIn("WorkerProgressSnapshot", wasm_worker)
         self.assertIn("worker_response_from_value", wasm_worker)

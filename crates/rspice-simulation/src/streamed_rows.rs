@@ -76,8 +76,8 @@ impl StreamedRows {
                 .waveforms
                 .iter()
                 .map(|signal| StreamedSignal {
-                    name: signal.name.clone(),
-                    unit: signal.y_unit.clone(),
+                    name: signal.name.to_string(),
+                    unit: signal.y_unit.to_string(),
                     values: Vec::new(),
                 })
                 .collect();
