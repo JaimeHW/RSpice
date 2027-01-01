@@ -469,7 +469,7 @@ mod tests {
     }
 
     const FACTS: SlotFacts = SlotFacts {
-        preflight_report_retained: false,
+        preflight_findings_stand: false,
     };
 
     /// One record per character no face has, listing each place it stands;

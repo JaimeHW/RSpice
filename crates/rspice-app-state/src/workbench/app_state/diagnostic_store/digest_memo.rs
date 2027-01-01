@@ -135,7 +135,7 @@ impl DigestKey {
                 design: model.plan_design_projection_key()?,
                 root_topology: model.drawn_topology(&model.plan_root_reference()),
                 plan: model.active_plan_revision(),
-                preflight: facts.preflight_report_retained,
+                preflight: facts.preflight_findings_stand,
                 project,
             }),
             // What a run solves is the design and the setup of its test.

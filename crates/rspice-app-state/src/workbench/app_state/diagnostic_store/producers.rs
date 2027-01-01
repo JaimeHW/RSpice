@@ -476,9 +476,8 @@ impl Model {
     }
 
     /// Let Run's check go once the run it let start has spent its report,
-    /// where it found nothing. Findings are left to read stale; an empty check
-    /// that read stale would say the design has changed when only the run has
-    /// started, and Check Design's own findings still say how it stands.
+    /// where it found nothing: Check Design's own findings still say how the
+    /// design stands. What it found stays until an edit makes it stale.
     pub fn settle_spent_dispatch(&mut self) {
         let inputs = DiagnosticInputs::Dispatch;
         if self

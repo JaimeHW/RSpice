@@ -890,7 +890,7 @@ impl DiagnosticInputs {
                 subject,
                 model.symbol_pin_check_inputs(subject)?,
             )),
-            Self::Dispatch => dispatch_digest(scope, scope.facts.preflight_report_retained),
+            Self::Dispatch => dispatch_digest(scope, scope.facts.preflight_findings_stand),
             Self::Run { run_sequence } => {
                 let run = model.simulation.retained.run_by_sequence(*run_sequence);
                 let identity = (run_sequence, run.is_some());
@@ -953,10 +953,7 @@ impl DiagnosticInputs {
 
 /// The dispatch inputs: the configured topology closure, the active plan, and
 /// whether the report the findings came from is retained.
-fn dispatch_digest(
-    scope: &DigestScope<'_>,
-    report_retained: bool,
-) -> Result<ContentDigest, String> {
+fn dispatch_digest(scope: &DigestScope<'_>, report_stands: bool) -> Result<ContentDigest, String> {
     let model = scope.model;
     let (root, revision, closure) = scope.configured_topology();
     digest_of(&(
@@ -968,10 +965,10 @@ fn dispatch_digest(
         model.active_plan_revision(),
         // The report these findings were published from. Every edit to a
         // simulation input — plan, models, technology, bindings, solver
-        // options — invalidates it at its own commit boundary, and so does
-        // dispatching the run it authorized. Once it is gone its findings
-        // describe a pass nobody can act on, so they read stale with it.
-        report_retained,
+        // options — drops it at its own commit boundary, and its findings
+        // read stale with it. The run it let start spends it and edits
+        // nothing, so what it found stands.
+        report_stands,
     ))
 }
 
@@ -982,7 +979,7 @@ impl Model {
     /// The build runs off the UI thread while the reader goes on editing, so
     /// the findings it returns are about the design as it stood at the press.
     /// Decided against the live inputs instead, a finding about an edited
-    /// design would read as current. The report is counted as retained, as
+    /// design would read as current. The report is counted as standing, as
     /// it will be when they are published.
     pub fn dispatch_inputs_at_press(&self, facts: SlotFacts) -> Result<ContentDigest, String> {
         dispatch_digest(&DigestScope::new(self, facts), true)

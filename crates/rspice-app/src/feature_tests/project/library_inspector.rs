@@ -41,7 +41,7 @@ fn announced(
                 library_shown: LibraryShown::ALL,
                 model: &state.model,
                 facts: SlotFacts {
-                    preflight_report_retained: false,
+                    preflight_findings_stand: false,
                 },
                 lifecycle: LifecycleView {
                     model: &state.model,

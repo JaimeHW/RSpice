@@ -823,6 +823,48 @@ fn a_run_leaves_problems_as_its_check_found_them() {
     assert_eq!(*listed.empty_reason(), EmptyReason::NoFindings);
 }
 
+/// What the check warned of still stands after the run it let start: nothing
+/// of the design or the test has changed. An edit makes it stale.
+#[test]
+fn a_warning_of_the_check_stands_after_its_run_until_an_edit() {
+    use rspice_app_state::state::{ComponentType, Point};
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+    use rspice_simulation_contract::run_set::RunMode;
+
+    let warnings = |app: &RSpiceApp| {
+        let listed = listing(&app.state);
+        let told = (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .any(|row| row.message.starts_with("Nothing varies"));
+        assert!(told, "the warning is listed");
+        (listed.counts().warnings, listed.counts().stale)
+    };
+    let mut app = rc_lowpass();
+    edit_the_transient(&mut app.state, |draft| {
+        draft.stop = "1u".to_owned();
+        draft.step = "100n".to_owned();
+        draft.max_step = "100n".to_owned();
+    });
+    let run_set = &mut app.state.model.sim_setup.run_set;
+    run_set.mode = RunMode::MonteCarlo;
+    run_set.monte_carlo.trials = 2;
+    app.queued_by_its_check();
+    let checked = warnings(&app);
+    assert_eq!(checked.1, 0);
+
+    assert!(app.dispatch_frame().is_empty());
+    app.finish_the_run();
+    assert!(app.state.runs.preflight.report.is_none());
+    assert_eq!(warnings(&app), checked, "the run changed nothing");
+
+    app.state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(300, 300));
+    app.invalidate_simulation_preflight();
+    assert!(warnings(&app).1 > 0, "the edit did");
+}
+
 /// A transient that resumes from a checkpoint reads the run that holds it,
 /// and nothing else of the history. The run it dispatches joins the history
 /// beside that run and captures checkpoints of its own.

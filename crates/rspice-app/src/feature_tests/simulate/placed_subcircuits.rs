@@ -664,7 +664,7 @@ fn place_amps(e: &mut Engineer, xs: &[i32]) {
 fn pin_order_findings(e: &mut Engineer) -> Vec<rspice_design::drc::DrcViolation> {
     let (checked, _) = e.replay.app.state.model.run_active_design_checks(
         rspice_app_state::workbench::app_state::model::SlotFacts {
-            preflight_report_retained: false,
+            preflight_findings_stand: false,
         },
     );
     checked

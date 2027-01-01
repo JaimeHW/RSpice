@@ -699,7 +699,7 @@ impl Model {
 /// read them before.
 #[derive(Debug, Clone, Copy)]
 pub struct SlotFacts {
-    /// Whether the run gate's report is retained: the dispatch findings are
-    /// about that report, and read stale once it is dropped.
-    pub preflight_report_retained: bool,
+    /// Whether what the run gate found stands: no edit has dropped its report
+    /// since. The run it let start spends the report and edits nothing.
+    pub preflight_findings_stand: bool,
 }

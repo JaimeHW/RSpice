@@ -98,11 +98,11 @@ impl PreparingDeck {
 }
 
 impl RunsState {
-    /// What model code reads of the features' state: whether the run gate's
-    /// report is retained.
+    /// What model code reads of the features' state: whether what the run
+    /// gate found stands.
     pub fn slot_facts(&self) -> SlotFacts {
         SlotFacts {
-            preflight_report_retained: self.preflight.report.is_some(),
+            preflight_findings_stand: self.preflight.findings_stand(),
         }
     }
 

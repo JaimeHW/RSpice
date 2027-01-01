@@ -162,6 +162,9 @@ pub struct PreflightDialogState {
     /// the run spends its check, what its decks inserted is still read on
     /// Connect rules, while the design and the test stand as it ran them.
     pub ran: Option<RanConverters>,
+    /// The run [`Self::report`] let start has spent it, and nothing has been
+    /// edited since: what the check found still stands.
+    spent_unedited: bool,
     /// The run [`Self::report`] authorizes, which Run asked for and which
     /// needs more memory than the machine has free: what it needs, against
     /// what is free. Nothing of it dispatches until the reader runs it
@@ -250,7 +253,15 @@ impl PreflightDialogState {
     pub fn invalidate(&mut self) {
         self.report = None;
         self.converters.clear();
+        self.spent_unedited = false;
         self.drop_held_run();
+    }
+
+    /// Whether what the last check found stands: its report is retained, or
+    /// the run it let start spent it and nothing has been edited since.
+    #[must_use]
+    pub const fn findings_stand(&self) -> bool {
+        self.report.is_some() || self.spent_unedited
     }
 
     /// Drop the open test's run waiting for Run anyway or Stop.
@@ -280,6 +291,7 @@ impl PreflightDialogState {
     /// [`Self::invalidate`] drops it, and the converters the run's decks
     /// insert stay, as [`Self::ran`], with the report that checked them.
     pub fn spend(&mut self) {
+        let stand = self.findings_stand();
         if let Some(report) = self.report.take() {
             self.ran = Some(RanConverters {
                 report,
@@ -287,6 +299,7 @@ impl PreflightDialogState {
             });
         }
         self.invalidate();
+        self.spent_unedited = stand;
     }
 
     /// Whether the run Run asked for waits for Run anyway or Stop: held for
@@ -399,8 +412,30 @@ mod tests {
             ..Default::default()
         };
 
+        assert!(preflight.findings_stand());
         preflight.invalidate();
 
         assert!(preflight.report.is_none());
+        assert!(!preflight.findings_stand());
+    }
+
+    /// A run spends the check that let it start and edits nothing: what the
+    /// check found stands until an edit.
+    #[test]
+    fn what_a_check_found_stands_once_its_run_has_spent_it() {
+        let report = PreflightReport::retained_for_test(4);
+        let mut preflight = PreflightDialogState {
+            report: Some(report),
+            ..Default::default()
+        };
+        preflight.spend();
+        assert!(preflight.report.is_none());
+        assert!(preflight.findings_stand());
+        preflight.invalidate();
+        assert!(!preflight.findings_stand());
+
+        // No check, no findings to stand.
+        preflight.spend();
+        assert!(!preflight.findings_stand());
     }
 }
