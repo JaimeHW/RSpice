@@ -20,6 +20,7 @@ OTHER = {
     "rspice-cloud-client": ("rspice-cloud-client", "wasm_transport::tests::javascript_timer_conversion_is_nonzero_and_saturating"),
     "browser_clock": ("rspice-app-state", "wall_clock_adjustments_do_not_change_elapsed_time"),
     "browser_store": ("rspice-app-state", "records_written_read_back_list_and_delete"),
+    "browser_projects": ("rspice-app-services", "a_version_takes_the_place_of_a_kept_project_and_goes_back"),
     "browser_worker_transport": ("rspice-worker", "nested_dc_curves_and_exact_traversal_survive_the_worker_and_structured_clone"),
     "browser_results_store": ("rspice-worker", "a_segment_written_from_its_rows_reads_back_every_sample"),
     "shipped_source_jit": ("rspice-worker", "every_shipped_source_reaches_its_pinned_browser_jit_outcome"),

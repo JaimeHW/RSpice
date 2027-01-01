@@ -40,6 +40,7 @@ class WasmTests(unittest.TestCase):
             *((target, "worker", False) for target in routine),
             ("netlist", "worker", True), ("analyses", "worker", True),
             ("rspice-cloud-client", "window", False), ("browser_store", "window", False),
+            ("browser_projects", "window", False),
             ("browser_clock", "window", False), ("browser_clock", "worker", False),
             ("browser_results_store", "worker", False), ("browser_worker_transport", "node", False),
         ])

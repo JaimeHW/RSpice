@@ -50,6 +50,9 @@ rspice-project = { workspace = true, features = ["document-fingerprint-observati
 rspice-model-library = { workspace = true, features = ["catalog-test-observation"] }
 rspice-design = { workspace = true, features = ["symbol-test-observation", "schematic-test-fixtures", "work-observation", "test-support"] }
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.76"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rspice-output = { workspace = true, features = ["durable-file", "test-support"] }
 

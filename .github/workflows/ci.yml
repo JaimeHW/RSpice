@@ -1142,6 +1142,11 @@ jobs:
         env:
           WASM_BINDGEN_USE_BROWSER: '1'
         run: python3 tools/ci/wasm_tests.py browser_store
+      - name: Test the projects that the browser keeps in a browser window
+        if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
+        env:
+          WASM_BINDGEN_USE_BROWSER: '1'
+        run: python3 tools/ci/wasm_tests.py browser_projects
       - name: Test worker structured-clone transport in Node
         if: ${{ !cancelled() && steps.bindgen.outcome == 'success' }}
         run: |

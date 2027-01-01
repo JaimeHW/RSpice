@@ -5340,6 +5340,7 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
  "web-sys",
  "windows",
  "windows-sys 0.101.0",
