@@ -26,7 +26,7 @@ test-support = []
 
 [dependencies]
 egui = { version = "0.36.2", default-features = false, optional = true }
-skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+skrifa = { version = "0.47.0", default-features = false, features = ["std"] }
 unicode-segmentation = "1.12"
 # The shaper epaint 0.36 links: it sets print's runs, and tells the screen
 # how egui will direct one.
