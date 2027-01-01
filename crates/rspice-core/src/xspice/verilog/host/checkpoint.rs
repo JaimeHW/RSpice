@@ -4131,6 +4131,60 @@ endmodule"#;
     }
 
     #[test]
+    fn package_initialization_survives_codec_fresh_start_and_resume() {
+        let host = sv_host(
+            r#"`timescale 1ns/1ns
+            package p;
+              int calls;
+              function automatic int next();
+                  calls=calls+1;
+                  return 5;
+              endfunction
+              int value=next();
+            endpackage
+            module leaf;
+              import p::*;
+              initial begin #1 value=value+7; #2 value=value+calls; end
+            endmodule
+            module tb;
+              leaf dut();
+              initial #4 $display("%0d %0d",p::value,p::calls);
+            endmodule"#,
+        );
+        let plan: CanonicalDigitalPlan =
+            serde_json::from_slice(&serde_json::to_vec(host.plan.as_ref()).unwrap()).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(plan.package_variables.len(), 2);
+        assert_eq!(
+            plan.package_variables
+                .iter()
+                .filter(|v| v.initializer.is_some())
+                .count(),
+            1
+        );
+        let mut fresh = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        let mut cold = host.fresh();
+        cold.start().unwrap();
+        cold.advance_to(2).unwrap();
+        let saved = transport(&image(&cold));
+        let mut restored = fresh
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        fresh.start().unwrap();
+        for instance in [&mut cold, &mut restored, &mut fresh] {
+            instance.advance_to(4).unwrap();
+            let rows = instance.drain_hdl_output();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].text.trim_end(), "13 1");
+        }
+    }
+
+    #[test]
     fn static_initializer_can_end_the_run_before_startup() {
         use crate::xspice::verilog::effects::HdlFinishKind;
         for (action, kind) in [

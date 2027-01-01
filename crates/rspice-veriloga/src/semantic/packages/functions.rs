@@ -12,7 +12,7 @@ impl<'u> Parameters<'u> {
     ) -> Result<(), SemanticError> {
         let span = match declaration {
             Declared::Parameter(p) if !self.added.contains_key(&name) => p.span,
-            Declared::Const(_, item) if !self.bound_constants.contains(&name) => item.span,
+            Declared::Variable(_, item) if !self.bound_variables.contains(&name) => item.span,
             // A resolver receives the driver's open array through its
             // dedicated ABI. It cannot be called as a scalar function.
             Declared::Routine(f)
@@ -32,7 +32,7 @@ impl<'u> Parameters<'u> {
         self.binding_depth += 1;
         let result = match declaration {
             Declared::Parameter(p) => self.add(name, scope, p),
-            Declared::Const(decl, item) => self.import_const(name, scope, decl, item),
+            Declared::Variable(decl, item) => self.import_variable(name, scope, decl, item),
             Declared::Routine(f) => self.import_function(name, scope, f),
             _ => unreachable!(),
         };
@@ -40,14 +40,24 @@ impl<'u> Parameters<'u> {
         result
     }
 
-    fn import_const(
+    fn import_variable(
         &mut self,
         name: SmolStr,
         scope: Scope<'u>,
         decl: &DigitalVariableDecl,
         item: &DigitalDeclItem,
     ) -> Result<(), SemanticError> {
-        if !self.pending_constants.insert(name.clone()) {
+        let mutable = decl.const_lifetime.is_none();
+        if mutable {
+            std::sync::Arc::make_mut(self.package_variables.get_or_insert_with(Default::default))
+                .insert(name.clone(), scope.qualify(&item.name));
+        }
+        if !self.pending_variables.insert(name.clone()) {
+            // A function called from a static initializer may read or
+            // assign the variable's already allocated default storage.
+            if mutable {
+                return Ok(());
+            }
             return Err(error(
                 format!("cyclic const initializer for `{name}`"),
                 item.span,
@@ -68,9 +78,9 @@ impl<'u> Parameters<'u> {
             self.bind_constant(scope, init)?;
         }
         // The initializer dependencies now precede the object in storage order.
-        self.pending_constants.remove(&name);
-        self.bound_constants.insert(name);
-        self.constants.push(DigitalVariableDecl {
+        self.pending_variables.remove(&name);
+        self.bound_variables.insert(name);
+        self.variables.push(DigitalVariableDecl {
             range,
             local_packed: decl.local_packed.clone(),
             items: vec![item],
@@ -147,7 +157,7 @@ impl<'u> Parameters<'u> {
             }
             Declared::Routine(f) => &f.name,
             Declared::Parameter(p) => &p.name,
-            Declared::Const(_, item) => {
+            Declared::Variable(_, item) => {
                 if owner == Scope::Unit && scope != Scope::Unit {
                     return Err(error(
                         format!(

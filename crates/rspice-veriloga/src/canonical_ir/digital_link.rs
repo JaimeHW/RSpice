@@ -509,6 +509,55 @@ pub fn link_digital_plans(
             stand_ins.insert(stand_in);
         }
     }
+    // Every import of one package object aliases the same storage. A
+    // linked top may have compiled its own copy before the other roots
+    // were known. Join every cell, verifying shape before relocation.
+    let mut package_slots = BTreeMap::new();
+    let mut duplicate_arrays = BTreeSet::new();
+    for layout in &layouts {
+        let source = layout.instance.plan;
+        if source.package_variables.is_empty() {
+            continue;
+        }
+        let arrays: BTreeMap<_, _> = source.arrays.iter().map(|a| (a.storage.base, a)).collect();
+        for object in &source.package_variables {
+            let slot = layout.first_signal + usize::from(object.signal);
+            let bounds = arrays
+                .get(&object.signal)
+                .map(|a| (a.declared_dimensions(), a.storage.len));
+            let init = object.initializer.is_some();
+            let Some(&(first, shape, initialized)) = package_slots.get(&object.name) else {
+                package_slots.insert(&object.name, (slot, bounds, init));
+                continue;
+            };
+            let conflict = || {
+                error(format!(
+                    "linked declarations of package variable `{}` disagree",
+                    object.name
+                ))
+            };
+            if shape != bounds || initialized != init {
+                return Err(conflict());
+            }
+            if bounds.is_some() {
+                duplicate_arrays.insert(slot);
+            }
+            for index in 0..bounds.map_or(1, |(_, n)| n as usize) {
+                let a = &slots[first + index];
+                let b = &slots[slot + index];
+                if a.kind != b.kind
+                    || a.width != b.width
+                    || a.bounds != b.bounds
+                    || a.signed != b.signed
+                    || a.integer != b.integer
+                    || a.initial_value != b.initial_value
+                {
+                    return Err(conflict());
+                }
+                join(&mut parents, first + index, slot + index);
+            }
+        }
+    }
     let roots: Vec<_> = (0..slots.len())
         .map(|slot| root(&mut parents, slot))
         .collect();
@@ -549,6 +598,8 @@ pub fn link_digital_plans(
         }
     }
     let routine_maps = routine_maps(&layouts, &instance_names)?;
+    let mut package_initializers = BTreeMap::new();
+    let mut has_shared_startup = false;
     let mut driver_counts = vec![0u32; plan.signals.len()];
     for (layout, routines) in layouts.iter_mut().zip(&routine_maps) {
         check_cancel(control)?;
@@ -556,6 +607,9 @@ pub fn link_digital_plans(
         layout.map.signals =
             relocation[layout.first_signal..layout.first_signal + source.signals.len()].to_vec();
         for array in &source.arrays {
+            if duplicate_arrays.contains(&(layout.first_signal + usize::from(array.storage.base))) {
+                continue;
+            }
             let mut array = array.clone();
             array.name = format!("{}.{}", layout.instance.name, array.name).into();
             relocate_array(&mut array.storage, &layout.map)?;
@@ -626,16 +680,43 @@ pub fn link_digital_plans(
             relocate_span(&mut observer.span, &layout.map);
             plan.absdelta.push(observer);
         }
-        for offset in 0..source.processes.len() {
-            let count = plan
-                .processes
-                .len()
-                .checked_add(offset)
-                .ok_or_else(|| error("linked process count overflow"))?;
-            layout
-                .map
-                .processes
-                .push(DigitalProcessId::new(index(count, "process")?));
+        let mut reused = BTreeMap::new();
+        for variable in &source.package_variables {
+            if let Some(id) = variable.initializer
+                && let Some(&existing) = package_initializers.get(&variable.name)
+            {
+                reused.insert(id, existing);
+                has_shared_startup = true;
+            }
+        }
+        let first_process = plan.processes.len();
+        let mut next = first_process;
+        for process in &source.processes {
+            if let Some(&existing) = reused.get(&process.id) {
+                layout.map.processes.push(existing);
+            } else {
+                layout
+                    .map
+                    .processes
+                    .push(DigitalProcessId::new(index(next, "process")?));
+                next = next
+                    .checked_add(1)
+                    .ok_or_else(|| error("linked process count overflow"))?;
+            }
+        }
+        for variable in &source.package_variables {
+            let slot = layout.first_signal + usize::from(variable.signal);
+            if package_slots[&variable.name].0 != slot {
+                continue;
+            }
+            let mut binding = variable.clone();
+            binding.signal = layout.map.signals[usize::from(binding.signal)];
+            if let Some(id) = binding.initializer {
+                let linked = layout.map.processes[usize::from(id)];
+                package_initializers.insert(binding.name.clone(), linked);
+                binding.initializer = Some(linked);
+            }
+            plan.package_variables.push(binding);
         }
         for source_signal in &source.signals {
             if let Some(local) = &source_signal.local {
@@ -781,6 +862,9 @@ pub fn link_digital_plans(
         }
         for process in &source.processes {
             check_cancel(control)?;
+            if usize::from(layout.map.processes[usize::from(process.id)]) < first_process {
+                continue;
+            }
             let mut process = process.clone();
             process.id = layout.map.processes[usize::from(process.id)];
             relocate_span(&mut process.span, &layout.map);
@@ -1032,6 +1116,10 @@ pub fn link_digital_plans(
                 .iter()
                 .flat_map(|layout| layout.map.connection_processes.iter().copied()),
         );
+        if has_shared_startup {
+            let mut seen = vec![false; plan.processes.len()];
+            order.retain(|id| !std::mem::replace(&mut seen[usize::from(*id)], true));
+        }
         plan.start_order = order;
     }
     // A cross-module call may have used a stand-in at source lowering.

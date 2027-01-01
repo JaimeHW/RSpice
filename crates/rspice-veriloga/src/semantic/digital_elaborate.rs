@@ -383,7 +383,7 @@ impl Scope {
             scope.signals.insert(
                 signal.name.clone(),
                 Binding {
-                    elaborated: element_binding_name(signal, &root.digital.signals, "")?,
+                    elaborated: element_binding_name(signal, &root.digital, "")?,
                     width: signal.width,
                     range: signal.range.unwrap_or(super::VectorBounds::SCALAR),
                     signed: signal.signedness.is_signed(),
@@ -403,9 +403,17 @@ impl Scope {
 /// hierarchy. Scalar child ports then resolve the same storage and drivers.
 fn element_binding_name(
     signal: &super::AnalyzedDigitalSignal,
-    declarations: &[super::AnalyzedDigitalSignal],
+    digital: &super::AnalyzedDigital,
     path: &str,
 ) -> CompileResult<SmolStr> {
+    if let Some(origin) = digital
+        .package_variables
+        .as_deref()
+        .and_then(|vars| vars.get(&signal.name))
+    {
+        return Ok(origin.clone());
+    }
+    let declarations = &digital.signals;
     let Some(alias) = &signal.element_alias else {
         return Ok(if path.is_empty() {
             signal.name.clone()
@@ -880,6 +888,7 @@ impl DigitalElaborator<'_> {
             resolution_functions: child.digital.resolution_functions.clone(),
             generate_blocks: child.digital.generate_blocks.clone(),
             routine_names: child.digital.routine_names.clone(),
+            package_variables: child.digital.package_variables.clone(),
             signal_references: child
                 .digital
                 .signal_references
@@ -983,7 +992,7 @@ impl DigitalElaborator<'_> {
                 .is_some_and(|source| source.language == crate::ast::SourceLanguage::SystemVerilog);
             let variable_destination =
                 port.direction == PortDirection::Output && declared.width != 0 && sv_parent;
-            let own = element_binding_name(declared, &child.digital.signals, path)?;
+            let own = element_binding_name(declared, &child.digital, path)?;
             let mut form = connections[index]
                 .map(|expression| connection_form(expression, parent_scope, path, &port.name))
                 .transpose()?;
@@ -1420,7 +1429,7 @@ impl DigitalElaborator<'_> {
                 scope.const_variables.insert(declared.name.clone());
             }
             let binding = bindings.get(&declared.name).cloned().unwrap_or(Binding {
-                elaborated: element_binding_name(declared, &child.digital.signals, path)?,
+                elaborated: element_binding_name(declared, &child.digital, path)?,
                 width: declared.width,
                 range: declared.range.unwrap_or(super::VectorBounds::SCALAR),
                 signed: declared.signedness.is_signed(),

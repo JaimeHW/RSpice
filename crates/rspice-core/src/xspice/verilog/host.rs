@@ -1479,6 +1479,22 @@ impl DigitalHost {
         self.settle(0)
     }
 
+    fn run_declaration(&mut self, index: usize) -> Result<(), DigitalRunError> {
+        self.run_activation(index, 0)?;
+        if self.hdl_finish().is_some() {
+            return Ok(());
+        }
+        if self.slots[index].status != ProcessStatus::Finished {
+            return Err(DigitalRunError::Compile {
+                detail: format!(
+                    "{} suspended during static initialization",
+                    self.describe(index)
+                ),
+            });
+        }
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn prepare_start(&mut self) -> Result<(), DigitalRunError> {
         #[cfg(digital_kernels)]
@@ -1526,26 +1542,29 @@ impl DigitalHost {
         if self.reverse_active {
             order.reverse();
         }
-        // Module and package declaration assignments see the fresh store,
+        // Package state belongs to the compilation unit. Its selected
+        // initializer runs once, before any instance reads it at startup.
+        for i in 0..self.plan.package_variables.len() {
+            if let Some(id) = self.plan.package_variables[i].initializer {
+                self.run_declaration(usize::from(id))?;
+                if self.hdl_finish().is_some() {
+                    return Ok(());
+                }
+            }
+        }
+        // Module declaration assignments see the fresh store,
         // before sensitivity registration or any other startup work. Their
         // finished slots must never enter a time-zero active queue.
         for &index in &order {
             if self.plan.processes[self.slots[index].process].kind
                 != DigitalProcessKind::StaticInitializer
+                || self.slots[index].status == ProcessStatus::Finished
             {
                 continue;
             }
-            self.run_activation(index, 0)?;
+            self.run_declaration(index)?;
             if self.hdl_finish().is_some() {
                 return Ok(());
-            }
-            if self.slots[index].status != ProcessStatus::Finished {
-                return Err(DigitalRunError::Compile {
-                    detail: format!(
-                        "{} suspended during static initialization",
-                        self.describe(index)
-                    ),
-                });
             }
         }
         // IEEE 1800-2017 6.21. Initialize static declarations even in

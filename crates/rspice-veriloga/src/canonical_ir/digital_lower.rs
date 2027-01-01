@@ -622,10 +622,12 @@ fn lower_with_analog_variables(
     // A declaration borrowed for a hierarchical reference takes no storage: it
     // is bound to its target's signal once every scope's signals exist.
     let root_references = &digital.signal_references;
-    let (mut signals, mut arrays, mut root_signal_ids) =
-        lower_signals(&digital.signals, Some(&resolver_maps[0]), |name| {
-            references::is_reference(root_references, name)
-        })?;
+    let (mut signals, mut arrays, mut root_signal_ids) = lower_signals(
+        &digital.signals,
+        &digital.package_variables,
+        Some(&resolver_maps[0]),
+        |name| references::is_reference(root_references, name),
+    )?;
     let mut elaborated: HashMap<SmolStr, DigitalSignalId> = digital
         .signals
         .iter()
@@ -638,6 +640,16 @@ fn lower_with_analog_variables(
             .iter()
             .map(|signal| (signal.name.clone(), signal.id)),
     );
+    // A fixed array has a storage name for each cell, but no scalar
+    // bearing the base name. Publish the base under its qualified name
+    // even when only the unqualified import occurs in the root.
+    if let Some(bindings) = &digital.package_variables {
+        for (local, origin) in bindings.iter() {
+            if let Some(&id) = elaborated.get(local) {
+                elaborated.insert(origin.clone(), id);
+            }
+        }
+    }
     let root_names: HashSet<&str> = digital
         .signals
         .iter()
@@ -716,7 +728,12 @@ fn lower_with_analog_variables(
                     id
                 }
             };
-            if !own {
+            if !own
+                && !instance
+                    .package_variables
+                    .as_deref()
+                    .is_some_and(|p| p.contains_key(&signal.declared.name))
+            {
                 // A port its connection joined to another scope's net, which
                 // still has its own name in the instance (section 12.3.10).
                 let alias = format!("{}.{}", instance.path, signal.declared.name);
@@ -1438,9 +1455,48 @@ fn lower_with_analog_variables(
             );
         }
     }
+    let mut package_variables = std::collections::BTreeMap::new();
+    for bindings in std::iter::once(&digital.package_variables)
+        .chain(digital.instances.iter().map(|i| &i.package_variables))
+        .flatten()
+    {
+        for origin in bindings.values() {
+            if let Some(&signal) = elaborated.get(origin) {
+                package_variables.entry(origin.clone()).or_insert_with(|| {
+                    super::digital::DigitalPackageVariable {
+                        name: origin.clone(),
+                        signal,
+                        initializer: None,
+                    }
+                });
+            }
+        }
+    }
+    // Dynamic initializers are closed over their defining package. Keep
+    // exactly the first occurrence under any import spelling.
+    let mut first_initializer = |process: &crate::semantic::AnalyzedDigitalProcess,
+                                 index: usize| {
+        let Some(origin) = process.package_initializer.as_deref() else {
+            return Ok(true);
+        };
+        let Some(object) = package_variables.get_mut(origin) else {
+            return Err(vec![DigitalLoweringDiagnostic::invariant(
+                format!("missing storage for package variable `{origin}`"),
+                process.span.into(),
+            )]);
+        };
+        if object.initializer.is_some() {
+            return Ok(false);
+        }
+        object.initializer = Some(DigitalProcessId::from(index));
+        Ok(true)
+    };
     let mut elaboration_messages = Vec::new();
     let root_start = processes.len();
     for process in locals.processes(0, &digital.processes).iter() {
+        if !first_initializer(process, processes.len())? {
+            continue;
+        }
         if process.kind == AstKind::Elaboration {
             match elaboration_tasks::evaluate(
                 process,
@@ -1603,6 +1659,9 @@ fn lower_with_analog_variables(
             }
         }
         for process in locals.processes(frame + 1, &instance.processes).iter() {
+            if !first_initializer(process, processes.len())? {
+                continue;
+            }
             if process.kind == AstKind::Elaboration {
                 match elaboration_tasks::evaluate(
                     process,
@@ -2109,7 +2168,10 @@ fn lower_with_analog_variables(
         }
     }
     elaboration_messages.extend(calls.warnings);
+    let mut package_variables: Vec<_> = package_variables.into_values().collect();
+    package_variables.sort_by_key(|v| v.initializer);
     CanonicalDigitalPlan {
+        package_variables,
         timing,
         content_identity: [0; 32],
         real_resolvers,
@@ -3022,6 +3084,7 @@ fn escaped_memory_word(
 
 fn lower_signals(
     declarations: &[AnalyzedDigitalSignal],
+    packages: &crate::ast::PackageVariables,
     resolvers: Option<&[DigitalRealResolverId]>,
     borrowed: impl Fn(&str) -> bool,
 ) -> Result<
@@ -3055,6 +3118,14 @@ fn lower_signals(
             )]);
         }
         if signal.element_alias.is_none() && !borrowed(&signal.name) {
+            if let Some(origin) = packages.as_deref().and_then(|p| p.get(&signal.name)) {
+                let id = *allocated.entry(origin.as_str()).or_insert_with(|| {
+                    append_signal(signal, origin.clone(), resolvers, &mut signals, &mut arrays)
+                });
+                ids[index] = id;
+                allocated.insert(signal.name.as_str(), id);
+                continue;
+            }
             let name = escaped_memory_word(signal, &signal.name, |base| {
                 declarations
                     .iter()

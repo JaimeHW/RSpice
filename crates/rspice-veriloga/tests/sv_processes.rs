@@ -651,3 +651,83 @@ fn block_lifetime_qualifiers_must_match_the_enclosing_frame() {
         assert!(top(body).is_err(), "{body}");
     }
 }
+
+#[test]
+fn package_state_does_not_turn_into_a_parameter_or_an_instance_net() {
+    let head = "package p; int width=4; endpackage
+        package q; int width=8; endpackage ";
+    for unit in [
+        "module top; localparam int P=p::width; endmodule",
+        "module top; logic [p::width-1:0] value; endmodule",
+        "module top; if(p::width==4) begin int i; end endmodule",
+        "module top; import p::*; import q::*; initial $display(width); endmodule",
+        "module top; import p::width; int width; endmodule",
+        "module top; initial p::missing=0; endmodule",
+    ] {
+        let err = compile(&format!("{head} {unit}")).unwrap_err().to_string();
+        assert!(!err.contains("Internal error"), "{unit}: {err}");
+    }
+    let mut plan = compile(&format!(
+        "{head}
+      module top; import p::*; int width=3;
+        initial begin p::width=7; $display(width,p::width,q::width); end
+      endmodule"
+    ))
+    .unwrap();
+    assert_eq!(plan.package_variables.len(), 2);
+    let first = plan.package_variables[0].signal;
+    plan.package_variables[1].signal = first;
+    let errors = plan.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("package storage")));
+}
+
+#[test]
+fn linking_package_state_merges_only_consistent_declarations() {
+    use rspice_veriloga::NoPipelineControl;
+    use rspice_veriloga::canonical_ir::digital_link::{DigitalLinkInstance, link_digital_plans};
+    let variant = |bounds, default| {
+        compile(&format!(
+            "package p; int n={default}; int m=n+1; logic [7:0] a[{bounds}]; endpackage
+             module top; import p::*; initial $display(m,n,a[1]); endmodule"
+        ))
+        .unwrap()
+    };
+    let source = variant("1:0", 3);
+    let link = |other: &CanonicalDigitalPlan| {
+        link_digital_plans(
+            &[
+                DigitalLinkInstance {
+                    name: "a",
+                    plan: &source,
+                    ports: &[],
+                },
+                DigitalLinkInstance {
+                    name: "b",
+                    plan: other,
+                    ports: &[],
+                },
+            ],
+            &[],
+            &NoPipelineControl,
+        )
+    };
+    let plan = link(&source).unwrap().plan;
+    assert_eq!(plan.signals.len(), source.signals.len());
+    assert_eq!(plan.arrays.len(), 1);
+    assert_eq!(plan.package_variables.len(), 3);
+    assert_eq!(
+        plan.package_variables
+            .iter()
+            .filter(|v| v.initializer.is_some())
+            .count(),
+        1
+    );
+    plan.validate().unwrap();
+    for other in [variant("0:1", 3), variant("1:0", 4), variant("2:0", 3)] {
+        let errors = link(&other).err().expect("inconsistent package state");
+        assert!(
+            errors.iter().any(|e| e.message.contains("disagree")),
+            "{errors:?}"
+        );
+    }
+}

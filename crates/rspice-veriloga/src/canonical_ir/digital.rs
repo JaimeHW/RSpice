@@ -1804,6 +1804,15 @@ pub struct DigitalSignalAlias {
     pub name: SmolStr,
 }
 
+/// An object with package lifetime. All module imports share this
+/// storage, including unqualified aliases and separately linked roots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalPackageVariable {
+    pub name: SmolStr,
+    pub signal: DigitalSignalId,
+    pub initializer: Option<DigitalProcessId>,
+}
+
 /// Successful elaboration retains the non-terminating checks so a cached
 /// plan reports the same diagnostics as one freshly compiled from source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1842,6 +1851,8 @@ pub struct CanonicalDigitalPlan {
     pub elaboration_parameters: Vec<DigitalElaborationParameter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elaboration_messages: Vec<DigitalElaborationMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_variables: Vec<DigitalPackageVariable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<DigitalSignal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

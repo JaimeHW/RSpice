@@ -26,6 +26,7 @@ impl Parser<'_> {
             typedefs: Vec::new(),
             parameters: Vec::new(),
             constants: Vec::new(),
+            variables: Vec::new(),
             functions: Vec::new(),
             span: start,
         };
@@ -53,6 +54,16 @@ impl Parser<'_> {
                 _ if self.sv_word("const") => package
                     .constants
                     .push(self.parse_const_variable(None, None)?),
+                _ if self.sv_integral().is_some()
+                    || self.sv_var()
+                    || self.sv_word("static")
+                    || Self::four_state_atom(self.current())
+                    || self.check(TokenKind::Reg)
+                    || self.check(TokenKind::Real)
+                    || self.digital_keyword_is("realtime") =>
+                {
+                    package.variables.push(self.parse_package_variable()?);
+                }
                 TokenKind::Function | TokenKind::Task => {
                     package.functions.push(self.parse_digital_routine()?);
                 }
@@ -67,6 +78,50 @@ impl Parser<'_> {
         self.parse_end_label("package", Some(&name))?;
         package.span = start.extend(self.previous_span());
         Ok(package)
+    }
+
+    fn parse_package_variable(&mut self) -> Result<DigitalVariableDecl, ParseError> {
+        let start = self.current_span();
+        if self.sv_word("static") {
+            self.advance();
+        }
+        if self.sv_var()
+            && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                Self::four_state_atom(t)
+                    || t.kind == TokenKind::Real
+                    || t.kind == TokenKind::AmsDigital && t.text.as_deref() == Some("realtime")
+            })
+        {
+            self.advance();
+        }
+        let (kind, signedness, range) = if self.check(TokenKind::Real)
+            || self.digital_keyword_is("realtime")
+        {
+            self.advance();
+            (DigitalVariableKind::Real, Signedness::Unsigned, None)
+        } else if Self::four_state_atom(self.current()) {
+            let (signedness, range) = self.parse_atom_shape()?;
+            (
+                DigitalVariableKind::Integral(SvIntegralType::Logic),
+                signedness,
+                Some(range),
+            )
+        } else {
+            let declaration = self.parse_digital_variable_decl(None)?;
+            if declaration.local_packed.is_some() {
+                return Err(self.unsupported_current("multiple packed axes on a package variable"));
+            }
+            return Ok(declaration);
+        };
+        Ok(DigitalVariableDecl {
+            kind,
+            signedness,
+            range,
+            local_packed: None,
+            const_lifetime: None,
+            items: self.parse_digital_decl_items()?,
+            span: start.extend(self.previous_span()),
+        })
     }
 
     /// The refusal of a package item outside the subset, by what it is.
@@ -87,13 +142,14 @@ impl Parser<'_> {
                 | TokenKind::Wreal,
                 _,
             )
+            | (_, "automatic")
             | (TokenKind::AmsDigital, "realtime" | "time" | "event")
             | (
                 TokenKind::SvReserved,
                 "var" | "logic" | "bit" | "byte" | "int" | "shortint" | "longint" | "shortreal"
-                | "static" | "automatic",
+                | "static",
             ) => format!(
-                "mutable package variables are not supported in package `{package}` (IEEE 1800-2017 section 26.2)"
+                "unsupported declaration of package variables in package `{package}` (IEEE 1800-2017 section 26.2)"
             ),
             _ => return self.unsupported_current("package item"),
         };

@@ -149,9 +149,13 @@ pub struct PackageDecl {
     /// Its parameters, every one of them local (section 26.2).
     pub parameters: Vec<ParameterDecl>,
     pub constants: Vec<DigitalVariableDecl>,
+    pub variables: Vec<DigitalVariableDecl>,
     pub functions: Vec<DigitalRoutine>,
     pub span: Span,
 }
+
+pub(crate) type PackageVariables =
+    Option<std::sync::Arc<std::collections::HashMap<SmolStr, SmolStr>>>;
 
 /// One item of an `import` declaration (IEEE 1800-2017 section 26.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -738,6 +742,9 @@ pub struct Module {
     /// names and the parts of a scoped name: what the visibility rules of
     /// section 26.3 count as references. Empty for a Verilog-AMS module.
     pub(crate) identifier_uses: Vec<(SmolStr, Span)>,
+    /// Local spelling to package-qualified storage, only on units importing
+    /// mutable package state. Template copies share the immutable bindings.
+    pub(crate) package_variables: PackageVariables,
     /// Module attributes
     pub attributes: Vec<Attribute>,
     /// Source span
@@ -1013,6 +1020,7 @@ impl Module {
             sv_types: None,
             resolution_functions: Vec::new(),
             identifier_uses: Vec::new(),
+            package_variables: None,
             attributes: Vec::new(),
             span,
         }

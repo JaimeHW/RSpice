@@ -428,3 +428,103 @@ module other; initial $display(\"other a\"); leaf x(); endmodule
          mid top.m1 a\ntop a\ntop b\ntop.m1 saw reset fall\n"
     );
 }
+
+#[test]
+fn sv_package_startup_and_storage_are_shared_by_imports_and_specializations() {
+    let printed = both_orders(
+        r#"`begin_keywords "1800-2017"
+package shared_state;
+  int calls;
+  bit seed;
+  logic [3:0] unknown;
+  real voltage = 2.5;
+  function automatic int startup();
+    calls=calls+1;
+    return 12+seed;
+  endfunction
+  int value=startup();
+  logic [3:0] copied=unknown;
+  logic [3:0] words[3:2];
+endpackage
+package unrelated;
+  int value=99;
+endpackage
+module leaf #(parameter int INC=0)(output int seen);
+  import shared_state::*;
+  int local_copy=value;
+  initial begin
+    seen=local_copy;
+    if(INC!=0) begin
+      #1 value=value+INC;
+      words[3]=4'hd;
+      voltage=voltage+0.25;
+    end
+  end
+endmodule
+module tb;
+  import shared_state::value;
+  wire signed [31:0] left,right;
+  leaf #(.INC(3)) a(left);
+  leaf b(right);
+  initial begin
+    #2 $display("calls=%0d seen=%0d,%0d now=%0d/%0d other=%0d words=%h/%b voltage=%0.2f",shared_state::calls,left,right,value,shared_state::value,unrelated::value,shared_state::words[3],shared_state::copied,shared_state::voltage);
+  end
+endmodule
+`end_keywords"#,
+    );
+    assert_eq!(
+        printed,
+        "calls=1 seen=12,12 now=15/15 other=99 words=d/xxxx voltage=2.75\n"
+    );
+}
+
+#[test]
+fn sv_package_startup_and_array_storage_are_shared_across_linked_roots() {
+    let printed = both_orders(
+        r#"`begin_keywords "1800-2017"
+package ledger;
+  int calls;
+  function automatic int next();
+    calls=calls+1;
+    return 6;
+  endfunction
+  int saved=next();
+  bit [7:0] bank[0:2];
+endpackage
+module writer;
+  import ledger::*;
+  initial begin
+    #1 saved=33;
+    bank[1]=8'h5b;
+  end
+endmodule
+module reader;
+  import ledger::bank;
+  int early=ledger::saved;
+  initial begin
+    #2 $display("count=%0d early=%0d saved=%0d word=%h",ledger::calls,early,ledger::saved,bank[1]);
+  end
+endmodule
+`end_keywords"#,
+    );
+    assert_eq!(printed, "count=1 early=6 saved=33 word=5b\n");
+}
+
+#[test]
+fn unread_package_destination_keeps_its_initializer_effect_once() {
+    let out = both_orders(
+        r#"`begin_keywords "1800-2017"
+        package p;
+            int calls;
+            function automatic int init();
+                calls=calls+1;
+                return 7;
+            endfunction
+            int unused=init();
+        endpackage
+        module reader; initial #1 $display("calls=%0d",p::calls); endmodule
+        module other; initial #2 $display("other=%0d",p::calls); endmodule
+        `end_keywords"#,
+    );
+    assert_eq!(out, "calls=1\nother=1\n");
+}

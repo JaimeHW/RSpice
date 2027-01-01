@@ -879,7 +879,7 @@ fn constructs_outside_the_subset_are_refused_by_name() {
     );
     let variable = refusal(
         "variable.sv",
-        "package p;\n  real v;\nendpackage\nmodule m;\nendmodule\n",
+        "package p;\n  automatic real v;\nendpackage\nmodule m;\nendmodule\n",
     );
     assert!(
         variable.message.contains("package variables"),

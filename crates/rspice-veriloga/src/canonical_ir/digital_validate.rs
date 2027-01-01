@@ -341,6 +341,7 @@ impl CanonicalDigitalPlan {
                     &self.properties,
                     &self.clocking,
                     &self.elaboration_messages,
+                    &self.package_variables,
                 ),
             ),
         )
@@ -400,6 +401,34 @@ impl CanonicalDigitalPlan {
         self.timing.validate().map_err(error)?;
         super::digital_properties::validate(self).map_err(error)?;
         super::digital_clocking::validate(self).map_err(error)?;
+        let mut bindings = HashSet::new();
+        let mut objects = HashSet::new();
+        let mut initializers = HashSet::new();
+        for object in &self.package_variables {
+            if !bindings.insert(&object.name)
+                || !objects.insert(object.signal)
+                || !object
+                    .name
+                    .split_once("::")
+                    .is_some_and(|(scope, name)| !scope.is_empty() && !name.is_empty())
+                || !self.signal(object.signal).is_some_and(|s| {
+                    s.procedurally_assignable && s.local.is_none() && !s.input_variable
+                })
+                || object.initializer.is_some_and(|id| {
+                    !initializers.insert(id)
+                        || self.processes.get(usize::from(id)).is_none_or(|p| {
+                            p.kind != DigitalProcessKind::StaticInitializer
+                                || !p.function.values.iter().any(|v| {
+                                    matches!(&v.kind,
+                                            CfgValueKind::DigitalBlockingWrite { target, .. }
+                                                if target.signal == object.signal)
+                                })
+                        })
+                })
+            {
+                return Err(error("invalid package storage or declaration initializer"));
+            }
+        }
         let mut parameter_names = HashSet::new();
         for parameter in &self.elaboration_parameters {
             if parameter.value.width() == 0

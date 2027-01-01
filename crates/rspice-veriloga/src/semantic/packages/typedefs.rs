@@ -55,7 +55,7 @@ impl Unit {
             .chain(d.nettypes.iter().map(|x| (&x.name, x.span)))
             .chain(d.parameters.iter().map(|x| (&x.name, x.span)))
             .chain(
-                d.constants
+                d.variables
                     .iter()
                     .flat_map(|decl| &decl.items)
                     .map(|item| (&item.name, item.span)),

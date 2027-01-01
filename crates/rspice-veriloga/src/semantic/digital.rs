@@ -77,6 +77,7 @@ pub struct AnalyzedDigital {
     /// 1364-2005 sections 12.5 and 12.6), by the symbol of the declaration
     /// borrowed for each. Lowering binds the symbol to the target's signal.
     pub signal_references: std::collections::BTreeMap<SmolStr, DigitalSignalReference>,
+    pub(crate) package_variables: crate::ast::PackageVariables,
     /// Module instances this module names hierarchically as a scope argument
     /// of a system task (IEEE 1364-2005 sections 12.5, 17.4.2 and 18.1.2), by
     /// the parser's symbol.
@@ -691,6 +692,8 @@ impl AnalyzedDigitalSignal {
 pub struct AnalyzedDigitalProcess {
     /// A single batch of module declaration assignments, before any processes.
     pub(crate) static_initializer: bool,
+    /// A package declaration has one initializer across all occurrences.
+    pub(crate) package_initializer: Option<Box<SmolStr>>,
     /// Shared storage aliases for lexical locals read by extracted analog events.
     pub analog_local_inputs: HashMap<Span, SmolStr>,
     pub id: DigitalProcessId,
@@ -796,6 +799,7 @@ pub struct ElaboratedDigitalInstance {
     /// The instance's hierarchical signal references, every path below the
     /// compiled root.
     pub signal_references: std::collections::BTreeMap<SmolStr, DigitalSignalReference>,
+    pub(crate) package_variables: crate::ast::PackageVariables,
     /// The instance's hierarchical scope arguments, every path below the
     /// compiled root.
     pub scope_references: std::collections::BTreeMap<SmolStr, DigitalScopeReference>,
@@ -1158,7 +1162,12 @@ impl SemanticAnalyzer {
             processes.push(self.analyze_digital_process(process, &signals, &index));
         }
         if module.language == SourceLanguage::SystemVerilog {
-            self.stage_sv_initializers(&mut signals, &index, &mut processes);
+            self.stage_sv_initializers(
+                &mut signals,
+                &index,
+                &mut processes,
+                &module.package_variables,
+            );
         }
         let mut routines = self.analyze_digital_routines(module, &signals, &index);
 
@@ -1289,6 +1298,7 @@ impl SemanticAnalyzer {
             resolution_functions: module.resolution_functions.clone(),
             generate_blocks: generate_blocks(module),
             routine_names,
+            package_variables: module.package_variables.clone(),
             signal_references: module
                 .foreign_digital
                 .iter()
@@ -3077,6 +3087,7 @@ impl SemanticAnalyzer {
         signals: &mut [AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
         processes: &mut Vec<AnalyzedDigitalProcess>,
+        packages: &crate::ast::PackageVariables,
     ) {
         use crate::canonical_ir::digital::{DigitalSystemCallKind, DigitalTimeQuery};
         let mut pending = Vec::new();
@@ -3138,45 +3149,61 @@ impl SemanticAnalyzer {
         // Keep their source order for a deterministic startup on either
         // scheduler, including multiple declarations on one line.
         pending.sort_by_key(|&slot| signals[slot].span.start);
-        let span = signals[pending[0]].span;
-        let statements = pending
-            .into_iter()
-            .map(|slot| {
-                let signal = &mut signals[slot];
-                DigitalStatement::BlockingAssign(DigitalAssign {
-                    target: DigitalLValue::Identifier {
-                        name: signal.name.clone(),
-                        span: signal.span,
-                    },
-                    value: signal.initializer.take().expect("pending initializer"),
-                    timing: None,
-                    read_modify_write: false,
-                    span: signal.span,
-                })
-            })
-            .collect();
-        let id = processes
+        let mut id = processes
             .iter()
             .map(|p| p.id.0)
             .max()
             .map_or(0, |id| id + 1);
-        processes.push(AnalyzedDigitalProcess {
-            static_initializer: true,
-            analog_local_inputs: HashMap::new(),
-            id: DigitalProcessId(id),
-            kind: DigitalProcessKind::Initial,
-            sensitivity: None,
-            implicit_sensitivity: false,
-            body: DigitalStatement::Block(DigitalBlock {
-                name: None,
-                variables: Vec::new(),
-                digital_variables: Vec::new(),
-                statements,
+        let mut register = |body: DigitalStatement, span, package_initializer| {
+            processes.push(AnalyzedDigitalProcess {
+                static_initializer: true,
+                package_initializer,
+                analog_local_inputs: HashMap::new(),
+                id: DigitalProcessId(id),
+                kind: DigitalProcessKind::Initial,
+                sensitivity: None,
+                implicit_sensitivity: false,
+                body,
+                generate_scope: None,
                 span,
-            }),
-            generate_scope: None,
-            span,
-        });
+            });
+            id += 1;
+        };
+        let mut statements = Vec::new();
+        for slot in pending {
+            let signal = &mut signals[slot];
+            let assignment = DigitalStatement::BlockingAssign(DigitalAssign {
+                target: DigitalLValue::Identifier {
+                    name: signal.name.clone(),
+                    span: signal.span,
+                },
+                value: signal.initializer.take().expect("pending initializer"),
+                timing: None,
+                read_modify_write: false,
+                span: signal.span,
+            });
+            if let Some(origin) = packages.as_deref().and_then(|p| p.get(&signal.name)) {
+                // One owner is selected during hierarchy elaboration, after
+                // resolving the actually instantiated modules and imports.
+                register(assignment, signal.span, Some(Box::new(origin.clone())));
+            } else {
+                statements.push(assignment);
+            }
+        }
+        if let Some(first) = statements.first() {
+            let span = first.span();
+            register(
+                DigitalStatement::Block(DigitalBlock {
+                    name: None,
+                    variables: Vec::new(),
+                    digital_variables: Vec::new(),
+                    statements,
+                    span,
+                }),
+                span,
+                None,
+            );
+        }
     }
 
     fn analyze_digital_process(
@@ -3246,6 +3273,7 @@ impl SemanticAnalyzer {
 
         AnalyzedDigitalProcess {
             static_initializer: false,
+            package_initializer: None,
             analog_local_inputs: HashMap::new(),
             id: process.id,
             kind: process.kind,
