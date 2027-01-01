@@ -34,8 +34,8 @@ pub(crate) fn setup_of(model: &Model, id: SimulationPlanId) -> Result<TestSetup,
 }
 
 /// One line of an analysis's settings, as the Analyses page shows it.
-pub(crate) fn analysis_line(instance: &AnalysisInstance, reference: f64) -> String {
-    analysis_runs(instance, reference)
+pub(crate) fn analysis_line(instance: &AnalysisInstance, setup: &TestSetup) -> String {
+    analysis_runs(instance, setup)
         .iter()
         .map(TextRun::text)
         .collect()
@@ -43,8 +43,13 @@ pub(crate) fn analysis_line(instance: &AnalysisInstance, reference: f64) -> Stri
 
 /// [`analysis_line`], its values set apart from the units and marks
 /// around them.
-pub(crate) fn analysis_runs(instance: &AnalysisInstance, reference: f64) -> Vec<TextRun> {
-    super::analysis_settings_runs(instance.draft(), reference)
+pub(crate) fn analysis_runs(instance: &AnalysisInstance, setup: &TestSetup) -> Vec<TextRun> {
+    super::analysis_settings_runs(instance.draft(), &|name| {
+        setup
+            .variables()
+            .iter()
+            .any(|variable| variable.name.eq_ignore_ascii_case(name))
+    })
 }
 
 /// Every setting the tests `first` and `second` set differently, grouped

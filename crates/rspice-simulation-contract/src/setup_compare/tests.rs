@@ -78,7 +78,7 @@ fn with_field(setup: &TestSetup, key: &str, value: Value) -> TestSetup {
 }
 
 /// The analysis line a page shows, here its stop time alone.
-fn stop_line(instance: &AnalysisInstance, _: f64) -> String {
+fn stop_line(instance: &AnalysisInstance, _: &TestSetup) -> String {
     serde_json::to_value(instance.draft())
         .ok()
         .and_then(|draft| {

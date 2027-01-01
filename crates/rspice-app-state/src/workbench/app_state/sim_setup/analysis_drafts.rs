@@ -1,5 +1,4 @@
-//! One analysis draft's summary line and first validation problem, read from
-//! the draft itself.
+//! What is wrong with one analysis draft, read from the draft itself.
 
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::drafts::{AcSetup, DcSetup, TranSetup};
@@ -30,18 +29,10 @@ impl SimSetupState {
         ));
         refused.into_vec()
     }
-
-    /// One-line mono summary of one instance draft, for list rows.
-    pub fn analysis_draft_summary(&self, draft: &AnalysisDraft) -> String {
-        if let Some(summary) = draft.manifest_summary() {
-            return summary;
-        }
-        draft_summary(draft, self.reference_pvt.temperature_celsius)
-    }
 }
 
-/// The temperature an operating point solves at, as its summary states it:
-/// the plan's reference while it follows the run set.
+/// The temperature an operating point is checked at: the plan's reference
+/// while it follows the run set.
 fn operating_point_temperature(
     draft: &rspice_simulation_contract::op_draft::OpDialogState,
     reference_celsius: f64,
@@ -50,110 +41,6 @@ fn operating_point_temperature(
         reference_celsius.to_string()
     } else {
         draft.temperature.clone()
-    }
-}
-
-fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
-    let sweep_kind = ["dec", "oct", "lin"];
-    let sweep = |ac: &AcSetup| {
-        format!(
-            "{} -> {} · {}/{}",
-            ac.fstart,
-            ac.fstop,
-            ac.points,
-            sweep_kind[ac.sweep.min(2)]
-        )
-    };
-    match draft {
-        AnalysisDraft::OperatingPoint(op) => {
-            format!(
-                "T = {} C",
-                operating_point_temperature(op, reference_celsius)
-            )
-        }
-        AnalysisDraft::Transient(tran) => {
-            format!("{} -> {} · step {}", tran.start, tran.stop, tran.step)
-        }
-        AnalysisDraft::Ac(ac) => sweep(ac),
-        AnalysisDraft::DcSweep(dc) => {
-            let mut text = format!("{}: {} -> {} · {}", dc.source, dc.start, dc.stop, dc.step);
-            if dc.nested {
-                text.push_str(" · nested");
-            }
-            text
-        }
-        AnalysisDraft::Noise(noise) => format!(
-            "{} <- {} · {} -> {}",
-            noise.output, noise.input, noise.fstart, noise.fstop
-        ),
-        AnalysisDraft::PoleZero(pz) => format!("{} -> {}", pz.input_pos, pz.output_pos),
-        AnalysisDraft::Sensitivity(sens) => sens.output_expr.clone(),
-        AnalysisDraft::Pss(pss) => {
-            format!("f0 {} · {} harmonics", pss.fund_freq, pss.num_harmonics)
-        }
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) | AnalysisDraft::Pstb(stb) => format!(
-            "{} · {} -> {}",
-            stb.probe_source, stb.start_freq, stb.stop_freq
-        ),
-        AnalysisDraft::HarmonicBalance(hb) => format!(
-            "f0 {} · {} tone{}",
-            hb.fundamental,
-            1 + hb.additional_tones.len(),
-            if hb.additional_tones.is_empty() {
-                ""
-            } else {
-                "s"
-            }
-        ),
-        // Which ports, not how many rows: this summary cannot see the design,
-        // and stating the ad-hoc table's length for an analysis reading the
-        // sheet's placed ports would name a count the run never has.
-        AnalysisDraft::SParameter(sp) => match sp.port_source_idx.and_then(|index| {
-            rspice_simulation_contract::sp_draft::SpPortSource::ALL
-                .get(index)
-                .copied()
-        }) {
-            Some(rspice_simulation_contract::sp_draft::SpPortSource::Placed) => {
-                format!("placed RF ports · Z0 {}", sp.z0)
-            }
-            _ => format!("{} ports · Z0 {}", sp.ports.len(), sp.z0),
-        },
-        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => format!(
-            "{} <- {} · {} -> {}",
-            pac.output_node, pac.input_source, pac.start_freq, pac.stop_freq
-        ),
-        AnalysisDraft::Pnoise(pnoise) => format!(
-            "{} · {} -> {}",
-            pnoise.output_node, pnoise.start_freq, pnoise.stop_freq
-        ),
-        AnalysisDraft::Pxf(pxf) => format!(
-            "{} <- {} · {} -> {}",
-            pxf.output_node, pxf.input_source, pxf.start_freq, pxf.stop_freq
-        ),
-        AnalysisDraft::TransferFunction(xf) => format!(
-            "{} <- {} - DC operating point",
-            xf.output_expression, xf.input_source
-        ),
-        AnalysisDraft::Envelope(envelope) => format!(
-            "tones {} · to {}",
-            envelope.carrier_tones, envelope.stop_time
-        ),
-        AnalysisDraft::Fourier(fourier) => format!(
-            "f0 {} · {}h @ {}",
-            fourier.fundamental, fourier.harmonics, fourier.output_node
-        ),
-        AnalysisDraft::Disto(disto) => {
-            let ratio = disto.f2_over_f1.trim();
-            if ratio.is_empty() {
-                format!("{} -> {}", disto.sweep.fstart, disto.sweep.fstop)
-            } else {
-                format!(
-                    "{} -> {} · f2/f1 {}",
-                    disto.sweep.fstart, disto.sweep.fstop, ratio
-                )
-            }
-        }
-        _ => String::new(),
     }
 }
 

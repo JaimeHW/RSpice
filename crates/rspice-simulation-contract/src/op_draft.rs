@@ -125,7 +125,7 @@ impl OpDialogState {
             OpTemperatureMode::ALL[0],
         );
         let temperature_celsius = match temperature_mode {
-            OpTemperatureMode::Nominal => 27.0,
+            OpTemperatureMode::Nominal => OpTemperatureMode::NOMINAL_CELSIUS,
             _ => refused.read(
                 "Fixed temperature",
                 self.temperature

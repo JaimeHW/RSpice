@@ -13,7 +13,7 @@ pub enum OpTemperatureMode {
     /// temperature when the run set steps none.
     #[default]
     RunSet,
-    /// The nominal 27 °C.
+    /// [`Self::NOMINAL_CELSIUS`].
     Nominal,
     /// The temperature the analysis states.
     Fixed,
@@ -21,6 +21,10 @@ pub enum OpTemperatureMode {
 
 impl OpTemperatureMode {
     pub const ALL: [Self; 3] = [Self::RunSet, Self::Nominal, Self::Fixed];
+
+    /// The temperature [`Self::Nominal`] solves at, in degrees Celsius,
+    /// whatever the test's own is.
+    pub const NOMINAL_CELSIUS: f64 = 27.0;
 
     /// Whether the solve takes its temperature from the run set.
     pub const fn follows_run_set(self) -> bool {

@@ -635,7 +635,6 @@ mod tests {
             let draft = AnalysisDraft::for_kind(kind);
             assert_eq!(draft.kind(), kind);
             assert!(draft.manifest_configuration_error().is_none(), "{kind}");
-            assert!(draft.manifest_summary().is_some(), "{kind}");
             let bytes = serde_json::to_vec(&draft).expect("draft serializes");
             let restored: AnalysisDraft =
                 serde_json::from_slice(&bytes).expect("draft deserializes");

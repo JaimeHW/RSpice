@@ -94,7 +94,8 @@ fn a_choice_makes_the_last_run_stale() {
     let now = setup(&model);
     assert!(!setup_compare::compute_alike(&ran, &now));
     let silent = |_: &str| None;
-    let line = |_: &rspice_simulation_contract::plan_model::AnalysisInstance, _: f64| String::new();
+    let line = |_: &rspice_simulation_contract::plan_model::AnalysisInstance,
+                _: &rspice_simulation_contract::run_setup::TestSetup| String::new();
     let rows = setup_compare::setting_rows(
         &setup_compare::SetupSide {
             setup: &ran,

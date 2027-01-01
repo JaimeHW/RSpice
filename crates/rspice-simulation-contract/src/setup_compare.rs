@@ -120,8 +120,8 @@ fn choice_identities(choice: &StimulusChoice) -> (String, String) {
 }
 
 /// One line of an analysis's settings, as its page shows them, given the
-/// test's reference temperature.
-pub type AnalysisLine<'a> = &'a dyn Fn(&AnalysisInstance, f64) -> String;
+/// setup it stands in.
+pub type AnalysisLine<'a> = &'a dyn Fn(&AnalysisInstance, &TestSetup) -> String;
 
 /// Every setting of `first` and `second` grouped by page in [`GROUPS`]
 /// order and, within a page, in the first setup's order with what only the
@@ -201,7 +201,7 @@ pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
 /// no analysis line to read.
 fn differences(first: &TestSetup, second: &TestSetup) -> Vec<SettingRow> {
     let silent = |_: &str| None;
-    let line = |_: &AnalysisInstance, _: f64| String::new();
+    let line = |_: &AnalysisInstance, _: &TestSetup| String::new();
     let side = |setup| SetupSide {
         setup,
         value: &silent,
@@ -784,7 +784,6 @@ fn named_records<T: serde::Serialize>(
 }
 
 fn analyses(setup: &TestSetup, line: AnalysisLine<'_>, names: &Names<'_>) -> Vec<Record> {
-    let reference = setup.document.reference_pvt.temperature_celsius;
     let mut seen = HashMap::<String, usize>::new();
     setup
         .document
@@ -799,7 +798,7 @@ fn analyses(setup: &TestSetup, line: AnalysisLine<'_>, names: &Names<'_>) -> Vec
                 numbered(&mut seen, shown.to_owned()),
                 shown,
             );
-            record.main = line(instance, reference).into();
+            record.main = line(instance, setup).into();
             record.computes = on;
             let details = &mut record.details;
             details.push(Detail::new("enabled", if on { "on" } else { "off" }, on));

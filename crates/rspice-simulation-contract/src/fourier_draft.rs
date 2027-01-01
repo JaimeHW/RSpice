@@ -71,16 +71,11 @@ impl FourierConfig {
     /// Every output this card asks for, in authored order, spelled the way the
     /// card spells it.
     pub fn outputs(&self) -> Vec<String> {
-        let mut outputs = Vec::with_capacity(1 + self.additional_outputs.len());
-        if !self.output_node.trim().is_empty() {
-            outputs.push(fourier_card_output(&self.output_node, &self.output_ref));
-        }
-        outputs.extend(
-            self.additional_outputs
-                .iter()
-                .map(|output| output.trim().to_owned()),
-        );
-        outputs
+        card_outputs(
+            &self.output_node,
+            &self.output_ref,
+            &self.additional_outputs,
+        )
     }
 
     pub fn to_spice(&self) -> String {
@@ -156,6 +151,17 @@ impl FourierConfig {
     }
 }
 
+/// The outputs of a `.four` card: the first one, of `node` against
+/// `reference`, then the `additional` ones, without the empty ones.
+fn card_outputs(node: &str, reference: &str, additional: &[String]) -> Vec<String> {
+    let first = (!node.trim().is_empty()).then(|| fourier_card_output(node, reference));
+    let more = additional
+        .iter()
+        .map(|output| output.trim())
+        .filter(|output| !output.is_empty());
+    first.into_iter().chain(more.map(str::to_owned)).collect()
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FourierDialogState {
@@ -184,6 +190,16 @@ pub struct FourierDialogState {
 }
 
 impl FourierDialogState {
+    /// [`FourierConfig::outputs`] of the outputs typed so far.
+    #[must_use]
+    pub fn outputs(&self) -> Vec<String> {
+        card_outputs(
+            &self.output_node,
+            &self.output_ref,
+            &self.additional_outputs,
+        )
+    }
+
     pub fn from_config(config: &FourierConfig) -> Self {
         Self {
             fundamental: format_freq(config.fundamental_freq),

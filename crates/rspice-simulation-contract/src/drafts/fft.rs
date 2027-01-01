@@ -102,18 +102,6 @@ impl FftDraft {
         request.validate()?;
         Ok(request)
     }
-
-    /// The one-line summary the plan manager shows for this instance.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        match self.to_request() {
-            Ok(request) => format!(
-                "{} · {} points · {}",
-                request.output, request.points, request.window
-            ),
-            Err(error) => error,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -156,7 +144,6 @@ mod tests {
             .to_request()
             .expect_err("an unreadable STOP is refused");
         assert!(error.starts_with("FFT STOP: "), "{error}");
-        assert_eq!(draft.summary(), error);
     }
 
     #[test]

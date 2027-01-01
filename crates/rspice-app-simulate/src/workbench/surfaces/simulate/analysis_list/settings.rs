@@ -4,9 +4,12 @@
 
 use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
 use crate::quantity::parse_engineering_value;
-use crate::simulation::plan::{AnalysisDraft, QpspSidebandSelection};
+use crate::simulation::plan::{
+    AnalysisDraft, FrequencySweepDraft, QpspSidebandSelection, QpxfSourceSelection,
+};
 use crate::ui::widgets::table::TextRun;
 use rspice_simulation_contract::config::{NoiseSweepType, OpSaveDevice, OpTemperatureMode};
+use rspice_simulation_contract::small_signal_at::SmallSignalAt;
 use rspice_simulation_contract::small_signal_sweep::VariableSweep;
 use rspice_simulation_contract::stb_draft::StbLoop;
 
@@ -101,6 +104,52 @@ impl Runs {
         self
     }
 
+    /// A frequency sweep that runs the listed frequencies in place of its
+    /// band where any are listed.
+    fn listed_or_swept(&mut self, listed: &str, sweep: &FrequencySweepDraft) -> &mut Self {
+        if listed.trim().is_empty() {
+            self.sweep(&sweep.start, &sweep.stop, &sweep.points, sweep.sweep)
+        } else {
+            self.named("at", listed)
+        }
+    }
+
+    /// One axis of a DC sweep: what it steps, then the values its spacing
+    /// runs, as `V1 0 \u{2013} 5 V \u{b7} step 10 mV` or `V1 0, 1 V, 2 V`.
+    fn axis(&mut self, axis: &DcAxis<'_>, unit: &str) -> &mut Self {
+        self.value(axis.source.trim()).muted(" ");
+        if axis.mode == 1 {
+            let values = axis
+                .values
+                .split(|character: char| {
+                    character.is_whitespace() || matches!(character, ',' | ';')
+                })
+                .filter(|value| !value.is_empty());
+            for (position, value) in values.enumerate() {
+                if position > 0 {
+                    self.muted(", ");
+                }
+                self.quantity(value, unit);
+            }
+            return self;
+        }
+        self.range(axis.start, axis.stop, unit);
+        match axis.mode {
+            0 => self.labelled("step", axis.step, unit),
+            mode if !axis.points.trim().is_empty() => self.next().density(axis.points, mode - 2),
+            _ => self,
+        }
+    }
+
+    /// The times of a transient at which a small-signal analysis runs, where
+    /// it does not run at its operating point.
+    fn states(&mut self, at: &SmallSignalAt) -> &mut Self {
+        match at.transient_times() {
+            Some((_, times)) => self.named("at times", times),
+            None => self,
+        }
+    }
+
     /// A sweep over the temperature or a test variable at one frequency:
     /// what it steps and across what, its density, and the frequency, as
     /// `rser 100 – 100 k · 10/dec · at 10 kHz`.
@@ -149,25 +198,45 @@ impl Runs {
     }
 }
 
-/// The unit a DC sweep's values are in, from what it sweeps: a voltage
-/// source's volts, a current source's amperes, temperature's degrees.
-fn swept_unit(name: &str) -> &'static str {
+/// The unit a DC sweep's values are in, from what it sweeps, read as the
+/// engine reads the name: temperature's degrees, then nothing for one of the
+/// test's variables and for a parameter of a part or a model (`R1:R`), then a
+/// voltage source's volts and a current source's amperes.
+fn swept_unit(name: &str, is_variable: &dyn Fn(&str) -> bool) -> &'static str {
     let name = name.trim();
     if name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("temper") {
         return "\u{00b0}C";
     }
-    match name.chars().next().map(|first| first.to_ascii_uppercase()) {
+    if name.contains([':', '@']) || is_variable(name) {
+        return "";
+    }
+    // A source inside a block is named by its path: `X1.V2`.
+    let own = name.rsplit('.').next().unwrap_or(name);
+    match own.chars().next().map(|first| first.to_ascii_uppercase()) {
         Some('V') => "V",
         Some('I') => "A",
         _ => "",
     }
 }
 
-/// The Settings cell of an analysis whose draft is `draft`, at a plan whose
-/// reference temperature is `reference_celsius`.
+/// The values one axis of a DC sweep steps through, as its spacing reads
+/// them.
+struct DcAxis<'a> {
+    source: &'a str,
+    /// 0 = linear, 1 = ordered list, 2 = decade, 3 = octave.
+    mode: usize,
+    start: &'a str,
+    stop: &'a str,
+    step: &'a str,
+    values: &'a str,
+    points: &'a str,
+}
+
+/// The Settings cell of an analysis whose draft is `draft`, in a test whose
+/// design variables `is_variable` knows by name.
 pub(in crate::workbench::surfaces::simulate) fn settings_runs(
     draft: &AnalysisDraft,
-    reference_celsius: f64,
+    is_variable: &dyn Fn(&str) -> bool,
 ) -> Vec<TextRun> {
     let mut runs = Runs::default();
     match draft {
@@ -181,7 +250,7 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                     runs.muted("At each point's temperature");
                 }
                 OpTemperatureMode::Nominal => {
-                    runs.value(format!("{reference_celsius}"))
+                    runs.value(format!("{}", OpTemperatureMode::NOMINAL_CELSIUS))
                         .muted(" \u{00b0}C nominal");
                 }
                 OpTemperatureMode::Fixed => {
@@ -219,53 +288,86 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 runs.next().value("initial conditions");
             }
         }
-        AnalysisDraft::Ac(ac) => match &ac.over {
-            Some(sweep) => {
-                runs.over(sweep);
-            }
-            None => {
-                runs.sweep(&ac.fstart, &ac.fstop, &ac.points, ac.sweep);
-            }
-        },
+        AnalysisDraft::Ac(ac) => {
+            match &ac.over {
+                Some(sweep) => runs.over(sweep),
+                None => runs.sweep(&ac.fstart, &ac.fstop, &ac.points, ac.sweep),
+            };
+            runs.states(&ac.at);
+        }
         AnalysisDraft::DcSweep(dc) => {
-            let unit = swept_unit(&dc.source);
-            runs.next().value(dc.source.trim()).muted(" ");
-            runs.range(&dc.start, &dc.stop, unit);
-            runs.labelled("step", &dc.step, unit);
+            runs.axis(
+                &DcAxis {
+                    source: &dc.source,
+                    mode: dc.mode,
+                    start: &dc.start,
+                    stop: &dc.stop,
+                    step: &dc.step,
+                    values: &dc.values,
+                    points: &dc.points,
+                },
+                swept_unit(&dc.source, is_variable),
+            );
+            if dc.hysteresis {
+                runs.next().value("bidirectional");
+            }
             if dc.nested {
-                let unit = swept_unit(&dc.source2);
-                runs.next().muted("by ").value(dc.source2.trim()).muted(" ");
-                runs.range(&dc.start2, &dc.stop2, unit);
-                runs.labelled("step", &dc.step2, unit);
+                runs.next().muted("by ").axis(
+                    &DcAxis {
+                        source: &dc.source2,
+                        mode: dc.mode2,
+                        start: &dc.start2,
+                        stop: &dc.stop2,
+                        step: &dc.step2,
+                        values: &dc.values2,
+                        points: &dc.points2,
+                    },
+                    swept_unit(&dc.source2, is_variable),
+                );
             }
         }
         AnalysisDraft::Noise(noise) => {
             runs.signal_path(&noise.output, &noise.input);
-            if let Some(sweep) = &noise.over {
-                runs.over(sweep);
-                return runs.0;
-            }
-            match noise.sweep {
-                NoiseSweepType::ExplicitFrequencyList => {
-                    runs.named("at", &noise.explicit_frequencies);
+            match (&noise.over, noise.sweep) {
+                (Some(sweep), _) => runs.over(sweep),
+                (None, NoiseSweepType::ExplicitFrequencyList) => {
+                    runs.named("at", &noise.explicit_frequencies)
                 }
-                NoiseSweepType::Decade => {
-                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 0);
+                (None, NoiseSweepType::Decade) => {
+                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 0)
                 }
-                NoiseSweepType::Octave => {
-                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 1);
+                (None, NoiseSweepType::Octave) => {
+                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 1)
                 }
-                NoiseSweepType::Linear | NoiseSweepType::Unsupported(_) => {
-                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 2);
+                (None, NoiseSweepType::Linear | NoiseSweepType::Unsupported(_)) => {
+                    runs.sweep(&noise.fstart, &noise.fstop, &noise.points, 2)
                 }
-            }
+            };
+            runs.states(&noise.at);
         }
         AnalysisDraft::PoleZero(pz) => {
             runs.signal_path(&pz.output_pos, &pz.input_pos);
+            runs.states(&pz.at);
         }
+        // A DC sensitivity has no frequency; an AC one without a stop runs at
+        // its start alone.
         AnalysisDraft::Sensitivity(sens) => {
             runs.next().value(sens.output_expr.trim());
-            runs.labelled("at", &sens.ac_freq, "Hz");
+            if sens.sens_type_idx == 0 {
+                runs.next().value("DC");
+            } else {
+                if sens.ac_stop.trim().is_empty() {
+                    runs.labelled("at", &sens.ac_freq, "Hz");
+                } else {
+                    runs.sweep(
+                        &sens.ac_freq,
+                        &sens.ac_stop,
+                        &sens.ac_points,
+                        sens.ac_sweep_idx,
+                    );
+                }
+                runs.states(&sens.at);
+            }
         }
         // A driven PSS leads with its fundamental, as a harmonic balance
         // does; an oscillator's fundamental is only where the search starts,
@@ -294,7 +396,12 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 }
                 None => {}
             }
-            runs.sweep(&stb.start_freq, &stb.stop_freq, &stb.num_points, 0);
+            runs.sweep(
+                &stb.start_freq,
+                &stb.stop_freq,
+                &stb.num_points,
+                stb.sweep_type_idx,
+            );
         }
         AnalysisDraft::HarmonicBalance(hb) => {
             runs.next().quantity(&hb.fundamental, "Hz");
@@ -359,9 +466,14 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             sidebands(&mut runs, &pnoise.max_sideband);
         }
         AnalysisDraft::Pxf(pxf) => {
-            runs.next().value(pxf.output_node.trim());
-            runs.labelled("from", &pxf.start_freq, "Hz");
-            runs.named("points", &pxf.num_points);
+            runs.signal_path(&pxf.output_node, &pxf.input_source);
+            runs.sweep(
+                &pxf.start_freq,
+                &pxf.stop_freq,
+                &pxf.num_points,
+                pxf.sweep_type_idx,
+            );
+            sidebands(&mut runs, &pxf.max_sideband);
         }
         AnalysisDraft::TransferFunction(xf) if xf.swept => {
             let output = xf.output_expression.trim();
@@ -384,9 +496,16 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.labelled("step", &envelope.envelope_step, "s");
         }
         AnalysisDraft::Fourier(fourier) => {
-            runs.next().value(fourier.output_ref.trim());
+            runs.next().value(fourier.outputs().join(", "));
             runs.labelled("at", &fourier.fundamental, "Hz");
-            runs.next().value(fourier.periods.trim()).muted(" periods");
+            let periods = fourier.periods.trim();
+            if !periods.is_empty() {
+                runs.next().value(periods).muted(if periods == "1" {
+                    " period"
+                } else {
+                    " periods"
+                });
+            }
         }
         AnalysisDraft::Disto(disto) => {
             runs.sweep(
@@ -417,6 +536,12 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
         }
         AnalysisDraft::Hbnoise(noise) => {
             runs.signal_path(&noise.output_node, &noise.input_source);
+            runs.sweep(
+                &noise.sweep.start,
+                &noise.sweep.stop,
+                &noise.sweep.points,
+                noise.sweep.sweep,
+            );
             runs.named("sideband", &noise.output_sideband);
         }
         AnalysisDraft::Qpac(qpac) => {
@@ -429,30 +554,31 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.named("from", &qpac.input_source);
         }
         AnalysisDraft::Qpnoise(qpnoise) => {
-            runs.next().value(qpnoise.output_ref.trim());
-            runs.sweep(
-                &qpnoise.sweep.start,
-                &qpnoise.sweep.stop,
-                &qpnoise.sweep.points,
-                qpnoise.sweep.sweep,
+            let output = measured(
+                qpnoise.current_output,
+                &qpnoise.output_branch,
+                &qpnoise.output_node,
             );
+            if qpnoise.input_referral {
+                runs.signal_path(&output, &qpnoise.input_source);
+            } else {
+                runs.next().value(output);
+            }
+            runs.listed_or_swept(&qpnoise.explicit_frequencies, &qpnoise.sweep);
         }
         AnalysisDraft::Qpxf(qpxf) => {
-            runs.next().value(qpxf.output_node.trim());
-            runs.sweep(
-                &qpxf.sweep.start,
-                &qpxf.sweep.stop,
-                &qpxf.sweep.points,
-                qpxf.sweep.sweep,
-            );
+            let output = measured(qpxf.current_output, &qpxf.output_branch, &qpxf.output_node);
+            match qpxf.source_selection {
+                QpxfSourceSelection::Single => runs.signal_path(&output, &qpxf.input_source),
+                QpxfSourceSelection::Named => runs.signal_path(&output, &qpxf.input_sources),
+                QpxfSourceSelection::AllIndependent => {
+                    runs.next().value(output).muted(" from every source")
+                }
+            };
+            runs.listed_or_swept(&qpxf.explicit_frequencies, &qpxf.sweep);
         }
         AnalysisDraft::Qpsp(qpsp) => {
-            runs.sweep(
-                &qpsp.sweep.start,
-                &qpsp.sweep.stop,
-                &qpsp.sweep.points,
-                qpsp.sweep.sweep,
-            );
+            runs.listed_or_swept(&qpsp.explicit_offsets, &qpsp.sweep);
             runs.named("ports", &qpsp.ports);
             match qpsp.sideband_selection {
                 QpspSidebandSelection::Zero => {}
@@ -470,6 +596,7 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             }
         }
         AnalysisDraft::DcMismatch(mismatch) => {
+            runs.next().value(mismatch.output_expression.trim());
             runs.named("\u{00b1}", &mismatch.sigma_multiplier);
             runs.muted(" \u{03c3}");
             if mismatch.include_mismatch {
@@ -509,6 +636,16 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
     runs.0
 }
 
+/// What a quasi-periodic noise or transfer reads: its node, or the current of
+/// its branch.
+fn measured(current: bool, branch: &str, node: &str) -> String {
+    if current {
+        format!("I({})", branch.trim())
+    } else {
+        node.trim().to_owned()
+    }
+}
+
 /// `sidebands ±3`.
 fn sidebands(runs: &mut Runs, max: &str) {
     let max = max.trim();
@@ -527,6 +664,10 @@ mod tests {
         runs.iter().map(TextRun::text).collect()
     }
 
+    fn no_variable(_: &str) -> bool {
+        false
+    }
+
     #[test]
     fn a_transient_states_its_window_step_and_noise_with_units_muted() {
         let mut draft = AnalysisDraft::for_kind(AnalysisKind::Transient);
@@ -538,7 +679,7 @@ mod tests {
             tran.noise.enabled = true;
             tran.noise.fmax = "10G".to_owned();
         }
-        let runs = settings_runs(&draft, 27.0);
+        let runs = settings_runs(&draft, &no_variable);
         assert_eq!(
             text(&runs),
             "0 \u{2013} 2 \u{00b5}s \u{b7} step 1 ns \u{b7} noise to 10 GHz"
@@ -561,7 +702,7 @@ mod tests {
             xf.band.sweep = 0;
         }
         assert_eq!(
-            text(&settings_runs(&draft, 27.0)),
+            text(&settings_runs(&draft, &no_variable)),
             "V(out) from every source \u{b7} 10 Hz \u{2013} 10 MHz \u{b7} 20/dec"
         );
     }
@@ -577,7 +718,7 @@ mod tests {
             stb.pair = Some(StbLoop::CommonMode);
         }
         assert_eq!(
-            text(&settings_runs(&draft, 27.0)),
+            text(&settings_runs(&draft, &no_variable)),
             "probe VDLOOP1 \u{b7} common-mode loop \u{b7} 1 Hz \u{2013} 1 GHz \u{b7} 10/dec"
         );
     }
@@ -596,7 +737,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            text(&settings_runs(&ac, 27.0)),
+            text(&settings_runs(&ac, &no_variable)),
             "rser 100 \u{2013} 100 k \u{b7} 10/dec \u{b7} at 10 kHz"
         );
         let noise = AnalysisDraft::Noise(rspice_simulation_contract::drafts::NoiseDraft {
@@ -606,7 +747,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            text(&settings_runs(&noise, 27.0)),
+            text(&settings_runs(&noise, &no_variable)),
             "out from VIN \u{b7} temperature -40 \u{00b0}C \u{2013} 125 \u{00b0}C \u{b7} 12 points \
              \u{b7} at 1 kHz"
         );
@@ -627,7 +768,7 @@ mod tests {
         pss.tstab = String::new();
         pss.osc_node = "out".to_owned();
         assert_eq!(
-            text(&settings_runs(&draft, 27.0)),
+            text(&settings_runs(&draft, &no_variable)),
             "1 MHz \u{b7} tones from V1 \u{b7} 10 harmonics"
         );
         let AnalysisDraft::Pss(pss) = &mut draft else {
@@ -637,9 +778,207 @@ mod tests {
         pss.tone_sources = String::new();
         pss.fund_freq = "10Meg".to_owned();
         assert_eq!(
-            text(&settings_runs(&draft, 27.0)),
+            text(&settings_runs(&draft, &no_variable)),
             "oscillator out \u{b7} near 10 MHz \u{b7} 10 harmonics"
         );
+    }
+
+    /// Every mode of every kind that runs other values than its kind's usual
+    /// ones states those values, and none it does not use.
+    #[test]
+    fn every_mode_states_the_values_it_runs() {
+        use crate::simulation::plan::{
+            HbNoiseDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicSParameterDraft,
+            QuasiPeriodicTransferDraft,
+        };
+        use crate::workbench::app_state::DcSetup;
+        use rspice_simulation_contract::drafts::{AcSetup, NoiseDraft};
+        use rspice_simulation_contract::fourier_draft::FourierDialogState;
+        use rspice_simulation_contract::op_draft::OpDialogState;
+        use rspice_simulation_contract::pxf_draft::PxfDialogState;
+        use rspice_simulation_contract::sens_draft::SensDialogState;
+        use rspice_simulation_contract::stb_draft::StbDialogState;
+
+        let band = || FrequencySweepDraft {
+            start: "1k".to_owned(),
+            stop: "1Meg".to_owned(),
+            points: "5".to_owned(),
+            sweep: 1,
+        };
+        let dc = |source: &str| DcSetup {
+            source: source.to_owned(),
+            start: "1".to_owned(),
+            stop: "2".to_owned(),
+            step: "0.5".to_owned(),
+            ..DcSetup::default()
+        };
+        let sens = |mode: usize, stop: &str| {
+            AnalysisDraft::Sensitivity(SensDialogState {
+                output_expr: "V(out)".to_owned(),
+                sens_type_idx: mode,
+                ac_freq: "1Meg".to_owned(),
+                ac_stop: stop.to_owned(),
+                ac_points: "10".to_owned(),
+                ..SensDialogState::default()
+            })
+        };
+        let cases = [
+            (
+                AnalysisDraft::OperatingPoint(OpDialogState {
+                    temperature_mode_idx: 1,
+                    temperature: "85".to_owned(),
+                    // Saves no device operating points.
+                    save_device_op_idx: 1,
+                    ..OpDialogState::default()
+                }),
+                "27 \u{00b0}C nominal",
+            ),
+            (
+                AnalysisDraft::DcSweep(dc("V1")),
+                "V1 1 V \u{2013} 2 V \u{b7} step 500 mV",
+            ),
+            (
+                AnalysisDraft::DcSweep(dc("X1.Ibias")),
+                "X1.Ibias 1 A \u{2013} 2 A \u{b7} step 500 mA",
+            ),
+            // A variable and a parameter have no unit, whatever letter their
+            // names start with.
+            (
+                AnalysisDraft::DcSweep(dc("vctl")),
+                "vctl 1 \u{2013} 2 \u{b7} step 500 m",
+            ),
+            (
+                AnalysisDraft::DcSweep(dc("IRF:VTO")),
+                "IRF:VTO 1 \u{2013} 2 \u{b7} step 500 m",
+            ),
+            (
+                AnalysisDraft::DcSweep(DcSetup {
+                    mode: 1,
+                    values: "0, 1 2.5".to_owned(),
+                    nested: true,
+                    source2: "TEMP".to_owned(),
+                    mode2: 3,
+                    start2: "10".to_owned(),
+                    stop2: "80".to_owned(),
+                    points2: "2".to_owned(),
+                    ..dc("V1")
+                }),
+                "V1 0, 1 V, 2.5 V \u{b7} by TEMP 10 \u{00b0}C \u{2013} 80 \u{00b0}C \u{b7} 2/oct",
+            ),
+            (
+                AnalysisDraft::DcSweep(DcSetup {
+                    mode: 2,
+                    points: "10".to_owned(),
+                    hysteresis: true,
+                    ..dc("V1")
+                }),
+                "V1 1 V \u{2013} 2 V \u{b7} 10/dec \u{b7} bidirectional",
+            ),
+            (
+                AnalysisDraft::Ac(AcSetup {
+                    sweep: 2,
+                    fstart: "1k".to_owned(),
+                    fstop: "1Meg".to_owned(),
+                    points: "50".to_owned(),
+                    at: SmallSignalAt::TransientTimes {
+                        transient: None,
+                        times: "1u, 2u".to_owned(),
+                    },
+                    ..AcSetup::default()
+                }),
+                "1 kHz \u{2013} 1 MHz \u{b7} 50 points \u{b7} at times 1u, 2u",
+            ),
+            (
+                AnalysisDraft::Noise(NoiseDraft {
+                    output: "out".to_owned(),
+                    input: "VIN".to_owned(),
+                    sweep: NoiseSweepType::ExplicitFrequencyList,
+                    explicit_frequencies: "1k 10k".to_owned(),
+                    ..NoiseDraft::default()
+                }),
+                "out from VIN \u{b7} at 1k 10k",
+            ),
+            (sens(0, ""), "V(out) \u{b7} DC"),
+            (sens(1, ""), "V(out) \u{b7} at 1 MHz"),
+            (
+                sens(1, "1G"),
+                "V(out) \u{b7} 1 MHz \u{2013} 1 GHz \u{b7} 10/dec",
+            ),
+            (
+                AnalysisDraft::Stb(StbDialogState {
+                    probe_source: "IPRB0".to_owned(),
+                    start_freq: "1".to_owned(),
+                    stop_freq: "1k".to_owned(),
+                    num_points: "100".to_owned(),
+                    sweep_type_idx: 2,
+                    ..StbDialogState::default()
+                }),
+                "probe IPRB0 \u{b7} 1 Hz \u{2013} 1 kHz \u{b7} 100 points",
+            ),
+            (
+                AnalysisDraft::Pxf(PxfDialogState {
+                    output_node: "out".to_owned(),
+                    input_source: "V1".to_owned(),
+                    start_freq: "1k".to_owned(),
+                    stop_freq: "1Meg".to_owned(),
+                    num_points: "20".to_owned(),
+                    max_sideband: "3".to_owned(),
+                    ..PxfDialogState::default()
+                }),
+                "out from V1 \u{b7} 1 kHz \u{2013} 1 MHz \u{b7} 20/dec \u{b7} sidebands \u{00b1}3",
+            ),
+            (
+                AnalysisDraft::Fourier(FourierDialogState {
+                    fundamental: "1k".to_owned(),
+                    periods: "1".to_owned(),
+                    output_node: "out".to_owned(),
+                    output_ref: "ref".to_owned(),
+                    additional_outputs: vec!["I(V1)".to_owned(), String::new()],
+                    ..FourierDialogState::default()
+                }),
+                "V(out,ref), I(V1) \u{b7} at 1 kHz \u{b7} 1 period",
+            ),
+            (
+                AnalysisDraft::Hbnoise(HbNoiseDraft {
+                    sweep: band(),
+                    output_sideband: "1".to_owned(),
+                    ..HbNoiseDraft::default()
+                }),
+                "out from V1 \u{b7} 1 kHz \u{2013} 1 MHz \u{b7} 5/oct \u{b7} sideband 1",
+            ),
+            (
+                AnalysisDraft::Qpnoise(QuasiPeriodicNoiseDraft {
+                    sweep: band(),
+                    output_node: "out".to_owned(),
+                    output_ref: "0".to_owned(),
+                    input_referral: false,
+                    ..QuasiPeriodicNoiseDraft::default()
+                }),
+                "out \u{b7} 1 kHz \u{2013} 1 MHz \u{b7} 5/oct",
+            ),
+            (
+                AnalysisDraft::Qpxf(QuasiPeriodicTransferDraft {
+                    explicit_frequencies: "1k, 2k".to_owned(),
+                    source_selection: QpxfSourceSelection::AllIndependent,
+                    current_output: true,
+                    output_branch: "VOUT".to_owned(),
+                    ..QuasiPeriodicTransferDraft::default()
+                }),
+                "I(VOUT) from every source \u{b7} at 1k, 2k",
+            ),
+            (
+                AnalysisDraft::Qpsp(QuasiPeriodicSParameterDraft {
+                    explicit_offsets: "1k".to_owned(),
+                    ports: "2, 1".to_owned(),
+                    ..QuasiPeriodicSParameterDraft::default()
+                }),
+                "at 1k \u{b7} ports 2, 1",
+            ),
+        ];
+        let is_variable = |name: &str| name.eq_ignore_ascii_case("VCTL");
+        for (draft, expected) in &cases {
+            assert_eq!(text(&settings_runs(draft, &is_variable)), *expected);
+        }
     }
 
     #[test]
@@ -653,7 +992,7 @@ mod tests {
                 xf.input_source = "VIN".to_owned();
             }
             assert!(
-                !settings_runs(&draft, 27.0).is_empty(),
+                !settings_runs(&draft, &no_variable).is_empty(),
                 "{kind:?} has an empty Settings cell"
             );
         }

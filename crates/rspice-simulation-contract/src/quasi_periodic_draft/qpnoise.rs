@@ -413,20 +413,4 @@ impl QuasiPeriodicNoiseDraft {
         }
         refused.finish(spec)
     }
-    pub fn summary(&self) -> String {
-        let output = if self.current_output {
-            format!("I({})", self.output_branch)
-        } else {
-            format!("V({},{})", self.output_node, self.output_ref)
-        };
-        let sweep = if self.explicit_frequencies.trim().is_empty() {
-            format!("{}…{} Hz", self.sweep.start, self.sweep.stop)
-        } else {
-            "explicit frequencies".into()
-        };
-        format!(
-            "{output}, {} output(s), {sweep}",
-            1 + self.additional_outputs.len()
-        )
-    }
 }

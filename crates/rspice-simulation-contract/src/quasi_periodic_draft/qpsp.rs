@@ -384,30 +384,6 @@ impl QuasiPeriodicSParameterDraft {
         }
         refused.finish(spec)
     }
-
-    /// One line for the analysis list: the ports, the sweep and the sidebands.
-    pub fn summary(&self) -> String {
-        let ports = if self.ports.trim().is_empty() {
-            "every port".to_owned()
-        } else {
-            format!("ports {}", self.ports.trim())
-        };
-        let sweep = if self.explicit_offsets.trim().is_empty() {
-            format!("{}…{}", self.sweep.start, self.sweep.stop)
-        } else {
-            self.explicit_offsets.trim().to_owned()
-        };
-        let sidebands = match self.sideband_selection {
-            QpspSidebandSelection::Zero => "zero sideband".to_owned(),
-            QpspSidebandSelection::All => "every sideband".to_owned(),
-            QpspSidebandSelection::Listed => match self.sidebands() {
-                Ok(QpspLattices::Listed(tuples)) if tuples.len() == 1 => "1 sideband".to_owned(),
-                Ok(QpspLattices::Listed(tuples)) => format!("{} sidebands", tuples.len()),
-                _ => "sidebands listed".to_owned(),
-            },
-        };
-        format!("{ports} · {sweep} · {sidebands}")
-    }
 }
 
 #[cfg(test)]
@@ -433,7 +409,6 @@ mod tests {
             lattices,
             QpspLattices::Listed(vec![vec![0, 0], vec![1, -1], vec![0, 1]])
         );
-        assert_eq!(draft.summary(), "ports 2, 1 · 1k…10G · 3 sidebands");
     }
 
     #[test]
@@ -468,7 +443,6 @@ mod tests {
         };
         assert!(ports.is_empty());
         assert_eq!(lattices, QpspLattices::Zero);
-        assert_eq!(draft.summary(), "every port · 1k…10G · zero sideband");
     }
 
     #[test]

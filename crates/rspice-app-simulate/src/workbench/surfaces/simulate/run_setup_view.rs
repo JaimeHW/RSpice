@@ -90,9 +90,8 @@ fn read(model: &Model, run: RunId) -> Result<Reading, String> {
     );
     let mut lines = HashMap::new();
     for setup in std::iter::once(&ran).chain(now.as_ref()) {
-        let reference = setup.document.reference_pvt.temperature_celsius;
         for instance in setup.document.analysis_plan.instances() {
-            let runs = analysis_runs(instance, reference);
+            let runs = analysis_runs(instance, setup);
             lines.insert(runs.iter().map(TextRun::text).collect(), runs);
         }
     }

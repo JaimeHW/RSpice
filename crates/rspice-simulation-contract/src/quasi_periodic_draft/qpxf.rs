@@ -272,31 +272,6 @@ impl QuasiPeriodicTransferDraft {
         }
         refused.finish(spec)
     }
-    pub fn summary(&self) -> String {
-        let source = match self.source_selection {
-            QpxfSourceSelection::Single => self.input_source.as_str(),
-            QpxfSourceSelection::Named => "Selected sources",
-            QpxfSourceSelection::AllIndependent => "All sources",
-        };
-        let output = if self.current_output {
-            format!("I({})", self.output_branch)
-        } else {
-            format!("V({},{})", self.output_node, self.output_ref)
-        };
-        let axis = match self.frequency_axis {
-            QpxfFrequencyAxis::Output => "output Hz",
-            QpxfFrequencyAxis::Offset => "offset Hz",
-        };
-        let sweep = if self.explicit_frequencies.trim().is_empty() {
-            format!("{}…{}", self.sweep.start, self.sweep.stop)
-        } else {
-            self.explicit_frequencies.clone()
-        };
-        format!(
-            "{source} → {output} · {sweep} {axis} · [{}]",
-            self.output_lattice
-        )
-    }
 }
 
 #[cfg(test)]
