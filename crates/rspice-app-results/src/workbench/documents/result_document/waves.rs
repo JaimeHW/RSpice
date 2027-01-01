@@ -104,7 +104,7 @@ pub(super) fn build_models(
     complex_display: ComplexNumberDisplay,
     ac: rspice_results_ui::waves::AcDisplay,
     selection: Option<&SourceSampleSelection>,
-    hidden_family_traces: &HashSet<FamilyTraceVisibilityKey>,
+    hidden_family_traces: &rspice_results_ui::waves::HiddenFamilyTraces,
 ) -> Vec<StripModel> {
     build_shown_models(
         simulation,

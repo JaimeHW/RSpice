@@ -2,9 +2,9 @@
 
 use super::logic::EventLanes;
 use super::{
-    AnalysisPresentationKey, FamilyTraceStyle, FamilyTraceVisibilityKey, LaneTrace, LaneTraceKind,
-    SharedWaveformValues, StripModel, StripTrace, SweepShape, TraceKind, XScale,
-    analysis_default_unit, run_mixed_key, stable_hash,
+    AnalysisPresentationKey, FamilyTraceStyle, FamilyTraceVisibilityKey, HiddenFamilyTraces,
+    LaneTrace, LaneTraceKind, SharedWaveformValues, StripModel, StripTrace, SweepShape, TraceKind,
+    XScale, analysis_default_unit, run_mixed_key, stable_hash,
 };
 use crate::derived::DerivedSeries;
 use crate::waveform::waveform_color;
@@ -23,7 +23,7 @@ use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results::run::SimulationRun;
 use rspice_results::waveform::RetainedTrace;
 use rspice_ui_kit::tokens::Tokens;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 pub(crate) use strip_projection::projection_menu;
 pub use strip_projection::{
@@ -36,7 +36,7 @@ mod member_family;
 pub(crate) use member_family::member_value;
 pub use member_family::{
     FamilyMembers, FoldedAnalyses, PointFamily, families_of, family_of, folded_analyses,
-    member_name, member_title,
+    member_name, member_title, show_member_alone,
 };
 mod retick;
 pub use retick::{Retick, retick};
@@ -150,7 +150,7 @@ struct ProjectionContext<'a> {
     run_id: u64,
     selection_key: u64,
     sample_selection: Option<&'a SourceSampleSelection>,
-    hidden_family_traces: &'a HashSet<FamilyTraceVisibilityKey>,
+    hidden_family_traces: &'a HiddenFamilyTraces,
     phase_continuous: bool,
 }
 
@@ -559,7 +559,7 @@ pub struct ProjectionOptions<'a> {
     pub complex_display: ComplexNumberDisplay,
     pub ac: AcDisplay,
     pub selection: Option<&'a SourceSampleSelection>,
-    pub hidden_family_traces: &'a HashSet<FamilyTraceVisibilityKey>,
+    pub hidden_family_traces: &'a HiddenFamilyTraces,
     /// The reader's ticks: a signal named here is on the plot or off it
     /// whatever the dataset chose; one not named is where its dataset put it.
     /// A strip model holds the curves of the signals on the plot and no

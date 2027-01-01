@@ -164,7 +164,7 @@ fn family_envelopes_are_memoized_against_the_models_that_produced_them() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         Some(&selection),
-        &HashSet::new(),
+        &Default::default(),
     );
     let model = &models[0];
     let pane = model.unit_panes().into_iter().next().expect("one pane");

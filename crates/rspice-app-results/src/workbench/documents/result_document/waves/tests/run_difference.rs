@@ -66,7 +66,7 @@ fn a_difference_from_the_baseline_states_its_run_and_carries_its_tolerance() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     let curves = resolve_strip_exprs(&mut state.results_parts(), &models[0], &tokens);
     assert_eq!(curves.len(), 1, "{:?}", state.prompt_text());

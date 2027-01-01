@@ -104,12 +104,19 @@ impl ResultsState {
     }
 
     pub(super) fn toggle_family_trace_visibility(&mut self, key: waves::FamilyTraceVisibilityKey) {
-        if !self.session.hidden_family_traces.insert(key) {
-            self.session.hidden_family_traces.remove(&key);
-        }
+        self.session.hidden_family_traces.toggle(key);
         // Hiding a member changes what is drawn, not any trace's samples: the
         // cursors stay, and every cached series stays good for its trace.
         self.models.invalidate();
+    }
+
+    /// Hide the curves of every other member of the family the analysis of
+    /// `run` at `analysis` is drawn in, and show its own.
+    pub(crate) fn show_member_alone(&mut self, run: &SimulationRun, analysis: usize) {
+        let hidden = &mut self.session.hidden_family_traces;
+        if rspice_results_ui::waves::show_member_alone(run, analysis, hidden) {
+            self.models.invalidate();
+        }
     }
 
     /// Reveal a stored output's members through presentation state only.

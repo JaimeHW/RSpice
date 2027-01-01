@@ -91,8 +91,9 @@ fn points_no_sheet_draws_are_refused() {
 }
 
 /// Opening selects the analysis, brings its run in front of any document in
-/// Results and leaves the value for Results to draw once it has. An analysis
-/// that has gone leaves the reader where they are.
+/// Results and leaves the value for Results to draw once it has, or, for a
+/// point that is an analysis of its own, asks for its curves alone. An
+/// analysis that has gone leaves the reader where they are.
 #[test]
 fn opening_brings_the_run_forward_and_then_asks_for_the_value() {
     let mut harness = SimulateTestHost::harness();
@@ -101,6 +102,15 @@ fn opening_brings_the_run_forward_and_then_asks_for_the_value() {
     assert_eq!(open(&mut harness.cx(), Target::whole(9)), Err(GONE));
     assert_eq!(harness.wb.workspace, Workspace::Verify);
     assert!(harness.wb.outbox.take::<Execute>().is_none());
+    assert!(harness.wb.outbox.take::<ShowPointAlone>().is_none());
+
+    assert_eq!(open(&mut harness.cx(), Target::whole(1)), Ok(()));
+    assert!(harness.wb.outbox.take::<Execute>().is_some());
+    assert_eq!(
+        harness.wb.outbox.take::<ShowPointAlone>(),
+        Some(ShowPointAlone)
+    );
+    harness.wb.activate(Workspace::Verify);
 
     let asked = Target {
         analysis: 1,
@@ -117,4 +127,5 @@ fn opening_brings_the_run_forward_and_then_asks_for_the_value() {
         harness.wb.outbox.take::<ShowFamilyValue>(),
         value("gain", 1)
     );
+    assert!(harness.wb.outbox.take::<ShowPointAlone>().is_none());
 }

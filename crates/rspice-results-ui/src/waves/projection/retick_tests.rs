@@ -87,7 +87,7 @@ impl<'r> Host<'r> {
     /// The strip models of a frame with `ticks`, as the host asks for them.
     fn models(&mut self, ticks: &VisibilityOverrides) -> Arc<Vec<StripModel>> {
         let tokens = Tokens::default();
-        let hidden = HashSet::new();
+        let hidden = HiddenFamilyTraces::default();
         let (x_scales, strips) = (HashMap::new(), HashMap::new());
         let run = self.run;
         let (colors, looks) = (&self.colors, &self.looks);
@@ -151,7 +151,7 @@ impl<'r> Host<'r> {
 
     /// The strip models a build from `ticks` makes, for comparison.
     fn built_afresh(&self, ticks: &VisibilityOverrides) -> Vec<StripModel> {
-        let hidden = HashSet::new();
+        let hidden = HiddenFamilyTraces::default();
         let mut built = built(
             self.run,
             &mut DerivedSeries::default(),
@@ -170,7 +170,7 @@ impl<'r> Host<'r> {
 
 fn options<'a>(
     ticks: &'a VisibilityOverrides,
-    hidden: &'a HashSet<FamilyTraceVisibilityKey>,
+    hidden: &'a HiddenFamilyTraces,
     indices: &'a SignalIndices,
     revision: &'a SourceRevision,
 ) -> ProjectionOptions<'a> {
@@ -516,7 +516,7 @@ fn a_curve_made_of_stored_samples_is_drawn_once_they_are_read() {
 fn curves_made_on_threads_are_the_ones_made_one_at_a_time() {
     let run = two_transients(3 * THREAD_SHARE);
     let analysis = &run.analyses[0];
-    let hidden = HashSet::new();
+    let hidden = HiddenFamilyTraces::default();
     let context = ProjectionContext {
         analysis_key: AnalysisPresentationKey::new(run.dataset_id, analysis),
         traces: &Tokens::default().color.traces,

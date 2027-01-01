@@ -37,7 +37,7 @@ fn fixture(indices: Vec<usize>, text: &str) -> (ResultsTestHost, Vec<StripModel>
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         state.results.results.session.sample_selection.as_ref(),
-        &HashSet::new(),
+        &Default::default(),
     );
     (state, models)
 }

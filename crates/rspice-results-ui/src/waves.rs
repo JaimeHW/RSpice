@@ -27,6 +27,7 @@ pub mod expression_editor;
 pub mod extent;
 pub mod family_ink;
 pub mod header;
+mod hidden_family;
 pub mod lanes;
 pub mod logic;
 pub mod marker_dialog;
@@ -44,13 +45,14 @@ mod strip_drag;
 pub mod strip_layout;
 pub mod style_menu;
 pub mod xy;
+pub use hidden_family::HiddenFamilyTraces;
 pub use policy::{ReadoutPolicy, cursor_interpolation};
 mod units;
 pub use projection::{
     AcDisplay, ComplexSource, FamilyMembers, FoldedAnalyses, Overlaid, Picked, PointFamily,
     ProjectionOptions, Retick, SignalLookup, StripProjection, build_models, build_models_over,
     drawn_projection, families_of, family_color, family_of, folded_analyses, member_name,
-    member_title, project_strips, retick, set_projection, strip_hosts,
+    member_title, project_strips, retick, set_projection, show_member_alone, strip_hosts,
 };
 pub use rspice_ui_kit::plot::format::unit_carries_its_decade;
 use units::signal_unit;

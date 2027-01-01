@@ -190,6 +190,19 @@ impl ResultsFeature {
         show_family_value(&mut results_parts(cx), value);
     }
 
+    /// Hide every curve drawn beside the shown analysis's as another point,
+    /// corner or trial of its run, as a hand-off that opens Results on one
+    /// point asks. Show all in the plot's list brings them back.
+    pub fn show_point_alone(cx: &mut Cx<'_, Self>) {
+        let simulation = &cx.model.simulation;
+        let (Some(run), Some(analysis)) =
+            (simulation.active_run(), simulation.view.active_analysis_idx)
+        else {
+            return;
+        };
+        cx.state.results.show_member_alone(run, analysis);
+    }
+
     /// Hold that the failure banner of run `run_sequence`, or of none, has
     /// its sites marked on the schematic.
     pub fn mark_failure_run(cx: &mut Cx<'_, Self>, run_sequence: Option<u64>) {

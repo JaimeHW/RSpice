@@ -33,14 +33,14 @@ fn trial(id: u64, index: usize, time: Vec<f64>, out: Vec<f64>) -> AnalysisResult
 
 fn models(
     run: &SimulationRun<AnalysisResult<RetainedTrace>>,
-    hidden: &HashSet<FamilyTraceVisibilityKey>,
+    hidden: &HiddenFamilyTraces,
 ) -> Vec<StripModel> {
     models_in(run, hidden, &Tokens::default())
 }
 
 fn models_in(
     run: &SimulationRun<AnalysisResult<RetainedTrace>>,
-    hidden: &HashSet<FamilyTraceVisibilityKey>,
+    hidden: &HiddenFamilyTraces,
     tokens: &Tokens,
 ) -> Vec<StripModel> {
     build_models(
@@ -70,7 +70,7 @@ fn a_monte_carlo_transient_draws_its_trials_as_one_family_on_one_strip() {
         .push(trial(2, 0, vec![0.0, 1.0], vec![0.0, 1.0]));
     run.analyses
         .push(trial(3, 2, vec![0.0, 0.25, 1.0], vec![0.0, 0.2, 0.9]));
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
 
     let [strip] = built.as_slice() else {
         panic!("one strip for the family, got {}", built.len());
@@ -104,10 +104,74 @@ fn a_monte_carlo_transient_draws_its_trials_as_one_family_on_one_strip() {
     assert_eq!(keys.len(), 3, "every trial is its own family group");
 
     // The strip's per-member control hides one trial and only that one.
-    let hidden = HashSet::from([strip.traces[1].family_visibility_key.unwrap()]);
+    let mut hidden = HiddenFamilyTraces::default();
+    hidden.toggle(strip.traces[1].family_visibility_key.unwrap());
     let built = models(&run, &hidden);
     let visible: Vec<_> = built[0].traces.iter().map(|trace| trace.visible).collect();
     assert_eq!(visible, [true, false, true]);
+}
+
+/// A point opened from another page leaves its own curve of every signal and
+/// hides the others; opening another point swaps them. An analysis drawn on
+/// its own hides nothing.
+#[test]
+fn a_member_shown_alone_hides_every_other_curve_of_its_family() {
+    let instances = [
+        AnalysisInstanceId::new(),
+        AnalysisInstanceId::new(),
+        AnalysisInstanceId::new(),
+    ];
+    let run = stepped_divider(1, 1.0, &instances);
+    let mut hidden = HiddenFamilyTraces::default();
+    for (opened, drawn) in [(1, [false, true, false]), (0, [true, false, false])] {
+        assert!(show_member_alone(&run, opened, &mut hidden));
+        let built = models(&run, &hidden);
+        let visible: Vec<_> = built[0].traces.iter().map(|trace| trace.visible).collect();
+        assert_eq!(visible, drawn, "opened at {opened}");
+    }
+
+    let mut lone = SimulationRun::new(2, 0.0, ExecutionTarget::LocalDesktop);
+    lone.analyses
+        .push(trial(1, 0, vec![0.0, 1.0], vec![0.0, 1.0]));
+    hidden.clear();
+    assert!(!show_member_alone(&lone, 0, &mut hidden));
+    assert!(hidden.is_empty());
+}
+
+/// Showing one member of a large family alone is one entry, not a key for
+/// every curve of every other member; a curve of another member shown again
+/// by hand is one more, and hidden again none.
+#[test]
+fn one_member_of_a_large_family_shown_alone_is_one_entry() {
+    let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+    for index in 0..2_000 {
+        let mut member = trial(index as u64 + 1, index, vec![0.0, 1.0], vec![0.0, 1.0]);
+        member.waveforms = (0..50)
+            .map(|signal| {
+                RetainedTrace::new(format!("V(n{signal})"), vec![0.0, 1.0], vec![0.0, 1.0], "")
+            })
+            .collect();
+        run.analyses.push(member);
+    }
+    let mut hidden = HiddenFamilyTraces::default();
+    assert!(show_member_alone(&run, 7, &mut hidden));
+    assert_eq!(hidden.entries(), 1);
+
+    let host = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+    let curve = |index: usize, signal: &str| {
+        let member = run.analyses[index].family_member().expect("a trial");
+        FamilyTraceVisibilityKey::new(host, member_key(member), signal, TraceKind::Value)
+    };
+    assert!(!hidden.contains(&curve(7, "V(n0)")) && !hidden.contains(&curve(7, "V(n49)")));
+    assert!(hidden.contains(&curve(8, "V(n0)")) && hidden.contains(&curve(1_999, "V(n49)")));
+
+    hidden.toggle(curve(8, "V(n0)"));
+    assert!(!hidden.contains(&curve(8, "V(n0)")) && hidden.contains(&curve(8, "V(n1)")));
+    assert_eq!(hidden.entries(), 2);
+    hidden.toggle(curve(8, "V(n0)"));
+    hidden.toggle(curve(7, "V(n0)"));
+    assert!(hidden.contains(&curve(8, "V(n0)")) && hidden.contains(&curve(7, "V(n0)")));
+    assert_eq!(hidden.entries(), 2);
 }
 
 #[test]
@@ -120,7 +184,7 @@ fn a_transient_that_names_no_member_keeps_its_own_strip() {
             RetainedTrace::new("V(out)", vec![0.0, 1.0], vec![1.0, 2.0], ""),
         ]),
     );
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     assert_eq!(built.len(), 2);
     assert_eq!(built[1].traces[0].family_group_ordinal, None);
     assert_eq!(built[0].subtitle, "Transient · 1 trial");
@@ -174,7 +238,7 @@ fn a_stepped_dc_sweep_draws_its_points_as_one_family_on_one_strip() {
             )],
         ));
     }
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let [strip] = built.as_slice() else {
         panic!("one strip for the family, got {}", built.len());
     };
@@ -218,7 +282,7 @@ fn several_signals_of_a_sweep_keep_their_own_colours() {
     };
     let drawn = |signals: &[&str], tokens: &Tokens| {
         let run = stepped(signals);
-        let hidden = HashSet::new();
+        let hidden = HiddenFamilyTraces::default();
         let mut built = models_in(&run, &hidden, tokens);
         crate::waves::cache::apply_waveform_visibility(
             &mut built,
@@ -287,7 +351,7 @@ fn a_stepped_ac_sweep_draws_each_points_decibels_and_phase() {
             "V",
         )],
     ));
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     assert_eq!(built.len(), 2, "the AC family and the DC point");
     let decibels: Vec<_> = built[0]
         .traces
@@ -349,7 +413,7 @@ fn the_runs_of_an_imported_stepped_rawfile_draw_as_one_family() {
         };
         run.analyses.push(imported_run(index, member));
     }
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let [strip] = built.as_slice() else {
         panic!("one strip for the runs, got {}", built.len());
     };
@@ -376,7 +440,7 @@ fn runs_no_log_names_are_numbered_from_one_as_their_points() {
         run.analyses[0].label,
         "Imported · Transient Analysis · point 1"
     );
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let [strip] = built.as_slice() else {
         panic!("one strip for the runs, got {}", built.len());
     };
@@ -421,7 +485,7 @@ fn every_member_draws_in_a_hue_of_the_themes_trace_palette() {
     }
     for mode in [Mode::Dark, Mode::Light, Mode::HighContrast] {
         let tokens = Tokens::new(Direction::default(), mode, Density::default());
-        let built = models_in(&run, &HashSet::new(), &tokens);
+        let built = models_in(&run, &HiddenFamilyTraces::default(), &tokens);
         let members: Vec<_> = built
             .iter()
             .flat_map(|strip| &strip.traces)
@@ -456,7 +520,7 @@ fn each_stepped_value_draws_in_its_own_colour() {
             )],
         ));
     }
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let colours: HashSet<_> = built[0]
         .traces
         .iter()
@@ -482,7 +546,7 @@ fn each_stepped_value_draws_in_its_own_colour() {
             vec![0.0, 1.0],
         ));
     }
-    let built = models(&trials, &HashSet::new());
+    let built = models(&trials, &HiddenFamilyTraces::default());
     let colours: HashSet<_> = built[0]
         .traces
         .iter()
@@ -540,7 +604,7 @@ fn a_second_stepped_quantity_picks_the_dash() {
             .with_provenance(provenance),
         );
     }
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let styles: Vec<_> = built[0]
         .traces
         .iter()
@@ -598,7 +662,7 @@ fn a_five_corner_ac_run_draws_five_named_curves_on_one_strip() {
                 .with_provenance(provenance),
         );
     }
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let [strip] = built.as_slice() else {
         panic!("one strip for the corners, got {}", built.len());
     };
@@ -707,7 +771,7 @@ fn a_stepped_run_overlays_every_member_on_its_own_counterpart() {
             complex_display: Default::default(),
             ac: Default::default(),
             selection: None,
-            hidden_family_traces: &HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },
@@ -968,7 +1032,7 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
 
     // Every member's response is the same curve, so the legend names the
     // signal once for all of them, or for those of them a reader shows.
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     let [strip] = built.as_slice() else {
         panic!("one strip for the family, got {}", built.len());
     };
@@ -1030,7 +1094,7 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
     assert_eq!(trials_alone.pane_name("AC"), "AC (3\u{a0}trials)");
     assert_eq!(labels(&trials_alone), ["trial 1", "trial 2", "trial 3"]);
     // With no nominal to read them against, the trials keep their full ink.
-    let built = models(&run, &HashSet::new());
+    let built = models(&run, &HiddenFamilyTraces::default());
     assert!(
         built[0]
             .traces

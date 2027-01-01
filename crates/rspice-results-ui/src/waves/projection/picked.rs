@@ -18,8 +18,8 @@ use rspice_vocabulary::product::DatasetId;
 
 use super::member_family::{FamilyRole, member_families, member_traces};
 use super::{
-    AcDisplay, AnalysisPresentationKey, ProjectionContext, SignalLookup, append_column_trace,
-    append_complex_parts, column_kind, coordinates_differ,
+    AcDisplay, AnalysisPresentationKey, HiddenFamilyTraces, ProjectionContext, SignalLookup,
+    append_column_trace, append_complex_parts, column_kind, coordinates_differ,
 };
 use crate::derived::DerivedSeries;
 use crate::waves::StripTrace;
@@ -125,7 +125,7 @@ impl<'r, A: AsRef<AnalysisResult<RetainedTrace>>> Picks<'r, A> {
             .filter(|trace| trace.overlay)
             .map(|trace| (trace.run_id, trace.source_waveform_name.clone()))
             .collect();
-        let none_hidden = HashSet::new();
+        let none_hidden = HiddenFamilyTraces::default();
         let mut rejected = 0;
         for pick in picks {
             let analysis = pick.run.analyses[pick.analysis].as_ref();

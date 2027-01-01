@@ -31,10 +31,15 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_projection::{FamilyColorStyle, FamilyPart};
 use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
+use rspice_results::result_presentation::AnalysisPresentationKey;
+use rspice_results::run::SimulationRun;
 use rspice_results::sweep_table::{NOMINAL_POINT, SweptAxis, point_axes, point_names};
 use rspice_results::waveform::RetainedTrace;
 
-use super::{FamilyTraceStyle, FamilyTraceVisibilityKey, ProjectionContext, StripTrace, TraceKind};
+use super::{
+    FamilyTraceStyle, FamilyTraceVisibilityKey, HiddenFamilyTraces, ProjectionContext, StripTrace,
+    TraceKind,
+};
 use super::{curve_shape, displayed_phase_series, shape_key, stable_hash};
 use crate::derived::DerivedSeries;
 
@@ -616,6 +621,31 @@ pub fn families_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
             FamilyRole::Host(family) => family.named(),
             FamilyRole::Member => None,
         })
+}
+
+/// Leave of the family `analysis` of `run` is drawn in that member's own
+/// curves alone, of every signal and however each is drawn: the others are
+/// `hidden`, as if each had been hidden by hand, and its own are not.
+/// Whether the analysis is drawn in a family at all.
+pub fn show_member_alone<A: AsRef<AnalysisResult<RetainedTrace>>>(
+    run: &SimulationRun<A>,
+    analysis: usize,
+    hidden: &mut HiddenFamilyTraces,
+) -> bool {
+    let families = member_families(&run.analyses);
+    let Some((host, member)) = families.values().find_map(|role| match role {
+        FamilyRole::Host(family) if family.members.len() > 1 => family
+            .members
+            .iter()
+            .find(|member| member.analysis == analysis)
+            .map(|member| (family.members[0].analysis, member.key)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let host = run.analyses[host].as_ref();
+    hidden.show_alone(AnalysisPresentationKey::new(run.dataset_id, host), member);
+    true
 }
 
 /// The identity a member's curves share on the strip, the same for every

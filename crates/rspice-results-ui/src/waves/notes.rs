@@ -611,7 +611,6 @@ mod tests {
     use rspice_results::{
         analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
     };
-    use std::collections::HashSet;
 
     /// One strip on a logarithmic X axis from 100 to 1e6, whose curve falls a
     /// volt a decade from 4 V.
@@ -637,7 +636,7 @@ mod tests {
                 complex_display: Default::default(),
                 ac: Default::default(),
                 selection: None,
-                hidden_family_traces: &HashSet::new(),
+                hidden_family_traces: &Default::default(),
                 waveform_visibility: &Default::default(),
                 signals: None,
             },

@@ -700,7 +700,7 @@ fn a_marker_never_migrates_to_a_different_dataset_after_a_re_run() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     let anchor = anchor_key(&first[0], &first[0].traces[0]);
 
@@ -716,7 +716,7 @@ fn a_marker_never_migrates_to_a_different_dataset_after_a_re_run() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     let migrated = second[0]
         .traces
@@ -861,7 +861,7 @@ fn mixed_units_on_one_analysis_become_separate_panes() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
 
     let panes = models[0].unit_panes();
@@ -903,7 +903,7 @@ fn a_trace_hidden_only_by_default_opens_no_pane() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
 
     let panes = models[0].unit_panes();
@@ -928,7 +928,7 @@ fn noise_analyses_project_psd_into_an_nv_sqrt_hz_pane() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
 
     let panes = models[0].unit_panes();
@@ -959,7 +959,7 @@ fn noise_input_units_use_current_density_without_a_second_si_prefix() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     assert_eq!(models[0].unit_panes()[0].unit, "nA/√Hz");
     assert!((models[0].traces[0].y.read_whole().unwrap()[1] - 2.0).abs() < 1e-12);
@@ -987,7 +987,7 @@ fn phase_panes_order_after_quantity_panes_regardless_of_waveform_order() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
 
     let panes = models[0].unit_panes();
@@ -1018,7 +1018,7 @@ fn hbnoise_figure_keeps_decibels_in_a_separate_pane_from_density() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     assert_eq!(models.len(), 1);
     assert!(matches!(models[0].traces[0].kind, TraceKind::NoiseDensity));
@@ -1061,7 +1061,7 @@ fn family_selection_projects_exact_source_rows_without_mutating_the_run() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         Some(&selection),
-        &HashSet::new(),
+        &Default::default(),
     );
 
     assert_eq!(
@@ -1125,7 +1125,7 @@ fn family_policy_expands_stable_styles_and_preserves_overlay_sources() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         Some(&selection),
-        &HashSet::new(),
+        &Default::default(),
     );
 
     let model = &models[0];
@@ -1321,7 +1321,7 @@ fn incompatible_family_overlay_is_visibly_rejected_without_drawing_native_x() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         Some(&selection),
-        &HashSet::new(),
+        &Default::default(),
     );
     assert_eq!(models[0].traces.len(), models[0].signal_trace_count);
     assert!(models[0].subtitle.contains("incompatible overlay hidden"));
@@ -1393,7 +1393,7 @@ fn filtered_overlay_uses_typed_ast_and_ignores_excluded_duplicate_x_rows() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         Some(&selection),
-        &HashSet::new(),
+        &Default::default(),
     );
     assert_eq!(models[0].signal_trace_count, 1);
     assert_eq!(models[0].traces.len(), 2);
@@ -1460,7 +1460,7 @@ fn overlays_pair_two_same_kind_results_by_exact_source_instance() {
         ComplexNumberDisplay::MagnitudePhaseDegrees,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
 
     assert_eq!(models.len(), 2);
@@ -1499,7 +1499,7 @@ fn complex_display_policy_uses_original_components_or_radian_phase() {
         ComplexNumberDisplay::RealImaginary,
         Default::default(),
         None,
-        &HashSet::new(),
+        &Default::default(),
     );
     assert_eq!(cartesian[0].signal_trace_count, 2);
     assert_eq!(cartesian[0].y_unit, "");
@@ -1534,7 +1534,7 @@ fn ac_magnitude_and_frequency_axis_follow_the_reader_choice() {
             ComplexNumberDisplay::MagnitudePhaseDegrees,
             ac,
             None,
-            &HashSet::new(),
+            &Default::default(),
         )
     };
     let shipped = project(rspice_results_ui::waves::AcDisplay::default());
@@ -1596,7 +1596,7 @@ fn a_saved_output_of_a_frequency_run_follows_the_magnitude_choice() {
                     linear_frequency: false,
                 },
                 selection: None,
-                hidden_family_traces: &HashSet::new(),
+                hidden_family_traces: &Default::default(),
                 waveform_visibility: &ticks,
                 signals: None,
             },
@@ -1926,7 +1926,7 @@ fn overlaying_two_previous_runs_draws_the_two_before_the_shown_one() {
             ComplexNumberDisplay::MagnitudePhaseDegrees,
             Default::default(),
             None,
-            &HashSet::new(),
+            &Default::default(),
         );
         let mut ends: Vec<(f64, bool)> = models[0]
             .traces

@@ -154,7 +154,7 @@ fn imported_overlays_require_compatible_coordinate_units() {
             ComplexNumberDisplay::MagnitudePhaseDegrees,
             Default::default(),
             None,
-            &HashSet::new(),
+            &Default::default(),
         );
         assert_eq!(
             models[0].traces.iter().any(|trace| trace.overlay),
@@ -212,7 +212,7 @@ fn overlays_require_matching_source_signal_units_before_display_projection() {
                 ComplexNumberDisplay::MagnitudePhaseDegrees,
                 Default::default(),
                 None,
-                &HashSet::new(),
+                &Default::default(),
             );
             assert_eq!(models.len(), 1);
             assert_eq!(

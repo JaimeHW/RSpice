@@ -542,6 +542,18 @@ impl Request for ShowFamilyValue {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Show the shown analysis's own curves alone where its plot draws it among
+/// the other points, corners or trials of its run, which are hidden as if by
+/// hand. Raised by every hand-off that opens Results on a point that is an
+/// analysis of its own, as it runs the command that brings the run forward,
+/// and taken straight after that command returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowPointAlone;
+
+impl Request for ShowPointAlone {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this answer on the status bar once the commands the same call raised
 /// have run. Raised by a gesture that runs a command and then says what it
 /// did, so its answer is the one the bar shows, over anything the command's

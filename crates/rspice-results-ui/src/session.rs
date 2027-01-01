@@ -1288,7 +1288,7 @@ pub struct ResultViewerState {
     >,
     /// Session-only visibility overrides for exact family group traces. These
     /// are presentation state and never alter source RetainedTrace visibility.
-    pub hidden_family_traces: HashSet<crate::waves::FamilyTraceVisibilityKey>,
+    pub hidden_family_traces: crate::waves::HiddenFamilyTraces,
     /// Session-only source-waveform visibility overrides for quick views.
     ///
     /// A missing key means "use the immutable dataset default". Keeping this
@@ -2439,7 +2439,7 @@ impl ResultViewerState {
             .retain(|key, _| live(key.analysis()));
         self.waveform_colors.retain(|key, _| live(key.analysis()));
         self.waveform_looks.retain(|key, _| live(key.analysis()));
-        self.hidden_family_traces.retain(|key| live(key.analysis()));
+        self.hidden_family_traces.retain(live);
         self.eye_settings.retain(|key, _| match key {
             crate::eye_diagram::EyeTimebaseKey::Prepared(_) => true,
             crate::eye_diagram::EyeTimebaseKey::Legacy(dataset, _) => retained.contains(dataset),

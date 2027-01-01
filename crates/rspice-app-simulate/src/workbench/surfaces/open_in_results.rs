@@ -2,9 +2,10 @@
 //! values by point: what there is to open, or why nothing can be, and the way
 //! there.
 //!
-//! A point that is an analysis of its own opens whole. A point of a sweep or a
-//! corner table that one analysis holds opens on the sheet that draws it, with
-//! the point marked, and a Monte Carlo trial on its distribution, selected.
+//! A point that is an analysis of its own opens whole, its curves alone on the
+//! plot it shares with the run's other points. A point of a sweep or a corner
+//! table that one analysis holds opens on the sheet that draws it, with the
+//! point marked, and a Monte Carlo trial on its distribution, selected.
 
 use rspice_results::family_metadata::AnalysisResultFamilyMetadata;
 use rspice_results::sweep_table::{member_row, sweep_table};
@@ -13,7 +14,7 @@ use rspice_results::verification::Evidence;
 use crate::state::SimulationRun;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::framework::requests::ShowFamilyValue;
+use crate::workbench::framework::requests::{ShowFamilyValue, ShowPointAlone};
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::Workspace;
 
@@ -79,15 +80,17 @@ pub(crate) fn target(
 }
 
 /// Open Results on `target`: the run in front, whatever document was, on the
-/// analysis, and its value drawn once Results has the run.
+/// analysis, and once Results has the run, its value drawn, or its own curves
+/// alone where the plot draws it among the run's other points.
 pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, target: Target) -> Result<(), &'static str> {
     if !cx.model.simulation.select_analysis(target.analysis) {
         return Err(GONE);
     }
     cx.wb.activate(Workspace::Results);
     cx.execute(ids::OPEN_RUN_IN_RESULTS);
-    if let Some(value) = target.value {
-        cx.wb.outbox.push(value);
+    match target.value {
+        Some(value) => cx.wb.outbox.push(value),
+        None => cx.wb.outbox.push(ShowPointAlone),
     }
     Ok(())
 }

@@ -12,7 +12,6 @@ use rspice_results::run::{ExecutionTarget, SimulationRun};
 use rspice_ui_kit::plot::SampleInterpolation;
 use rspice_ui_kit::tokens::Tokens;
 use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
-use std::collections::HashSet;
 
 /// Every sample of `values`, once it has been read.
 fn whole(values: &SharedWaveformValues) -> Option<Vec<f64>> {
@@ -116,7 +115,7 @@ fn models_under(
             complex_display: Default::default(),
             ac: Default::default(),
             selection,
-            hidden_family_traces: &HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },

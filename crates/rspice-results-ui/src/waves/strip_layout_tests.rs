@@ -7,7 +7,6 @@ use rspice_results::{
 };
 use rspice_ui_kit::raster::HeadlessContext as _;
 use rspice_ui_kit::tokens::Tokens;
-use std::collections::HashSet;
 
 /// A transient over 1 ms whose columns are `columns`, each a name, a unit
 /// and the values it holds over three samples.
@@ -45,7 +44,7 @@ fn model(columns: &[(&str, &str, [f64; 3])]) -> StripModel {
             complex_display: Default::default(),
             ac: Default::default(),
             selection: None,
-            hidden_family_traces: &HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },

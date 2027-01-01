@@ -2,7 +2,6 @@
 //! and drawn frame after frame, and each stored column is read once, on the first frame that
 //! needs its values, and kept by every model and frame after it.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -124,7 +123,7 @@ fn models(
             complex_display: Default::default(),
             ac: Default::default(),
             selection: None,
-            hidden_family_traces: &HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },

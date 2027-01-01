@@ -50,7 +50,7 @@ fn traces_of(
                 complex_display: Default::default(),
                 ac: Default::default(),
                 selection: None,
-                hidden_family_traces: &HashSet::new(),
+                hidden_family_traces: &Default::default(),
                 waveform_visibility: ticks,
                 signals,
             },

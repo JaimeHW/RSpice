@@ -152,7 +152,7 @@ fn transient_of(columns: &[(&str, &str, [f64; 2])]) -> StripModel {
             complex_display: Default::default(),
             ac: Default::default(),
             selection: None,
-            hidden_family_traces: &std::collections::HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },

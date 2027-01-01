@@ -1,5 +1,5 @@
 //! Generation-bounded waveform projection cache over explicit presentation inputs.
-use super::{FamilyTraceVisibilityKey, ProjectionOptions, StripModel, extent, stable_hash};
+use super::{HiddenFamilyTraces, ProjectionOptions, StripModel, extent, stable_hash};
 use rspice_results::{
     analysis_result::AnalysisResult,
     analysis_type::AnalysisType,
@@ -323,14 +323,11 @@ fn models_fingerprint(input: &ModelCacheInput<'_>, t: &Tokens) -> u64 {
         .selection
         .map(SourceSampleSelection::fingerprint)
         .hash(&mut h);
-    let mut hidden = input
+    input
         .projection
         .hidden_family_traces
-        .iter()
-        .copied()
-        .collect::<Vec<_>>();
-    hidden.sort_unstable_by_key(stable_hash);
-    hidden.hash(&mut h);
+        .fingerprint()
+        .hash(&mut h);
     let mut colors = input
         .waveform_colors
         .iter()
@@ -559,7 +556,7 @@ pub fn apply_waveform_visibility<A: AsRef<AnalysisResult<RetainedTrace>>>(
     active_run: Option<&SimulationRun<A>>,
     overrides: &crate::session::VisibilityOverrides,
     colors: &HashMap<SourceWaveformPresentationKey, TraceColor>,
-    hidden_family_traces: &HashSet<FamilyTraceVisibilityKey>,
+    hidden_family_traces: &HiddenFamilyTraces,
     palette: &[egui::Color32],
 ) {
     let Some(run) = active_run else {

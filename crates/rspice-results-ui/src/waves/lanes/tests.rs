@@ -12,7 +12,6 @@ use rspice_results::{
     analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
 };
 use rspice_ui_kit::tokens::Tokens;
-use std::collections::HashSet;
 
 const NS: f64 = 1.0e-9;
 
@@ -95,7 +94,7 @@ fn model(plotted: &[&str]) -> StripModel {
             complex_display: Default::default(),
             ac: Default::default(),
             selection: None,
-            hidden_family_traces: &HashSet::new(),
+            hidden_family_traces: &Default::default(),
             waveform_visibility: &Default::default(),
             signals: None,
         },
