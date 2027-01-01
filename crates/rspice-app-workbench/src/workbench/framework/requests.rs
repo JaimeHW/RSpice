@@ -982,6 +982,16 @@ impl Request for VoidVerilogAEvidence {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Have the open netlists go by the files that the project keeps them in now.
+/// Raised by a change of the project that took a copy in the place of a file,
+/// or the file in the place of its copy.
+#[derive(Clone, Debug)]
+pub struct FollowDeckFiles;
+
+impl Request for FollowDeckFiles {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Focus the navigator's filter field the next time a navigator draws it.
 #[derive(Clone, Debug)]
 pub struct FocusNavigatorSearch;

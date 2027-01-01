@@ -29,6 +29,8 @@ pub use veriloga_cells::{
     resolve_veriloga_import, resolve_veriloga_import_with_profile, survey_veriloga_bundle,
     veriloga_view,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use veriloga_copy::same_text;
 pub use veriloga_copy::{VerilogACopy, WhenTaken};
 #[cfg(not(target_arch = "wasm32"))]
 pub use veriloga_disk::{

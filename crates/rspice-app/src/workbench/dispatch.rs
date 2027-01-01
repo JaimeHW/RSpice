@@ -76,13 +76,13 @@ use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForHostsProject,
-    CopyVerilogAModel, EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid,
-    ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenCloudFile, OpenInDesign,
-    OpenInVerify, OpenPropertyEditor, OpenPublishedPage, OpenRunSetup, OpenSharedProject,
-    OpenStimulusDefinition, OpenTestAt, OpenWebPage, PrintActiveView, ProjectFileAction,
-    PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel,
-    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
-    ShowPlacedInstance, ShowProjectDeck, ShowRunInVerify, ShowSavedOutput,
+    CopyVerilogAModel, EditCellParameters, EditModel, ExportDataset, FollowDeckFiles,
+    FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenCloudFile,
+    OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenPublishedPage, OpenRunSetup,
+    OpenSharedProject, OpenStimulusDefinition, OpenTestAt, OpenWebPage, PrintActiveView,
+    ProjectFileAction, PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel,
+    RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
+    ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowRunInVerify, ShowSavedOutput,
     ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, TakeCloudVersion,
     VoidVerilogAEvidence,
 };
@@ -979,6 +979,11 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, VoidVerilogAEvidence| answer_void_veriloga_evidence(app),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, FollowDeckFiles| code_requests::follow_deck_files(&mut features::cx(app)),
         );
         requests::drain(
             self,

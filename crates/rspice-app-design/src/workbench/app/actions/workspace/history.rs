@@ -18,7 +18,9 @@ use crate::state::{CellViewRef, Component, SheetId, ViewType};
 use crate::workbench::app::actions::stimulus;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::{HistoryEffects, StagedProjectStep};
-use crate::workbench::framework::requests::{ClearSelectedModel, VoidVerilogAEvidence};
+use crate::workbench::framework::requests::{
+    ClearSelectedModel, FollowDeckFiles, VoidVerilogAEvidence,
+};
 use crate::workbench::state::{
     InlineEditAuthority, InlineEditField, InlineEditSession, SharedEdit, StimulusEditorState,
     WorkbenchSession, Workspace,
@@ -743,6 +745,7 @@ fn take_project_step(
     let HistoryEffects {
         clear_selected_model,
         void_veriloga_evidence,
+        moved_decks,
         restore_active_schematic,
     } = effects;
     if clear_selected_model {
@@ -750,6 +753,9 @@ fn take_project_step(
     }
     if void_veriloga_evidence {
         wb.outbox.push(VoidVerilogAEvidence);
+    }
+    if moved_decks {
+        wb.outbox.push(FollowDeckFiles);
     }
     if restore_active_schematic {
         restore_active_schematic_from_workspace(design, model, wb, runs);

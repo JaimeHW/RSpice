@@ -85,12 +85,12 @@ impl LibraryFiles {
 }
 
 /// Whether a card's parameter `name` names a file it reads.
-fn names_a_data_file(name: &str) -> bool {
+pub(super) fn names_a_data_file(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with("file")
 }
 
 /// One token of a card.
-enum Token<'a> {
+pub(super) enum Token<'a> {
     /// A word, with the byte range it spans in its physical line.
     Word(&'a str, std::ops::Range<usize>),
     /// A quoted string: its text, and the byte range of the text.
@@ -100,7 +100,7 @@ enum Token<'a> {
 }
 
 /// The tokens of one physical line's executable portion.
-fn tokens(line: &str) -> Vec<Token<'_>> {
+pub(super) fn tokens(line: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     let mut characters = line.char_indices().peekable();
     while let Some((start, character)) = characters.next() {
@@ -134,7 +134,7 @@ fn tokens(line: &str) -> Vec<Token<'_>> {
 
 /// The executable portion of a physical line: what precedes its inline
 /// comment, with the byte offset at which it starts.
-fn executable_portion(line: &str) -> (usize, &str) {
+pub(super) fn executable_portion(line: &str) -> (usize, &str) {
     let code = strip_spice_inline_comment(line, ExpressionDialect::Ngspice);
     let start = (code.as_ptr() as usize)
         .checked_sub(line.as_ptr() as usize)

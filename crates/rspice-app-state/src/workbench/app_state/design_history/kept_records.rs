@@ -204,6 +204,7 @@ impl ProjectDesignBody {
     fn model_files(&self) -> Option<(&Kept<ModelLibrary>, &Kept<ModelLibrary>)> {
         match self {
             Self::ModelLibraries(record) => Some((&record.before, &record.after)),
+            Self::CopiedFiles(record) => record.parts().iter().find_map(Self::model_files),
             _ => None,
         }
     }
@@ -238,6 +239,10 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => spelled_bytes(record),
             Self::DesignPolicyEdit(record) => spelled_bytes(record),
             Self::StimulusLibrary(record) => record.rest_bytes(),
+            Self::CopiedFiles(record) => {
+                let parts = record.parts().iter().map(Self::rest_bytes);
+                parts.sum::<usize>() + record.own_bytes()
+            }
         }
     }
 }

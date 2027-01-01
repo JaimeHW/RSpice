@@ -24,6 +24,7 @@ mod cell_parameters;
 mod compensation;
 mod component_rename;
 mod configuration_edit;
+mod copied_files;
 mod design_policy_edit;
 mod hierarchy_extraction;
 mod instance_removal;
@@ -139,6 +140,7 @@ pub enum ProjectDesignBody {
     LibraryReferenceEdit(Box<library_reference_edit::LibraryReferenceEditRecord>),
     DesignPolicyEdit(Box<design_policy_edit::DesignPolicyEditRecord>),
     StimulusLibrary(Box<stimulus_library::StimulusLibraryRecord>),
+    CopiedFiles(Box<copied_files::CopiedFilesRecord>),
 }
 
 /// Reference-changing history is prepared exactly once before navigation or a
@@ -1302,6 +1304,9 @@ pub struct HistoryEffects {
     pub clear_selected_model: bool,
     /// A Verilog-A source was restored, so what it compiled to is void.
     pub void_veriloga_evidence: bool,
+    /// A netlist of the project is kept in another file now: where it is
+    /// open, it goes by that file.
+    pub moved_decks: bool,
     /// The step restored the active document: the editor reloads it from
     /// the workspace.
     pub restore_active_schematic: bool,
@@ -1414,6 +1419,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.after_design_matches(state),
             Self::DesignPolicyEdit(record) => record.after_design_matches(state),
             Self::StimulusLibrary(record) => record.after_design_matches(state),
+            Self::CopiedFiles(record) => record.after_design_matches(state),
         }
     }
 
@@ -1434,6 +1440,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.before_design_matches(state),
             Self::DesignPolicyEdit(record) => record.before_design_matches(state),
             Self::StimulusLibrary(record) => record.before_design_matches(state),
+            Self::CopiedFiles(record) => record.before_design_matches(state),
         }
     }
 
@@ -1454,6 +1461,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.validate_mutation(state, operation),
             Self::DesignPolicyEdit(record) => record.validate_mutation(state, operation),
             Self::StimulusLibrary(record) => record.validate_mutation(state, operation),
+            Self::CopiedFiles(record) => record.validate_mutation(state),
         }
     }
 
@@ -1474,6 +1482,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.description(),
             Self::DesignPolicyEdit(record) => record.description(),
             Self::StimulusLibrary(record) => record.description(),
+            Self::CopiedFiles(record) => record.description(),
         }
     }
 
@@ -1500,6 +1509,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.apply_before(state),
             Self::DesignPolicyEdit(record) => record.apply_before(state),
             Self::StimulusLibrary(record) => record.apply_before(state),
+            Self::CopiedFiles(record) => record.apply(state, false, selected_model, effects),
         }
     }
 
@@ -1526,6 +1536,7 @@ impl ProjectDesignBody {
             Self::LibraryReferenceEdit(record) => record.apply_after(state),
             Self::DesignPolicyEdit(record) => record.apply_after(state),
             Self::StimulusLibrary(record) => record.apply_after(state),
+            Self::CopiedFiles(record) => record.apply(state, true, selected_model, effects),
         }
     }
 }

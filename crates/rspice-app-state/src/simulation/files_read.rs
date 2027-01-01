@@ -5,14 +5,18 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use rspice_design::library::folder::{HostPlatform, RootTable};
-use rspice_design::project_sources::ProjectSourceBundle;
 use rspice_design::schematic::design_note::DesignNoteKind;
-use rspice_design::schematic::owned::Schematic;
+use rspice_design::schematic::owned::{FileText, Schematic};
+use rspice_design_model::cell_view::CellViewRef;
 use rspice_model_library::ModelSourceAuthority;
 use rspice_project::library_folder::{FolderRead, read_library_folder};
-use rspice_project::{LibraryReference, ProjectFile};
-use rspice_simulation::netlist_preparation::{IncludeSearchChain, files_in_calls, files_read};
+use rspice_project::{LeftOut, LibraryReference, ProjectFile};
+use rspice_simulation::netlist_preparation::{
+    FileKind, IncludeSearchChain, files_in_calls, files_read,
+};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+
+use super::files_named::Names;
 
 /// The folders that Preferences adds on this computer.
 #[derive(Debug, Clone, Default)]
@@ -23,83 +27,65 @@ pub struct OwnFolders {
     pub variables: BTreeMap<String, String>,
 }
 
-/// Every file that is there and that `project`, read from `project_file`,
-/// reads: its linked model files, libraries in folders of their own, netlists
-/// and sources kept as files with all they include, and the data that its
-/// sheets, stimuli, netlists and tests name. Each comes once for each way the
-/// project names it. A library outside the project's folder comes as its own
-/// folder.
-pub fn files_beside(
-    project: &ProjectFile,
-    project_file: &Path,
-    folders: &OwnFolders,
-) -> Vec<PathBuf> {
-    let content = &project.workspace;
-    let reads = Reads {
-        project_file,
-        folder: project_file.parent().unwrap_or(Path::new(".")),
-        search: IncludeSearchChain::for_project(&content.project, &folders.libraries),
+/// What a project reads besides its own file.
+#[derive(Debug, Clone, Default)]
+pub struct Beside {
+    /// Every file that is there: linked model files, libraries in folders of
+    /// their own, netlists and sources kept as files with all they include,
+    /// and the data that sheets, stimuli, netlists and tests name. Each comes
+    /// once for each way the project names it. A library outside the
+    /// project's folder comes as its own folder.
+    pub files: Vec<PathBuf>,
+    /// What the project file holds of files in other folders.
+    pub held: LeftOut,
+}
+
+/// What `project`, read from `project_file`, reads besides that file.
+pub fn files_beside(project: &ProjectFile, project_file: &Path, folders: &OwnFolders) -> Beside {
+    let reads = Reads::of_project(project, project_file, folders);
+    // A file that is gone counts by where it was.
+    let is_elsewhere = |file: &Path| match file.exists() {
+        true => path_in_folder(reads.folder, file).is_none(),
+        false => {
+            !file.starts_with(reads.folder)
+                || (file.components()).any(|part| part == Component::ParentDir)
+        }
     };
-    let mut files = Vec::new();
-    if let Some(context) = &project.execution_context {
-        for library in &context.model_libraries {
-            if library.source_authority == ModelSourceAuthority::External {
-                files.extend(library.root_path.clone());
-                files.extend(library.source_closure.iter().map(|pin| pin.path.clone()));
+    let Beside {
+        mut files,
+        mut held,
+    } = Beside::default();
+    for names in reads.names(project, folders) {
+        let named = reads.files(&names);
+        held.netlists |= named.iter().any(|(file, _)| is_elsewhere(file));
+        files.extend(named.into_iter().map(|(file, _)| file));
+        match names {
+            Names::ModelFile { library, files } => {
+                if files.iter().any(|file| is_elsewhere(file)) {
+                    held.model_files.push(library);
+                }
             }
-        }
-        let setup = &context.simulation_plan;
-        let plans = setup
-            .analysis_plan
-            .iter()
-            .chain(setup.inactive_plans.iter().map(|plan| plan.analysis_plan()));
-        for analysis in plans.flat_map(|plan| plan.instances()) {
-            if let AnalysisDraft::OperatingPoint(form) = analysis.draft() {
-                files.extend(reads.beside(&form.bias_load));
+            Names::Source(source) => {
+                let of_it = (source.disk_files().map(|(path, _)| path)).filter(|path| {
+                    source
+                        .disk_path(path)
+                        .is_some_and(|file| is_elsewhere(&file))
+                });
+                held.sources
+                    .extend(of_it.map(|path| (source.id(), path.to_owned())));
             }
-        }
-    }
-    for sheet in content.schematic_buffers.values() {
-        reads.sheet(sheet, &mut files);
-    }
-    for source in content.project_sources.iter_bundles() {
-        reads.source(source, &mut files);
-    }
-    for stimulus in content.stimulus_library.definitions() {
-        if stimulus.reads_a_file() {
-            files.extend(reads.beside(&stimulus.file_reference()));
-        }
-    }
-    for deck in &content.decks {
-        if let Some(path) = deck.file_path(Some(reads.folder)) {
-            let text = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| rspice_design::deck::TextEncoding::decode(&bytes).ok());
-            if let Some((text, _)) = text {
-                files.extend(files_read(&text, &path, &reads.search));
+            Names::Stimulus { id, file } => {
+                if (reads.beside(&file)).is_some_and(|file| is_elsewhere(&file)) {
+                    held.stimuli.push(id);
+                }
             }
-            files.push(path);
-        }
-    }
-    for (_, folder, read) in library_folders(project, reads.folder, folders) {
-        if path_in_folder(reads.folder, &folder).is_some() {
-            files.extend((read.files().iter()).map(|(file, _)| folder.join(file.relative_path())));
-        } else {
-            files.push(folder);
-        }
-        for view in read.cellviews.values().flatten() {
-            if let Some(sheet) = &view.record.drawing {
-                reads.sheet(sheet, &mut files);
-            }
-            if let Some(source) = &view.record.source {
-                reads.source(source, &mut files);
-            }
+            _ => {}
         }
     }
     files.retain(|file| file.exists());
     files.sort();
     files.dedup();
-    files
+    Beside { files, held }
 }
 
 /// The libraries that `project`, whose file is in `project_folder`, keeps in
@@ -163,53 +149,183 @@ pub fn path_in_folder(folder: &Path, file: &Path) -> Option<String> {
     .filter(|name| !name.is_empty())
 }
 
-/// Where a project finds what it names.
-struct Reads<'a> {
-    project_file: &'a Path,
-    folder: &'a Path,
-    search: IncludeSearchChain,
+/// The name of a file in the parameters `params` of a part.
+pub(super) fn file_in_params(params: &str) -> Option<String> {
+    rspice_design::parameters::parse_params_string(params)
+        .get("file")
+        .cloned()
 }
 
-impl Reads<'_> {
+/// Where a project finds what it names.
+pub(super) struct Reads<'a> {
+    pub project_file: &'a Path,
+    pub folder: &'a Path,
+    pub search: IncludeSearchChain,
+}
+
+impl<'a> Reads<'a> {
+    pub fn of_project(project: &ProjectFile, project_file: &'a Path, folders: &OwnFolders) -> Self {
+        Self {
+            project_file,
+            folder: project_file.parent().unwrap_or(Path::new(".")),
+            search: IncludeSearchChain::for_project(&project.workspace.project, &folders.libraries),
+        }
+    }
+
+    /// Everything in `project` that can name a file.
+    pub fn names(&self, project: &ProjectFile, folders: &OwnFolders) -> Vec<Names> {
+        let content = &project.workspace;
+        let mut all = Vec::new();
+        if let Some(context) = &project.execution_context {
+            for library in &context.model_libraries {
+                if library.source_authority == ModelSourceAuthority::External {
+                    let pins = library.source_closure.iter().map(|pin| &pin.path);
+                    all.push(Names::ModelFile {
+                        library: library.name.clone(),
+                        files: library.root_path.iter().chain(pins).cloned().collect(),
+                    });
+                }
+            }
+            let setup = &context.simulation_plan;
+            let plans = (setup.analysis_plan.iter())
+                .chain(setup.inactive_plans.iter().map(|plan| plan.analysis_plan()));
+            for plan in plans {
+                for analysis in plan.instances() {
+                    if let AnalysisDraft::OperatingPoint(form) = analysis.draft() {
+                        all.push(Names::Bias {
+                            test: plan.id(),
+                            analysis: analysis.id(),
+                            file: form.bias_load.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let sheets: BTreeMap<_, _> = content.schematic_buffers.iter().collect();
+        for (key, sheet) in sheets {
+            all.extend(CellViewRef::from_key(key).map(|key| names_on_sheet(key, sheet)));
+        }
+        let sources = content.project_sources.iter_bundles();
+        all.extend(sources.map(|source| Names::Source(Box::new(source.clone()))));
+        for stimulus in content.stimulus_library.definitions() {
+            if stimulus.reads_a_file() {
+                all.push(Names::Stimulus {
+                    id: stimulus.id(),
+                    file: stimulus.file_reference(),
+                });
+            }
+        }
+        for deck in &content.decks {
+            all.extend(
+                deck.file_path(Some(self.folder))
+                    .map(|file| Names::Deck { id: deck.id, file }),
+            );
+        }
+        for (library, folder, read) in library_folders(project, self.folder, folders) {
+            let files = read.files().into_iter();
+            all.push(Names::Library {
+                name: library.name.clone(),
+                files: files
+                    .map(|(file, _)| folder.join(file.relative_path()))
+                    .collect(),
+                folder,
+            });
+            for (file, view) in &read.cellviews {
+                let (Ok(view), Some(cell), Some(name)) = (view, file.cell_name(), file.view_name())
+                else {
+                    continue;
+                };
+                if let Some(sheet) = &view.record.drawing {
+                    let key = CellViewRef::new(&library.name, cell, name);
+                    all.push(names_on_sheet(key, sheet));
+                }
+                let source = view.record.source.as_ref();
+                all.extend(source.map(|source| Names::Source(Box::new(source.clone()))));
+            }
+        }
+        all
+    }
+
+    /// The files that `names` names, and all that those name. Some may not be
+    /// there.
+    pub fn files(&self, names: &Names) -> Vec<(PathBuf, FileKind)> {
+        let data = |file: PathBuf| (file, FileKind::Data);
+        match names {
+            Names::ModelFile { files, .. } => files.iter().cloned().map(data).collect(),
+            Names::Bias { file, .. } | Names::Stimulus { file, .. } => {
+                self.beside(file).into_iter().map(data).collect()
+            }
+            Names::Sheet { texts, .. } => {
+                let mut files = Vec::new();
+                for (_, of, text) in texts {
+                    let named = match of {
+                        FileText::Value => Some(text.clone()),
+                        FileText::Params => file_in_params(text),
+                        FileText::Note => None,
+                    };
+                    files.extend(named.and_then(|name| self.beside(&name)).map(data));
+                }
+                let cards: String = (texts.iter())
+                    .filter(|(_, of, _)| *of == FileText::Note)
+                    .flat_map(|(_, _, text)| [text.as_str(), "\n"])
+                    .collect();
+                if !cards.is_empty() {
+                    let deck = format!("* SPICE lines of a sheet\n{cards}.end\n");
+                    files.extend(files_read(&deck, self.project_file, &self.search));
+                }
+                files
+            }
+            Names::Source(source) => {
+                let kept = source.disk_files();
+                let kept = kept.filter_map(|(path, _)| source.disk_path(path));
+                let mut files: Vec<_> = kept.map(|file| (file, FileKind::Verilog)).collect();
+                // Calls read from the project's folder.
+                let texts = std::iter::once(source.root().content())
+                    .chain(source.files().iter().map(|file| file.content()));
+                for name in texts.flat_map(files_in_calls) {
+                    files.extend(self.beside(&name).map(data));
+                }
+                files
+            }
+            Names::Deck { file, .. } => {
+                let text = std::fs::read(file)
+                    .ok()
+                    .and_then(|bytes| rspice_design::deck::TextEncoding::decode(&bytes).ok());
+                let mut files = vec![(file.clone(), FileKind::Netlist)];
+                if let Some((text, _)) = text {
+                    files.extend(files_read(&text, file, &self.search));
+                }
+                files
+            }
+            Names::Library { folder, files, .. } => match path_in_folder(self.folder, folder) {
+                Some(_) => files.iter().cloned().map(data).collect(),
+                None => vec![data(folder.clone())],
+            },
+        }
+    }
+
     /// The file that a sheet or a form names as `name`.
-    fn beside(&self, name: &str) -> Option<PathBuf> {
+    pub fn beside(&self, name: &str) -> Option<PathBuf> {
         let name = name.trim().trim_matches(['"', '\'']);
         (!name.is_empty()).then(|| self.folder.join(name))
     }
+}
 
-    /// The files that the parts of a sheet name, and what its SPICE lines
-    /// read.
-    fn sheet(&self, sheet: &Schematic, files: &mut Vec<PathBuf>) {
-        let document = sheet.document();
-        for part in &document.components {
-            let named = rspice_design::parameters::parse_params_string(&part.params)
-                .get("file")
-                .cloned()
-                .or_else(|| part.kind.is_pwl_file_source().then(|| part.value.clone()));
-            files.extend(named.and_then(|name| self.beside(&name)));
-        }
-        let mut cards = String::new();
-        for note in &document.design_notes {
-            if note.kind == DesignNoteKind::SpiceDirective {
-                cards.push_str(&note.text);
-                cards.push('\n');
-            }
-        }
-        if !cards.is_empty() {
-            let deck = format!("* SPICE lines of a sheet\n{cards}.end\n");
-            files.extend(files_read(&deck, self.project_file, &self.search));
+/// The texts of `sheet` that can name a file.
+fn names_on_sheet(key: CellViewRef, sheet: &Schematic) -> Names {
+    let document = sheet.document();
+    let mut texts = Vec::new();
+    for part in &document.components {
+        if file_in_params(&part.params).is_some() {
+            texts.push((part.id, FileText::Params, part.params.clone()));
+        } else if part.kind.is_pwl_file_source() {
+            texts.push((part.id, FileText::Value, part.value.clone()));
         }
     }
-
-    /// The files a Verilog source is kept in, and those that calls in it read
-    /// from the project's folder.
-    fn source(&self, source: &ProjectSourceBundle, files: &mut Vec<PathBuf>) {
-        let kept = source.disk_files();
-        files.extend(kept.filter_map(|(path, _)| source.disk_path(path)));
-        let texts = std::iter::once(source.root().content())
-            .chain(source.files().iter().map(|file| file.content()));
-        for name in texts.flat_map(files_in_calls) {
-            files.extend(self.beside(&name));
+    for note in &document.design_notes {
+        if note.kind == DesignNoteKind::SpiceDirective {
+            texts.push((note.id, FileText::Note, note.text.clone()));
         }
     }
+    Names::Sheet { sheet: key, texts }
 }

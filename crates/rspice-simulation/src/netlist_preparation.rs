@@ -17,6 +17,8 @@ pub use include_search::{IncludeSearchChain, IncludeSearchEntry};
 pub mod measurements;
 
 mod external_sources;
+mod file_names;
+#[cfg(not(target_arch = "wasm32"))]
 mod files_read;
 mod hdl_sources;
 mod library_files;
@@ -27,7 +29,7 @@ pub use external_sources::{
     reject_deferred_external_sources_with_abort,
     reject_deferred_external_sources_with_project_runtimes,
 };
-pub use files_read::files_in_calls;
+pub use file_names::{FileKind, LookedFor, files_in_calls, rename_files};
 #[cfg(not(target_arch = "wasm32"))]
 pub use files_read::files_read;
 pub(crate) use hdl_sources::included_hdl_source_refusal;

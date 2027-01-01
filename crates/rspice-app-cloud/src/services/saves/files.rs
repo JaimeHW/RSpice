@@ -517,7 +517,7 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
     let itself = project_file.canonicalize().ok();
     let mut linked = BTreeMap::new();
     let mut stays = Vec::new();
-    for path in files_beside(&project, project_file, folders) {
+    for path in files_beside(&project, project_file, folders).files {
         if path.canonicalize().ok() == itself {
             continue;
         }

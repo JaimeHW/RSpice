@@ -32,6 +32,9 @@ pub mod veriloga_library;
 pub mod simulation {
     pub mod design_parameter_uses;
     #[cfg(not(target_arch = "wasm32"))]
+    pub mod files_copied;
+    pub mod files_named;
+    #[cfg(not(target_arch = "wasm32"))]
     pub mod files_read;
     pub mod placed_sources;
     pub mod plan;

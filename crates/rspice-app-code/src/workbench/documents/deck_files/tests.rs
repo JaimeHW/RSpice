@@ -264,3 +264,32 @@ fn a_file_that_cannot_be_read_back_says_why() {
     assert_eq!(std::fs::read(&path).expect("the file"), unreadable);
     assert!(root(&harness).dirty);
 }
+
+/// The project reads a copy of an open deck from now on. What is typed is
+/// saved in the copy, and the file that was copied stays as it is.
+#[test]
+fn an_open_deck_goes_by_the_copy_that_the_project_reads() {
+    let folder = Folder::new("copied");
+    let original = folder.write("original.cir", DECK.as_bytes());
+    let in_copy = format!("{DECK}* of the copy\n");
+    let copy = folder.write("copy.cir", in_copy.as_bytes());
+    let mut harness = opened(&original);
+    let messages = harness.wb.messages();
+    let id = harness.state.netlist.decks.first().expect("open").id;
+    relocate(&mut harness.model, id, &copy);
+    follow_files(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.disk_looks,
+        messages,
+    );
+    assert_eq!(root(&harness).path, copy);
+    assert_eq!(root(&harness).text, in_copy.as_str());
+
+    let edited = format!("{in_copy}* mine\n");
+    let netlist = &mut harness.state.netlist;
+    assert!(edit_deck_file(&mut harness.model, netlist, edited.clone()));
+    save_shown_file(netlist, messages).expect("it is saved");
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), edited);
+    assert_eq!(std::fs::read_to_string(original).unwrap(), DECK);
+}

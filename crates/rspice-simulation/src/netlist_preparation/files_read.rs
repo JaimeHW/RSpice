@@ -1,38 +1,42 @@
 //! The files on this computer that a deck reads, for whoever takes the deck
 //! to another one.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::IncludeSearchChain;
+use super::{FileKind, IncludeSearchChain, LibraryFiles};
 
 /// The files that a run of the deck `source`, which is in the file `origin`,
 /// reads: what it includes, its Verilog sources with their headers, and the
 /// data its sources, models, N-ports, vector cards and bias cards name. The
 /// path is the one the search chose, before links resolve. A file can be
 /// named twice, and one that is not there can be named too.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn files_read(
     source: &str,
     origin: &Path,
     include_search: &IncludeSearchChain,
-) -> Vec<PathBuf> {
+) -> Vec<(PathBuf, FileKind)> {
     let limits = rspice_core::ResourceLimits::default();
     let mut processor =
         rspice_core::netlist::IncludeProcessor::new(origin).with_resource_limits(limits);
     include_search.apply_to(&mut processor);
+    // Data beside an included file is read from there.
+    let mut library_files = LibraryFiles::of(origin);
     // A deck whose includes cannot all be read still names the others.
     let expanded = processor
-        .expand_content(source, origin)
+        .expand_content_rewriting(source, origin, &mut |location, line| {
+            library_files.line(location, line)
+        })
         .unwrap_or_else(|error| {
             log::info!("the files of a netlist could not all be read: {error}");
             source.to_owned()
         });
-    let mut files: Vec<PathBuf> = processor
+    let mut files: Vec<(PathBuf, FileKind)> = processor
         .resolved_dependencies()
         .iter()
-        .map(|dependency| dependency.resolution().resolved().to_path_buf())
+        .map(|dependency| {
+            let file = dependency.resolution().resolved().to_path_buf();
+            (file, FileKind::Netlist)
+        })
         .collect();
     files.extend(super::hdl_sources::files_read(
         source,
@@ -41,64 +45,35 @@ pub fn files_read(
         limits,
     ));
     let folder = origin.parent().unwrap_or(Path::new("."));
-    files.extend(crate::data_files::files_named(&expanded, folder, limits));
-    files.extend(crate::preparation::bias_files::files_read(
-        &expanded, origin, limits,
-    ));
+    let data = crate::data_files::files_named(&expanded, folder, limits);
+    let bias = crate::preparation::bias_files::files_read(&expanded, origin, limits);
+    files.extend((data.into_iter().chain(bias)).map(|file| (file, FileKind::Data)));
     files
 }
 
-/// The files that calls in the Verilog source `text` read: `$readmemh`,
-/// `$readmemb`, `$sdf_annotate`, and `$fopen` for reading. Only a name
-/// written out in the call is known before the design runs.
-pub fn files_in_calls(text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(['/', '"', '$']) {
-        rest = &rest[at..];
-        if rest.starts_with("//") {
-            rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
-        } else if rest.starts_with("/*") {
-            rest = rest.split_once("*/").map_or("", |(_, rest)| rest);
-        } else if rest.starts_with('"') {
-            rest = quoted(rest).map_or("", |(_, rest)| rest);
-        } else if rest.starts_with('$') {
-            let end = rest[1..]
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .map_or(rest.len(), |end| end + 1);
-            let (call, after) = rest.split_at(end);
-            rest = after;
-            let Some((name, after)) = after.trim_start().strip_prefix('(').and_then(quoted) else {
-                continue;
-            };
-            let reads = match call {
-                "$readmemh" | "$readmemb" | "$sdf_annotate" => true,
-                "$fopen" => (after.trim_start().strip_prefix(','))
-                    .and_then(quoted)
-                    .is_some_and(|(mode, _)| mode.starts_with('r')),
-                _ => false,
-            };
-            if reads && !name.is_empty() {
-                names.push(name);
-            }
-        } else {
-            rest = &rest[1..];
-        }
-    }
-    names
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The text of the string that `text` starts with, and what follows it.
-fn quoted(text: &str) -> Option<(String, &str)> {
-    let text = text.trim_start().strip_prefix('"')?;
-    let mut string = String::new();
-    let mut characters = text.char_indices();
-    while let Some((at, character)) = characters.next() {
-        match character {
-            '"' => return Some((string, &text[at + 1..])),
-            '\\' => string.push(characters.next()?.1),
-            character => string.push(character),
-        }
+    #[test]
+    fn data_beside_an_included_library_is_read_from_there() {
+        let folder = std::env::temp_dir().join(format!("rspice_read_{}", uuid::Uuid::new_v4()));
+        let library = folder.join("vendor");
+        std::fs::create_dir_all(&library).unwrap();
+        let filter = library.join("filter.lib");
+        let card = ".subckt filter a b\nV1 a b PWL file=step.csv\n.ends\n";
+        std::fs::write(&filter, card).unwrap();
+        std::fs::write(library.join("step.csv"), "0 0\n1n 1\n").unwrap();
+        let deck = "* a deck\n.include \"vendor/filter.lib\"\n.end\n";
+        let search = IncludeSearchChain::default();
+        let files = files_read(deck, &folder.join("top.cir"), &search);
+        let read = |file: &Path, kind| {
+            let file = file.canonicalize().unwrap();
+            let mut read = files.iter();
+            read.any(|(path, of)| *of == kind && path.canonicalize().is_ok_and(|path| path == file))
+        };
+        assert!(read(&filter, FileKind::Netlist), "{files:?}");
+        assert!(read(&library.join("step.csv"), FileKind::Data), "{files:?}");
+        std::fs::remove_dir_all(folder).unwrap();
     }
-    None
 }

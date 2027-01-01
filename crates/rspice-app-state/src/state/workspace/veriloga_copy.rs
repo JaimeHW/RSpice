@@ -230,7 +230,7 @@ fn told(project: &Path, destination: &Path) -> String {
 
 /// Whether the two files hold the same bytes. A file that cannot be read is
 /// not the same as another.
-fn same_text(one: &Path, other: &Path) -> bool {
+pub(crate) fn same_text(one: &Path, other: &Path) -> bool {
     let length = |path: &Path| std::fs::metadata(path).ok().map(|held| held.len());
     length(one).is_some_and(|held| length(other) == Some(held))
         && matches!((std::fs::read(one), std::fs::read(other)), (Ok(one), Ok(other)) if one == other)

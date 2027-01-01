@@ -295,6 +295,21 @@ pub fn void_veriloga_evidence(cx: &mut Cx<'_, SourceFeature>) {
     veriloga.live_check = Default::default();
 }
 
+/// The project keeps netlists in other files now: those that are open go by
+/// them, and show what is in them.
+pub fn follow_deck_files(cx: &mut Cx<'_, SourceFeature>) {
+    let messages = cx.wb.messages();
+    let notices = crate::workbench::documents::deck_files::follow_files(
+        cx.model,
+        &mut cx.state.netlist,
+        &mut cx.state.disk_looks,
+        messages,
+    );
+    for notice in notices {
+        cx.wb.prompt(notice);
+    }
+}
+
 /// Carry out what the New file form handed over.
 fn answer_source_document(cx: &mut Cx<'_, SourceFeature>, request: SourceDocumentRequest) {
     match request {

@@ -227,6 +227,17 @@ impl OpenFile {
         file_name(&self.path)
     }
 
+    /// Take `path` as where the file is now. A save goes on checking the disk
+    /// against what was read last, whatever name that had.
+    fn goes_by(&mut self, path: PathBuf) {
+        let identity = file_identity(&path);
+        let change = self.disk_change.as_mut().map(|change| &mut change.stamp);
+        for stamp in self.disk.iter_mut().chain(change) {
+            stamp.identity.clone_from(&identity);
+        }
+        self.path = path;
+    }
+
     /// The identity the session names the file by: its path.
     #[must_use]
     pub fn key(&self) -> String {
@@ -915,6 +926,27 @@ pub fn check_disk(
         .collect::<Vec<_>>();
     notices.extend(look_at_disk(model, netlist, looks, messages));
     notices
+}
+
+/// Have each open deck go by the file that the project keeps it in, and look
+/// at the disk for what is in there.
+pub fn follow_files(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    looks: &mut DiskLooks,
+    messages: MessageCatalog,
+) -> Vec<String> {
+    let content = &model.workspace.content;
+    for deck in &content.decks {
+        let path = deck.file_path(content.project.data_root());
+        if let Some(path) = path
+            && let Some(file) = netlist.decks.file_mut(deck.id, None)
+            && !same_file_path(&file.path, &path)
+        {
+            file.goes_by(path);
+        }
+    }
+    check_disk(model, netlist, looks, messages)
 }
 
 /// Stat and read on the same worker. A network stat can block just as
@@ -3014,18 +3046,9 @@ pub fn rename_deck(
     })?;
     relocate(model, id, &to);
     if let Some(file) = netlist.decks.file_mut(id, None) {
-        // The file is the one it was, under its new name: what a save
-        // checks the disk against follows it, so the renamed file is not
-        // taken for another, a rename of its case alone included.
-        let identity = file_identity(&to);
-        for stamp in file
-            .disk
-            .iter_mut()
-            .chain(file.disk_change.as_mut().map(|change| &mut change.stamp))
-        {
-            stamp.identity.clone_from(&identity);
-        }
-        file.path = to;
+        // The file is the one it was, under its new name, a rename of its
+        // case alone included.
+        file.goes_by(to);
     }
     netlist.missing_decks.retain(|missing| *missing != id);
     Ok(Some(renamed))

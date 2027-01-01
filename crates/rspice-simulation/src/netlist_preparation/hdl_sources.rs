@@ -334,7 +334,7 @@ pub(super) fn files_read(
     origin: &Path,
     include_search: &IncludeSearchChain,
     limits: ResourceLimits,
-) -> Vec<PathBuf> {
+) -> Vec<(PathBuf, super::FileKind)> {
     let own = deck_hdl_sites(source);
     if own.is_empty() && !includes_name_hdl_sources(source, Some(origin), include_search, limits) {
         return Vec::new();
@@ -375,13 +375,16 @@ pub(super) fn files_read(
         let read = read.map_or(sources, |(read, _)| read);
         named.extend(
             read.iter()
-                .flat_map(|source| super::files_read::files_in_calls(&source.text)),
+                .flat_map(|source| super::files_in_calls(&source.text)),
         );
     }
     let folder = origin.parent().unwrap_or(Path::new("."));
     (processor.resolved_dependencies().iter())
-        .map(|dependency| dependency.resolution().resolved().to_path_buf())
-        .chain(named.into_iter().map(|name| folder.join(name)))
+        .map(|dependency| {
+            let file = dependency.resolution().resolved().to_path_buf();
+            (file, super::FileKind::Verilog)
+        })
+        .chain((named.into_iter()).map(|name| (folder.join(name), super::FileKind::Data)))
         .collect()
 }
 
