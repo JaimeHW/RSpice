@@ -20,6 +20,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::surfaces::verify::specification_edit::{edit_policy, monte_carlo_gate_label};
+use crate::workbench::surfaces::verify::{verification_run, verification_run_held};
 
 use super::super::compact_readout;
 
@@ -150,11 +151,19 @@ fn monte_carlo_choice(ui: &mut Ui, gate: &mut MonteCarloSpecificationGate) {
     }
 }
 
-/// The run the view judges, and what moved since it ran.
+/// The run the view judges, and what moved since it ran; that the test has
+/// none, where every run held is another test's.
 fn evidence(ui: &mut Ui, model: &Model) {
     section_header(ui, "Evidence", None);
-    let Some(run) = model.simulation.active_run() else {
-        muted_inspector_copy(ui, "No run is selected.");
+    let Some(run) = verification_run(model) else {
+        muted_inspector_copy(
+            ui,
+            if verification_run_held(model) {
+                "No run is selected."
+            } else {
+                "This test has no run yet."
+            },
+        );
         return;
     };
     // The run's label carries its date and time, which wraps rather than
@@ -183,12 +192,11 @@ fn evidence(ui: &mut Ui, model: &Model) {
         Some(LimitsSinceRun::NotSealed) | None => "Not sealed with this run",
     };
     property_row_wrapped(ui, "Limits", limits);
-    let since = match (model.run_changes(run.run_id), &run.setup) {
-        (Some(_), _) => model
+    let since = match model.run_changes(run.run_id) {
+        Some(_) => model
             .changed_since(run)
             .unwrap_or_else(|| "Unchanged since this run".to_owned()),
-        (None, Some(_)) => "This run is of another test".to_owned(),
-        (None, None) => "Not recorded with this run".to_owned(),
+        None => "Not recorded with this run".to_owned(),
     };
     property_row_wrapped(ui, "Test and design", &since);
 }

@@ -318,13 +318,58 @@ fn nothing_selected_states_acceptance_and_evidence() {
         "Monte Carlo gate",
         "Regression check",
         "Evidence",
-        "No run is selected.",
+        "This test has no run yet.",
     ] {
         assert!(
             words.iter().any(|painted| painted == word),
             "{word}: {words:?}"
         );
     }
+}
+
+/// The run another test made is no evidence of this one: the panel says that
+/// this test has no run, and the navigator counts no checks of that run.
+#[test]
+fn the_evidence_of_a_test_without_a_run_is_not_another_tests_run() {
+    use crate::workbench::docks::navigator::verify::verification_flow_presentation;
+    use crate::workbench::surfaces::verify::raster::sealed_run;
+
+    let mut harness = harness_with_gain();
+    harness.state.selected_specification = None;
+    let run = |plan| {
+        sealed_run(
+            1,
+            plan,
+            crate::product::AnalysisInstanceId::new(),
+            19,
+            crate::state::AnalysisResult::new(1, crate::state::AnalysisType::Transient, "TRAN"),
+        )
+    };
+    let other = run(crate::product::SimulationPlanId::new());
+    harness.model.simulation.retained.runs = vec![other].into();
+    harness.model.simulation.place_shown_run(Some(0));
+    let words = inspector_words(&mut harness);
+    assert!(
+        words.iter().any(|word| word == "This test has no run yet."),
+        "{words:?}"
+    );
+    assert!(
+        !words.iter().any(|word| word.contains("Run 1")),
+        "{words:?}"
+    );
+    let checks = |harness: &Harness| {
+        let page = VerificationPage::Checks;
+        verification_flow_presentation(&harness.model, &harness.state, page).result
+    };
+    assert_eq!(checks(&harness), "No checks");
+
+    let plan = harness.model.sim_setup.stable_analysis_plan();
+    let own = run(plan.expect("the harness plan is stable").id());
+    harness.model.simulation.retained.runs = vec![own].into();
+    harness.model.simulation.place_shown_run(Some(0));
+    let words = inspector_words(&mut harness);
+    assert!(words.iter().any(|word| word == "Run"), "{words:?}");
+    assert_eq!(checks(&harness), "None in this run");
 }
 
 /// The points a specification may apply to are the plan's: every point, the

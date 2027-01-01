@@ -198,10 +198,23 @@ fn verification_evidence_domain(model: &Model) -> crate::state::EvidenceDomain {
 
 /// The run these pages state: the one shown, unless it is another test's,
 /// which it is only where the open test has no run of its own.
-fn verification_run(model: &Model) -> Option<&crate::state::SimulationRun> {
+pub(in crate::workbench) fn verification_run(
+    model: &Model,
+) -> Option<&crate::state::SimulationRun> {
     model.simulation.active_run().filter(|_| {
         verification_evidence_domain(model) != crate::state::EvidenceDomain::AnotherPlan
     })
+}
+
+/// Whether a run is held that these pages can state: any but another test's.
+pub(in crate::workbench) fn verification_run_held(model: &Model) -> bool {
+    let plan = verification_plan_id(model);
+    model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .any(|run| run.evidence_domain(plan) != crate::state::EvidenceDomain::AnotherPlan)
 }
 
 /// The plan whose limits this surface reads, when the plan is stable.

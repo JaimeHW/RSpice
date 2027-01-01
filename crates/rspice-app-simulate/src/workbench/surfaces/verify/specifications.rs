@@ -50,7 +50,9 @@ use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, parse_limit, set_limit,
 };
 use super::toolbar::{PageToolbar, RunChoice, Summary, TestChoice, ToolbarAction, empty_line};
-use super::{difference_text, record_action, verification_plan_id, verification_run};
+use super::{
+    difference_text, record_action, verification_plan_id, verification_run, verification_run_held,
+};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey,
     TABLE_EDGE_INSET, TextRun, fitted_standard_width,
@@ -1317,13 +1319,7 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
         .map(|row| RowKey::Text(row.measurement.clone()))
         .collect();
     let run = verification_run(model).map(|run| run.id);
-    let plan = verification_plan_id(model);
-    let runs_held = model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .any(|run| run.evidence_domain(plan) != crate::state::EvidenceDomain::AnotherPlan);
+    let runs_held = verification_run_held(model);
     SheetView {
         editable,
         columns,

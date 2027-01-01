@@ -27,7 +27,7 @@ use crate::workbench::slots::SimulateState;
 use crate::workbench::surfaces::verify::specifications::{counts_line, counts_problem};
 use crate::workbench::surfaces::verify::{
     corners_line, failing_points, monte_carlo_gate, reference_eligibility, reference_run,
-    yields_below_gate,
+    verification_run, yields_below_gate,
 };
 
 use super::super::super::design_system::section_header;
@@ -422,6 +422,9 @@ pub(in crate::workbench) fn verification_flow_presentation(
         VerificationPage::Specifications => specifications_flow(label, sheet),
         VerificationPage::Corners => corners_flow(label, sheet),
         VerificationPage::MonteCarlo => monte_carlo_flow(label, model, sheet),
+        VerificationPage::Checks if verification_run(model).is_none() => {
+            VerificationFlowPresentation::nothing(label, "No checks")
+        }
         VerificationPage::Checks => checks_flow(label, model.simulation.verification_checks()),
         VerificationPage::Reference => reference_flow(label, model, simulate),
     };
