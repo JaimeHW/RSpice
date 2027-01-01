@@ -39,6 +39,8 @@ id = "tran"
 variants = ["full", "unrolled", "top", "fail", "oomr"]
 oracles = ["O5", "O6", "O5-O1"]
 timeout_s = 30
+# Each of 16 conversions takes 100 us, including the last 1 us hold.
+hdl_finish = { variants = ["full", "fail", "oomr"], time_s = 1.6e-3 }
 
 [[analysis]]
 id = "op"

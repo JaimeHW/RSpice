@@ -42,6 +42,8 @@ id = "tran"
 variants = ["full", "ports", "split", "vcd", "vec", "mon"]
 oracles = ["O6", "O2", "O5"]
 timeout_s = 520
+# tb_sar calls $finish on the 32nd EOC at (31 + 0.95) us.
+hdl_finish = { variants = ["full", "split"], time_s = 31.95e-6, rise = { net = "eoc", count = 32 } }
 
 # The coupled t = 0 fixed point (D-A): the sampling state.
 [[analysis]]

@@ -969,7 +969,11 @@ fn validate_result(
     for obs in &result.results {
         validate_series(obs)?;
         if kind == "tran" {
-            validate_transient_window(&design.deck_path(variant, analysis), &obs.axis)?;
+            let finish = design
+                .analysis(analysis)
+                .and_then(|entry| entry.hdl_finish.as_ref())
+                .filter(|finish| finish.variants.iter().any(|v| v == variant));
+            validate_transient_window(&design.deck_path(variant, analysis), obs, finish)?;
         }
     }
     Ok(())
@@ -1017,7 +1021,11 @@ fn validate_series(obs: &Observation) -> Result<(), String> {
 
 /// The corpus uses literal .tran boundaries. Adaptive stepping between them
 /// is unconstrained. A shifted trace cannot define its own comparison window.
-fn validate_transient_window(deck: &Path, axis: &[f64]) -> Result<(), String> {
+fn validate_transient_window(
+    deck: &Path,
+    obs: &Observation,
+    finish: Option<&super::design::HdlFinish>,
+) -> Result<(), String> {
     use rspice_core::netlist::lexer::parse_spice_value_complete;
     let source = fs::read_to_string(deck).map_err(|e| e.to_string())?;
     let (_, card) = super::design::deck_cards(&source)
@@ -1032,6 +1040,35 @@ fn validate_transient_window(deck: &Path, axis: &[f64]) -> Result<(), String> {
             parse_spice_value_complete(value).map_err(|_| "invalid .tran start")?
         }
         _ => 0.0,
+    };
+    let axis = &obs.axis;
+    let end = if let Some(finish) = finish {
+        if !(finish.time_s > start && finish.time_s <= end) {
+            return Err("expected HDL finish outside .tran window".into());
+        }
+        if let Some(rise) = &finish.rise {
+            let net = &rise.net;
+            let trace = obs
+                .events
+                .get(net)
+                .ok_or_else(|| format!("missing finish net {net}"))?;
+            let count = trace
+                .windows(2)
+                .filter(|w| w[0].1 == "0" && w[1].1 == "1")
+                .count();
+            let at_rise = matches!(trace.as_slice(), [.., (_, low), (t, high)]
+            if low == "0" && high == "1"
+                && (*t - finish.time_s).abs() <= finish.time_s * 32.0 * f64::EPSILON);
+            if count != rise.count || !at_rise {
+                return Err(format!(
+                    "{net}: expected finish at rise {} at {} s",
+                    rise.count, finish.time_s
+                ));
+            }
+        }
+        finish.time_s
+    } else {
+        end
     };
     let tolerance = end.abs() * 32.0 * f64::EPSILON;
     if axis.first().is_none_or(|t| (t - start).abs() > tolerance)
@@ -2201,6 +2238,88 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("expected reports"))
         );
+    }
+
+    #[test]
+    fn timed_finish_does_not_shorten_neighbors_or_accept_a_missing_last_read() {
+        let design = selected_designs(&["C12".into()]).unwrap().remove(0);
+        let analysis = design.analysis("tran").unwrap();
+        let mut obs = Observation {
+            axis: vec![0.0, 1.6e-3],
+            ..Default::default()
+        };
+        let check = |variant: &str, obs: &Observation| {
+            let finish = analysis
+                .hdl_finish
+                .as_ref()
+                .filter(|finish| finish.variants.iter().any(|v| v == variant));
+            validate_transient_window(&design.deck_path(variant, "tran"), obs, finish)
+        };
+        for variant in ["full", "fail", "oomr"] {
+            check(variant, &obs).unwrap();
+        }
+        assert!(check("unrolled", &obs).is_err());
+        obs.axis[1] = 1.5e-3;
+        assert!(check("full", &obs).is_err());
+        obs.axis[1] = 1.65e-3;
+        check("unrolled", &obs).unwrap();
+        assert!(check("fail", &obs).is_err());
+    }
+
+    #[test]
+    fn strict_sar_finish_requires_the_final_conversion_and_exact_stop() {
+        use rspice_core::backends::{DigitalBackend, ExecutionBackends};
+        let design = selected_designs(&["C4".into()]).unwrap().remove(0);
+        let mut control = CaseResult::new("interp", "simulation");
+        control.rspice_rev = "candidate".into();
+        control.backends = Some(ExecutionBackends {
+            digital: vec![DigitalBackend::VerilogHost],
+            ..Default::default()
+        });
+        let trace = (0..32)
+            .flat_map(|k| {
+                [
+                    (k as f64 * 1e-6, "0".into()),
+                    ((k as f64 + 0.95) * 1e-6, "1".into()),
+                ]
+            })
+            .collect();
+        control.results.push(Observation {
+            kind: "tran".into(),
+            axis: vec![0.0, 31.95e-6],
+            events: BTreeMap::from([("eoc".into(), trace)]),
+            ..Default::default()
+        });
+        let check = |r: &CaseResult, variant| {
+            validate_result(
+                r,
+                Route::Interp,
+                "candidate",
+                &design,
+                variant,
+                "tran",
+                false,
+            )
+        };
+        for variant in ["full", "split"] {
+            check(&control, variant).unwrap();
+        }
+        assert!(check(&control, "ports").is_err());
+        let mut wrong = control.clone();
+        wrong.results[0].axis[1] = 32e-6;
+        check(&wrong, "ports").unwrap();
+        assert!(check(&wrong, "full").is_err());
+        wrong.results[0].axis[1] = 30.95e-6;
+        assert!(check(&wrong, "split").is_err());
+        let mut wrong = control.clone();
+        wrong.results[0].events.get_mut("eoc").unwrap()[63].0 -= 1e-12;
+        assert!(check(&wrong, "full").is_err());
+        control.results[0]
+            .events
+            .get_mut("eoc")
+            .unwrap()
+            .drain(0..2);
+        assert!(check(&control, "full").is_err());
     }
 
     #[test]

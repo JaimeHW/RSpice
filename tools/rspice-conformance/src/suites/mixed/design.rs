@@ -129,10 +129,28 @@ pub struct AnalysisEntry {
     pub extended: bool,
     #[serde(default)]
     pub checkpoint_at: Vec<f64>,
+    /// A testbench can deliberately finish before the deck's .tran stop.
+    #[serde(default)]
+    pub hdl_finish: Option<HdlFinish>,
     /// The held-digital circuit this analysis's O5 twin runs when it is not
     /// the variant's own: `o5-c15` is `oracle/<variant>.o5-c15.cir`.
     #[serde(default)]
     pub o5: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HdlFinish {
+    pub variants: Vec<String>,
+    pub time_s: f64,
+    pub rise: Option<FinishOnRise>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishOnRise {
+    pub net: String,
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -709,6 +727,22 @@ pub fn integrity(design: &Design) -> Vec<Finding> {
         kinds.insert(kind);
         if analysis.timeout_s == 0 {
             findings.push(format!("{slug}: analysis {} has no budget", analysis.id));
+        }
+        if let Some(finish) = &analysis.hdl_finish
+            && (kind != "tran"
+                || finish.variants.is_empty()
+                || finish
+                    .variants
+                    .iter()
+                    .any(|v| !analysis.variants.contains(v))
+                || finish
+                    .rise
+                    .as_ref()
+                    .is_some_and(|r| r.net.is_empty() || r.count == 0)
+                || !finish.time_s.is_finite()
+                || finish.time_s <= 0.0)
+        {
+            findings.push(format!("{slug}: invalid hdl_finish for {}", analysis.id));
         }
         if (kind == "ckpt") == analysis.checkpoint_at.is_empty() {
             findings.push(format!(
