@@ -1238,6 +1238,36 @@ pub(crate) struct PreparedRunSet {
 }
 
 impl PreparedRunSet {
+    /// The refusal of a run whose deck stops reading, for `error`, once
+    /// `point` sets its values in it: about the row that sets one, where it
+    /// is the only one, and naming the point's values where several do.
+    fn refuses_a_value(
+        &self,
+        point: &rspice_results::provenance::AnalysisResultPvtPoint,
+        error: &dyn std::fmt::Display,
+    ) -> PreparationError {
+        let mut rows = self.state.dimensions.iter().filter(|dimension| {
+            dimension.enabled
+                && matches!(
+                    dimension.kind(),
+                    RunSetDimensionKind::Parameter
+                        | RunSetDimensionKind::Source
+                        | RunSetDimensionKind::InstanceParameter
+                )
+        });
+        let row = rows.next().filter(|_| rows.next().is_none());
+        let values = point.words();
+        let message = match row {
+            Some(row) => format!("The row {} cannot run {values}: {error}", row.name),
+            None => format!("The point {values} cannot run: {error}"),
+        };
+        PreparationError::new(PreparationStage::Netlist, message).about(
+            crate::preparation::PreparationSubject::RunSet {
+                dimension_id: row.map(|row| row.id.clone()),
+            },
+        )
+    }
+
     pub(crate) fn new(
         state: RunSetState,
         corner_contract: crate::sweeps::CornerRunConfig,
@@ -1985,12 +2015,16 @@ impl PreparedRunSnapshot {
         saved_outputs::bind_decks(
             &mut parts.tasks,
             (&run_deck, &parsed_netlist),
+            parts.run_set.as_ref(),
             limits,
             task_memory_bytes,
             abort,
             progress,
         )
-        .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
+        .map_err(|error| match error.subject() {
+            Some(_) => error,
+            None => error.about(crate::preparation::PreparationSubject::Outputs),
+        })?;
         let model_bin_config = rspice_core::SimulationConfig {
             resource_limits: limits,
             temperature: rspice_core::constants::celsius_to_kelvin(

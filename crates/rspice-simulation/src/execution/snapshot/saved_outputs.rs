@@ -9,6 +9,8 @@ struct BoundDeck<'a> {
     /// The deck read for them all. `None` where the deck the run was
     /// prepared from, parsed already, is one of them.
     deck: Option<&'a TaskDeck>,
+    /// The point whose values the deck sets, where a point sets any.
+    point: Option<&'a rspice_results::provenance::AnalysisResultPvtPoint>,
     outputs: Vec<&'a mut [PreparedSavedOutput]>,
 }
 
@@ -31,6 +33,7 @@ struct BoundDeck<'a> {
 pub(super) fn bind_decks(
     tasks: &mut [PreparedTask],
     (run, parsed_netlist): (&TaskDeck, &rspice_core::Netlist),
+    run_set: Option<&PreparedRunSet>,
     limits: rspice_core::ResourceLimits,
     task_bytes: u64,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
@@ -50,7 +53,8 @@ pub(super) fn bind_decks(
             pvt_point,
             ..
         } = task;
-        let point = pvt_point.as_ref().map(|point| {
+        let at = pvt_point.as_ref();
+        let point = at.map(|point| {
             let next = points.len();
             *points.entry(point).or_insert(next)
         });
@@ -69,6 +73,7 @@ pub(super) fn bind_decks(
         let deck = *known.entry(key).or_insert_with(|| {
             decks.push(BoundDeck {
                 deck: own.filter(|own| by_value || !own.shares_text_with(run)),
+                point: at.filter(|_| !changes.is_empty()),
                 outputs: Vec::new(),
             });
             deck_points.push(Vec::new());
@@ -117,7 +122,14 @@ pub(super) fn bind_decks(
             let source = match deck.deck {
                 Some(own) => {
                     parsed = crate::netlist_preparation::parse_under(&own.text(), limits).map_err(
-                        |error| PreparationError::new(PreparationStage::Netlist, error.to_string()),
+                        |error| match (deck.point, run_set) {
+                            // The run's own deck reads: a value the point
+                            // sets is what this one cannot.
+                            (Some(point), Some(run_set)) => run_set.refuses_a_value(point, &error),
+                            _ => {
+                                PreparationError::new(PreparationStage::Netlist, error.to_string())
+                            }
+                        },
                     )?;
                     &parsed
                 }

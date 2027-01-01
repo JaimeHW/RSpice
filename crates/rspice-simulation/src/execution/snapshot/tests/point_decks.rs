@@ -342,3 +342,45 @@ fn an_output_of_a_port_reads_the_net_it_is_on_at_each_point() {
         [first, second]
     );
 }
+
+/// A deck that stops reading once a row's value is in it stops the run on
+/// that row, not on the outputs, which are read from it.
+#[test]
+fn a_value_that_breaks_the_deck_is_refused_on_its_row() {
+    use crate::preparation::PreparationSubject;
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let mut run = parts();
+    run.executable_netlist = "a load\n.param MODE=0\nV1 first 0 1\nR1 first 0 1k\n\
+         .if (MODE == 1)\nR2 first\n.endif\n.op\n.end\n"
+        .to_owned();
+    let output = SavedOutput::new(
+        "first",
+        "V(first)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+    let mut op = prepared("op", "DC Operating Point", task());
+    let contract = PreparedSavedOutput::prepare(&output, op.instance_id, &op.task.spec)
+        .expect("the output prepares")
+        .expect("it applies to an operating point");
+    op = op.with_saved_output_contracts(vec![contract]);
+    run.tasks = vec![op];
+    let run_set = global_parameter_run_set("MODE", &["0", "1"]);
+    let row = run_set
+        .state
+        .enabled_dimensions()
+        .next()
+        .expect("the run set has its row")
+        .clone();
+    run.run_set = Some(run_set);
+
+    let error = PreparedRunSnapshot::new(run).expect_err("the second point's deck does not read");
+    assert_eq!(
+        error.subject(),
+        Some(&PreparationSubject::RunSet {
+            dimension_id: Some(row.id.clone()),
+        })
+    );
+    assert!(error.message().contains(&row.name), "{}", error.message());
+}
