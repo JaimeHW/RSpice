@@ -51,6 +51,7 @@ fn transient_convergence_survives_worker_round_trip() {
             WorkerSimulationResult::try_from(result).unwrap(),
         )),
         hdl_run_files: None,
+        trial_draws: None,
     };
     let transport = WorkerResponseTransport::from_response(response).unwrap();
     let json = serde_json::to_string(&transport.response).unwrap();
@@ -1201,6 +1202,7 @@ fn monte_carlo_mean_confidence_survives_worker_transport_and_rejects_wrong_popul
             variables: vec![WorkerMonteCarloVariable::from(variables[0].clone())],
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
     assert!(
         WorkerResponseTransport::from_response(response)
@@ -1222,6 +1224,7 @@ fn monte_carlo_mean_confidence_survives_worker_transport_and_rejects_wrong_popul
             variables: vec![worker],
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
     assert!(
         WorkerResponseTransport::from_response(response)

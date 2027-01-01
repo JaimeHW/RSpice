@@ -544,8 +544,8 @@ impl SimulationRunner {
 
     /// What the last task drew, quantity by quantity, from the statistics
     /// its circuit states, leaving none for the next: what a Monte Carlo
-    /// trial varied. Read it with the task's result; a task run in the
-    /// browser worker records none.
+    /// trial varied, here or in the browser worker. Read it with the task's
+    /// result.
     pub fn take_trial_draws(&self) -> rspice_core::statistical_draws::TrialDraws {
         self.draws.take()
     }
@@ -847,6 +847,7 @@ impl SimulationRunner {
                     transient_checkpoint_log: Arc::clone(&self.transient_checkpoint_log),
                     backends: self.backends.clone(),
                     hdl_run_files: self.hdl_run_files.clone(),
+                    draws: self.draws.clone(),
                 },
             )?;
         }

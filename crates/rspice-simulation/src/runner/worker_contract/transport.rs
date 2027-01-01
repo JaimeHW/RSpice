@@ -242,6 +242,9 @@ pub(crate) struct WorkerResponseTransportMetadata {
     /// The run's file record as the request's analyses left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdl_run_files: Option<rspice_core::config::HdlRunFiles>,
+    /// What the request drew from its circuit's statistics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_draws: Option<rspice_core::statistical_draws::TrialDraws>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1310,6 +1313,7 @@ mod hb_state_contract_tests {
             id: 879,
             outcome: WorkerOutcome::Success(Box::new(result(point.clone()))),
             hdl_run_files: None,
+            trial_draws: None,
         };
         let native: WorkerResponse =
             serde_json::from_value(serde_json::to_value(&response).unwrap()).unwrap();

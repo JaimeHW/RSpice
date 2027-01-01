@@ -497,6 +497,7 @@ fn run_decoded_worker_request(
     let progress = Arc::new(Mutex::new(SimulationProgress::default()));
     let abort_flag = Arc::new(AtomicBool::new(false));
     let backends = rspice_core::backends::BackendRecorder::new();
+    let draws = rspice_core::statistical_draws::DrawRecorder::new();
     let response = WorkerResponse::from_result_for_transfer(
         id,
         super::super::run_simulation_thread_with_progress_observer(
@@ -515,13 +516,15 @@ fn run_decoded_worker_request(
                         .sealed_by(emit_worker_engine_log_seal),
                 ),
                 backends: Some(backends.clone()),
+                draws: Some(draws.clone()),
                 transient_states: Some(transient_states),
                 hdl_run_files: Some(hdl_run_files.clone()),
                 ..Default::default()
             },
         ),
     )
-    .with_hdl_run_files(hdl_run_files);
+    .with_hdl_run_files(hdl_run_files)
+    .with_trial_draws(draws.take());
     // Before the result, which the page takes as the end of the run.
     post_worker_stream(
         id,
@@ -980,6 +983,7 @@ pub(crate) fn worker_response_transport_value(
                 )),
                 backends: response.backends,
                 hdl_run_files: response.hdl_run_files,
+                trial_draws: response.trial_draws,
             },
             js_sys::Array::new(),
         ),

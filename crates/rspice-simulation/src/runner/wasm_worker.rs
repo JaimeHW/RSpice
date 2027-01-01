@@ -133,6 +133,8 @@ mod browser {
         /// The run's file record, which takes back the copy the request's
         /// answer carries.
         active_hdl_run_files: Option<rspice_core::config::HdlRunFiles>,
+        /// Where what the running request drew is recorded, from its answer.
+        active_draws: Option<rspice_core::statistical_draws::DrawRecorder>,
         pending_result: Option<Result<SimulationResult, SimulationError>>,
     }
 
@@ -378,6 +380,7 @@ mod browser {
         pub(crate) transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
         pub(crate) backends: rspice_core::backends::BackendRecorder,
         pub(crate) hdl_run_files: rspice_core::config::HdlRunFiles,
+        pub(crate) draws: rspice_core::statistical_draws::DrawRecorder,
     }
 
     pub(crate) fn start_worker_request(
@@ -397,6 +400,7 @@ mod browser {
             transient_checkpoint_log,
             backends,
             hdl_run_files,
+            draws,
         } = channels;
         if handle.is_running() || handle.has_unpolled_result() {
             return Err(SimulationError::AlreadyRunning);
@@ -425,6 +429,7 @@ mod browser {
             ));
             state.active_backends = Some(backends);
             state.active_hdl_run_files = Some(hdl_run_files);
+            state.active_draws = Some(draws);
             state.pending_result = None;
         }
 
@@ -621,8 +626,14 @@ mod browser {
             .or_else(|_| Reflect::get(data, &JsValue::from_str("result")));
 
         let result = match response {
-            Ok(value) => worker_response_from_value(value).and_then(|(response, backends)| {
+            Ok(value) => worker_response_from_value(value).and_then(|(mut response, backends)| {
                 validate_worker_response_id(id, &response)?;
+                if let (Some(recorder), Some(drawn)) = (
+                    state.borrow_mut().active_draws.take(),
+                    response.trial_draws.take(),
+                ) {
+                    recorder.add(drawn);
+                }
                 if let (Some(recorder), Some(backends)) =
                     (state.borrow_mut().active_backends.take(), backends)
                 {

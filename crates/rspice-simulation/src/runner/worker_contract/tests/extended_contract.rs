@@ -9,6 +9,7 @@ fn worker_response_id_validation_rejects_outer_inner_mismatch() {
         id: 31,
         outcome: WorkerOutcome::Failure(WorkerSimulationError::Aborted),
         hdl_run_files: None,
+        trial_draws: None,
     };
 
     validate_worker_response_id(31, &response).expect("matching ids are valid");

@@ -383,6 +383,39 @@ fn a_transient_sends_its_time_axis_once_and_every_waveform_reads_it_back() {
     assert_eq!(transport.into_response().expect("decodes"), response);
 }
 
+/// What a trial drew in the worker is what the page's runner records for it.
+#[test]
+fn a_trial_solved_in_the_worker_brings_back_what_it_drew() {
+    use rspice_core::statistical_draws::DrawRecorder;
+    let deck = "Trial\n.param r={agauss(1k,50,1)}\nV1 in 0 1\nR1 in out {r}\nR2 out 0 1k\n.end\n";
+    let drawn = DrawRecorder::new();
+    {
+        let _recording = drawn.install();
+        let options = rspice_core::netlist::NetlistParseOptions {
+            statistical_mode: rspice_core::netlist::StatisticalParamMode::Sample,
+            ..Default::default()
+        };
+        rspice_core::Netlist::parse_with_options(deck, options).expect("the trial's deck reads");
+    }
+    let drawn = drawn.take();
+    assert_eq!(drawn.draws.len(), 1, "{drawn:?}");
+
+    let response = WorkerResponse::from_result_for_transfer(3, Err(SimulationError::Aborted))
+        .with_trial_draws(drawn.clone());
+    let sent = WorkerResponseTransport::from_response_with_backends(response, None).unwrap();
+    let metadata = serde_json::to_string(&sent.response).unwrap();
+    let (answer, _) = WorkerResponseTransport {
+        protocol: WORKER_RESPONSE_TRANSPORT_PROTOCOL,
+        response: serde_json::from_str(&metadata).unwrap(),
+        buffers: sent.buffers,
+    }
+    .into_response_and_backends()
+    .unwrap();
+    let page = DrawRecorder::new();
+    page.add(answer.trial_draws.expect("the draws travel"));
+    assert_eq!(page.take(), drawn);
+}
+
 /// The worker's answer names the code that ran its request, and the host
 /// reads it back with the result; an answer that built no circuit names none.
 #[test]
@@ -1789,6 +1822,7 @@ fn response_with_measurement(measurement: WorkerMeasurement) -> WorkerResponse {
             events: WorkerEventHistory::default(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     }
 }
 
@@ -2170,6 +2204,7 @@ fn worker_transport_extracts_transient_waveform_buffers() {
             events: WorkerEventHistory::default(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
 
     let transport = WorkerResponseTransport::from_response(response.clone()).unwrap();
@@ -2228,6 +2263,7 @@ fn worker_transport_retains_monte_carlo_seed_and_samples() {
             }],
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
 
     let transport = WorkerResponseTransport::from_response(response.clone()).unwrap();
@@ -2258,6 +2294,7 @@ fn worker_transport_round_trips_ac_and_noise_buffers() {
             measurements: Vec::new(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
     let ac_transport = WorkerResponseTransport::from_response(ac.clone()).unwrap();
     // Frequencies (also the waveform's x values), y and the imaginary part.
@@ -2280,6 +2317,7 @@ fn worker_transport_round_trips_ac_and_noise_buffers() {
             measurements: Vec::new(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
     let noise_transport = WorkerResponseTransport::from_response(noise.clone()).unwrap();
     assert_eq!(noise_transport.buffers.len(), 6);
@@ -2303,6 +2341,7 @@ fn worker_transport_retains_and_validates_resolved_port_references() {
                 reference_impedances_ohm: Some(references.clone()),
             })),
             hdl_run_files: None,
+            trial_draws: None,
         };
         let mut transport = WorkerResponseTransport::from_response(response.clone()).unwrap();
         assert_eq!(transport.buffers.last(), Some(&references));
@@ -2336,6 +2375,7 @@ fn worker_transport_retains_and_validates_resolved_port_references() {
                 reference_impedances_ohm: Some(references),
             })),
             hdl_run_files: None,
+            trial_draws: None,
         };
         assert!(
             WorkerResponseTransport::from_response(response)
@@ -2394,6 +2434,7 @@ fn sp_noise_request_executes_and_retains_physical_results_through_worker_transpo
                     WorkerSimulationResult::try_from(result).unwrap(),
                 )),
                 hdl_run_files: None,
+                trial_draws: None,
             };
             if do_noise {
                 for temperature in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -2516,6 +2557,7 @@ fn worker_transport_round_trips_hb_display_and_retained_state() {
             operating_point: retained_hb_operating_point(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
     let transport = WorkerResponseTransport::from_response(response.clone()).unwrap();
     assert_eq!(transport.buffers.len(), 7);
@@ -2596,6 +2638,7 @@ fn worker_transport_rejects_missing_or_mismatched_buffers() {
             events: WorkerEventHistory::default(),
         })),
         hdl_run_files: None,
+        trial_draws: None,
     };
 
     let mut missing = WorkerResponseTransport::from_response(response.clone()).unwrap();
@@ -2640,6 +2683,7 @@ fn worker_transport_validates_complex_waveform_shape() {
             }),
             backends: Default::default(),
             hdl_run_files: None,
+            trial_draws: None,
         },
         buffers: vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.2, 0.4], vec![0.1]],
     };
@@ -2672,6 +2716,7 @@ fn worker_transport_validates_complex_waveform_shape() {
             }),
             backends: Default::default(),
             hdl_run_files: None,
+            trial_draws: None,
         },
         buffers: vec![
             vec![0.0, 1.0],
@@ -2737,6 +2782,7 @@ fn weighted_optimization_components_survive_transfer_and_reject_corruption() {
             WorkerSimulationResult::try_from(result).unwrap(),
         )),
         hdl_run_files: None,
+        trial_draws: None,
     };
     let transport = WorkerResponseTransport::from_response(response.clone()).unwrap();
     let json = serde_json::to_string(&transport.response).unwrap();

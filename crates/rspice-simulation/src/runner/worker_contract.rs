@@ -463,6 +463,10 @@ pub(crate) struct WorkerResponse {
     /// runner takes back for the run's next task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdl_run_files: Option<rspice_core::config::HdlRunFiles>,
+    /// What the request's circuit drew from its statistics, which the runner
+    /// records as a trial solved here; absent where it drew nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_draws: Option<rspice_core::statistical_draws::TrialDraws>,
 }
 
 impl WorkerResponse {
@@ -475,7 +479,18 @@ impl WorkerResponse {
             id,
             outcome: worker_transfer_outcome_from_result(result),
             hdl_run_files: None,
+            trial_draws: None,
         }
+    }
+
+    /// The response, carrying what the request drew.
+    #[cfg(any(feature = "browser-worker", test))]
+    pub(crate) fn with_trial_draws(
+        mut self,
+        drawn: rspice_core::statistical_draws::TrialDraws,
+    ) -> Self {
+        self.trial_draws = (!drawn.draws.is_empty() || drawn.unattributed != 0).then_some(drawn);
+        self
     }
 
     /// The response, carrying the run's file record as the request left it.

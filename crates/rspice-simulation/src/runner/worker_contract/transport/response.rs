@@ -22,6 +22,7 @@ impl WorkerResponseTransport {
             outcome: WorkerOutcomeTransport::from_outcome(response.outcome, &mut buffers)?,
             backends,
             hdl_run_files: response.hdl_run_files,
+            trial_draws: response.trial_draws,
         };
         Ok(Self {
             protocol: WORKER_RESPONSE_TRANSPORT_PROTOCOL,
@@ -59,6 +60,7 @@ impl WorkerResponseTransport {
             id: self.response.id,
             outcome: self.response.outcome.into_outcome(&self.buffers)?,
             hdl_run_files: self.response.hdl_run_files,
+            trial_draws: self.response.trial_draws,
         };
         validate_worker_response_before_transport(&response)?;
         Ok((response, backends))
