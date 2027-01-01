@@ -39,6 +39,9 @@ pub(crate) struct Campaign {
     passing: Vec<bool>,
     /// Whether each trial left any of its specifications without a value.
     unfinished: Vec<bool>,
+    /// Whether its trials gave every one of its specifications one value at
+    /// each point.
+    identical: bool,
     /// The points its trials ran at, when more than one; one `None`
     /// otherwise.
     shown_points: Vec<Option<usize>>,
@@ -75,7 +78,8 @@ impl Campaign {
         Some(YieldCount {
             passing,
             total: trials.len(),
-            interval: rspice_results::population::wilson_interval(passing, trials.len()),
+            interval: rspice_results::population::wilson_interval(passing, trials.len())
+                .filter(|_| !self.identical),
         })
     }
 }
@@ -114,6 +118,7 @@ pub(crate) fn campaigns(sheet: &Sheet) -> Vec<Campaign> {
                 judged: false,
                 passing: vec![true; trials.len()],
                 unfinished: vec![false; trials.len()],
+                identical: true,
                 shown_points: Vec::new(),
                 trials,
             }),
@@ -131,6 +136,7 @@ pub(crate) fn campaigns(sheet: &Sheet) -> Vec<Campaign> {
             };
             let judged = statistics.yield_count.is_some();
             campaign.judged |= judged;
+            campaign.identical &= statistics.identical;
             for (at, trial) in statistics.trials.iter().enumerate() {
                 if judged && !trial.passing {
                     campaign.passing[at] = false;
@@ -158,6 +164,8 @@ pub(crate) struct Facts {
     pub(crate) failing: Vec<usize>,
     /// How many trials gave no value.
     pub(crate) no_value: usize,
+    /// Whether the trials gave one value.
+    pub(crate) identical: bool,
 }
 
 /// What the views read of a sheet that takes a pass over every trial: its
@@ -175,6 +183,10 @@ pub(crate) struct Digest {
     /// Whether each row's values span decades, by its place in the sheet.
     log: Vec<bool>,
     facts: HashMap<(usize, Option<usize>), Facts>,
+    /// Whether the trials gave every specification one value at each point.
+    pub(crate) identical: bool,
+    /// Whether the run recorded a value its trials drew.
+    drew: bool,
 }
 
 impl Digest {
@@ -216,12 +228,19 @@ impl Digest {
                         distribution: row_distribution(row, &shown, log[index]).map(Arc::new),
                         failing: shown.failing(),
                         no_value: no_value(&shown),
+                        identical: statistics
+                            .per_point
+                            .iter()
+                            .find(|here| here.point == point)
+                            .map_or(statistics.identical, |here| here.identical),
                     },
                 );
             }
         }
         Self {
             stamp: 0,
+            identical: !campaigns.is_empty() && campaigns.iter().all(|campaign| campaign.identical),
+            drew: false,
             campaigns,
             unfinished,
             log,
@@ -234,6 +253,17 @@ impl Digest {
         self.log.get(row).copied().unwrap_or(false)
     }
 
+    /// What stands in place of a confidence, a capability and a normality
+    /// for trials that gave one value: trials that are all alike are one
+    /// trial, however many ran.
+    pub(crate) fn identical_words(&self) -> &'static str {
+        if self.identical && !self.drew {
+            "All trials are identical: nothing was varied"
+        } else {
+            "Every trial gave the same value"
+        }
+    }
+
     /// Row `row`'s trials at `point`, or every one of its trials for
     /// `None`; `None` where none ran.
     pub(crate) fn facts(&self, row: usize, point: Option<usize>) -> Option<&Facts> {
@@ -241,11 +271,15 @@ impl Digest {
     }
 }
 
-/// The digest of the sheet at `revision`, kept in `ctx`'s memory while the
-/// sheet stays the same. The revision is its model's own count, which
+/// The digest of the sheet at `revision`, judged of `run`, kept in `ctx`'s
+/// memory while the sheet stays the same. The revision is its model's own count, which
 /// another project's sheet can share, so the key also reads what each row
 /// states: a digest is never another sheet's.
-pub(crate) fn digest(ctx: &egui::Context, sheet: &Sheet, revision: u64) -> Arc<Digest> {
+pub(crate) fn digest(
+    ctx: &egui::Context,
+    (sheet, revision): (&Sheet, u64),
+    run: Option<&crate::state::SimulationRun>,
+) -> Arc<Digest> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (revision, sheet.rows.len(), sheet.points.len()).hash(&mut hasher);
@@ -270,10 +304,17 @@ pub(crate) fn digest(ctx: &egui::Context, sheet: &Sheet, revision: u64) -> Arc<D
     {
         return digest;
     }
-    let digest = Arc::new(Digest {
+    let mut digest = Digest {
         stamp: key,
         ..Digest::of(sheet)
-    });
+    };
+    digest.drew = digest.identical
+        && run.is_some_and(|run| {
+            run.analyses
+                .iter()
+                .any(|analysis| analysis.monte_carlo_draws.is_some())
+        });
+    let digest = Arc::new(digest);
     ctx.data_mut(|data| data.insert_temp(id, (key, Arc::clone(&digest))));
     digest
 }
@@ -701,7 +742,14 @@ pub(crate) fn run_joint(sheet: &Sheet) -> Option<YieldCount> {
         Some(JointYield::Counted { passing, total, .. }) if total > 0 => Some(YieldCount {
             passing,
             total,
-            interval: rspice_results::population::wilson_interval(passing, total),
+            interval: rspice_results::population::wilson_interval(passing, total).filter(|_| {
+                !sheet
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.statistics.as_ref())
+                    .filter(|statistics| statistics.yield_count.is_some())
+                    .all(|statistics| statistics.identical)
+            }),
         }),
         _ => None,
     }

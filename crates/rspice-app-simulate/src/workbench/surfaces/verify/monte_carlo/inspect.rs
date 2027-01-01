@@ -183,7 +183,13 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .map(|run| crate::workbench::docks::inspector::compact_readout(run.elapsed_time, "s"));
     let sheet = cx.model.simulation.verification_sheet();
     let revision = cx.model.simulation.verification_revision();
-    let digest = sheet.map(|sheet| super::model::digest(ui.ctx(), sheet, revision));
+    let digest = sheet.map(|sheet| {
+        super::model::digest(
+            ui.ctx(),
+            (sheet, revision),
+            cx.model.simulation.active_run(),
+        )
+    });
     let asked = match sheet.zip(digest.as_deref()).and_then(|(sheet, digest)| {
         Some((
             sheet,
@@ -663,14 +669,22 @@ fn specification(
         let _ = property_row_toned(ui, "No value", &words, failing_ink);
     }
 
-    // How the yield, mean or spread settled as the trials added up.
-    against_trial_count(
-        ui,
-        (model, digest),
-        (index, row, point),
-        session,
-        &mut asked,
-    );
+    if digest
+        .facts(index, point)
+        .is_some_and(|facts| facts.identical)
+    {
+        let words = format!("{}.", digest.identical_words());
+        rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, &words);
+    } else {
+        // How the yield, mean or spread settled as the trials added up.
+        against_trial_count(
+            ui,
+            (model, digest),
+            (index, row, point),
+            session,
+            &mut asked,
+        );
+    }
 
     // The other specifications that move with it.
     if !partners.is_empty() {

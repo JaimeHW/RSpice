@@ -1508,8 +1508,8 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
         Col::Yield => row
             .statistics
             .as_ref()
-            .and_then(|statistics| statistics.yield_count)
-            .map_or_else(Cell::absent, |count| {
+            .and_then(|statistics| Some((statistics.yield_count?, statistics.identical)))
+            .map_or_else(Cell::absent, |(count, identical)| {
                 let percent = count.percent();
                 let shown = rspice_results::number_format::yield_to_digits(percent, 3);
                 let cell = Cell::runs(number_runs(format!("{shown:.1} %")))
@@ -1517,6 +1517,11 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
                 match count.interval {
                     Some((low, high)) => cell.hint(format!(
                         "{} of {} trials hold \u{b7} 95 % interval {low:.1} % \u{2026} {high:.1} %",
+                        grouped_count(count.passing),
+                        grouped_count(count.total)
+                    )),
+                    None if identical => cell.hint(format!(
+                        "{} of {} trials hold \u{b7} every trial gave the same value",
                         grouped_count(count.passing),
                         grouped_count(count.total)
                     )),

@@ -106,8 +106,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             if let Some(quantity) = shown.quantity(key) {
                 let digest = super::super::model::digest(
                     ui.ctx(),
-                    sheet,
-                    cx.model.simulation.verification_revision(),
+                    (sheet, cx.model.simulation.verification_revision()),
+                    cx.model.simulation.active_run(),
                 );
                 let log = digest.log(shown.inputs.rows[specification]);
                 chosen_quantity(ui, (sheet, shown), (specification, row, log), quantity);

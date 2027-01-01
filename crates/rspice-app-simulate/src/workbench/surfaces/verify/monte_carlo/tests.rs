@@ -154,6 +154,48 @@ fn words(summary: &Summary) -> &str {
     &summary.text
 }
 
+/// Trials that all gave one value are one trial run again: the toolbar says
+/// that nothing was varied in place of an interval, in every form but the
+/// shortest two, and the specification has no interval, no capability and
+/// no normality.
+#[test]
+fn trials_that_are_all_one_say_that_nothing_was_varied() {
+    let same = (0..10)
+        .map(|_| vec![("gain", "dB", Some(40.1)), ("idd", "A", Some(1.1e-3))])
+        .collect();
+    let harness = seeded(vec![(None, same)], ten_trial_limits());
+    let sheet = sheet(&harness);
+    let digest = Digest::of(sheet);
+    let summary = monte_carlo_summary((sheet, &digest), &MonteCarloSpecificationGate::NotGated);
+    assert_eq!(
+        words(&summary),
+        "Joint yield 100.0 % (10 of 10 trials) \u{b7} all trials are identical: \
+         nothing was varied"
+    );
+    assert!(words(&summary.shorter[2]).contains("nothing was varied"));
+    let facts = digest.facts(0, None).expect("the trials of the gain");
+    assert!(facts.identical && facts.stats.cpk.is_none());
+    assert_eq!(facts.yield_count.expect("a limit").interval, None);
+
+    // One specification whose trials differ, and the run varied something.
+    let mixed = (0..10)
+        .map(|trial| {
+            vec![
+                ("gain", "dB", Some(41.0 + 0.1 * f64::from(trial))),
+                ("idd", "A", Some(1.1e-3)),
+            ]
+        })
+        .collect();
+    let harness = seeded(vec![(None, mixed)], ten_trial_limits());
+    let sheet = self::sheet(&harness);
+    let digest = Digest::of(sheet);
+    let summary = monte_carlo_summary((sheet, &digest), &MonteCarloSpecificationGate::NotGated);
+    assert!(words(&summary).contains("95 % CI"), "{}", words(&summary));
+    assert!(!digest.facts(0, None).expect("the gain").identical);
+    assert!(digest.facts(1, None).expect("the current").identical);
+    assert_eq!(digest.identical_words(), "Every trial gave the same value");
+}
+
 /// The toolbar states the joint yield with how many trials pass, then the
 /// interval, and how the gate judges each specification's own yield;
 /// figures bright among muted words. A row too narrow drops the interval

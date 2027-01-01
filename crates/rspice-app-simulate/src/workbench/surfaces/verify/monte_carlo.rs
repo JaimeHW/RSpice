@@ -364,9 +364,16 @@ pub(super) fn monte_carlo_summary(
             (model::unfinished_words(count), SummaryInk::Failing),
         ],
     };
-    let stopped = sheet.summary.points_ran.map_or_else(Vec::new, |points| {
+    let mut stopped = sheet.summary.points_ran.map_or_else(Vec::new, |points| {
         vec![words(" \u{00b7} "), figure(points.words())]
     });
+    // Trials that are all alike are one trial: said as long as their count
+    // is, which would read as that many trials passing.
+    if digest.identical {
+        let said = digest.identical_words();
+        stopped.push(words(" \u{00b7} "));
+        stopped.push(figure(said[..1].to_lowercase() + &said[1..]));
+    }
     let problem = (!failing.is_empty()).then_some(Problem::Failure);
     let form = |parts: &[&Vec<(String, SummaryInk)>]| {
         Summary::in_runs(
@@ -768,7 +775,13 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let gate = monte_carlo_gate(cx.model);
     let sheet = cx.model.simulation.verification_sheet();
     let revision = cx.model.simulation.verification_revision();
-    let digest = sheet.map(|sheet| model::digest(ui.ctx(), sheet, revision));
+    let digest = sheet.map(|sheet| {
+        model::digest(
+            ui.ctx(),
+            (sheet, revision),
+            cx.model.simulation.active_run(),
+        )
+    });
     let campaigns: &[model::Campaign] = digest.as_ref().map_or(&[], |digest| &digest.campaigns);
     let view = cx.state.verification.monte_carlo_view;
     let sets = sheet.map_or_else(Vec::new, |sheet| trial_sets(cx.model, sheet, campaigns));

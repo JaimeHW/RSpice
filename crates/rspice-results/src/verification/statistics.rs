@@ -75,6 +75,16 @@ impl YieldCount {
         }
     }
 
+    /// The count over trials that are one trial run again when `identical`,
+    /// whose number then says nothing of how well the yield is known.
+    fn over(identical: bool, passing: usize, total: usize) -> Self {
+        let mut count = Self::new(passing, total);
+        if identical {
+            count.interval = None;
+        }
+        count
+    }
+
     /// The yield in percent.
     #[must_use]
     pub fn percent(&self) -> f64 {
@@ -89,6 +99,8 @@ pub struct PointStatistics {
     pub trials: usize,
     pub yield_count: Option<YieldCount>,
     pub distribution: DistributionStats,
+    /// Whether every trial here gave one value.
+    pub identical: bool,
 }
 
 /// Every Monte Carlo trial that answered one specification.
@@ -112,6 +124,10 @@ pub struct Statistics {
     /// Statistics at each point, in point order, when trials ran at more
     /// than one; empty otherwise.
     pub per_point: Vec<PointStatistics>,
+    /// Whether the trials gave one value at each point they ran at: nothing
+    /// that reaches this specification varied, and the yield states no
+    /// interval.
+    pub identical: bool,
 }
 
 impl Statistics {
@@ -195,27 +211,43 @@ pub(super) fn row_statistics(
                     .filter(|trial| trial.point == point)
                     .collect::<Vec<_>>();
                 let passing = here.iter().filter(|trial| trial.passing).count();
+                let identical = gave_one_value(here.iter().copied());
                 PointStatistics {
                     point,
                     trials: here.len(),
-                    yield_count: limits.map(|_| YieldCount::new(passing, here.len())),
+                    yield_count: limits.map(|_| YieldCount::over(identical, passing, here.len())),
                     distribution: distribution(here.iter().copied(), &spec),
+                    identical,
                 }
             })
-            .collect()
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
+    };
+    let identical = if per_point.is_empty() {
+        gave_one_value(trials.iter())
+    } else {
+        per_point.iter().all(|here| here.identical)
     };
     Some(Statistics {
         yield_count: limits
             .filter(|_| count.total > 0)
-            .map(|_| YieldCount::new(count.passing, count.total)),
+            .map(|_| YieldCount::over(identical, count.passing, count.total)),
+        identical,
         planned: count.planned,
         distribution: distribution(trials.iter(), &spec),
         draws: joined(&trials).len(),
         trials,
         per_point,
     })
+}
+
+/// Whether `trials` are two or more and each gave the same value.
+fn gave_one_value<'a>(trials: impl Iterator<Item = &'a Trial>) -> bool {
+    let Some(values) = trials.map(|trial| trial.value).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    values.len() > 1 && !crate::population_statistics::has_spread(&values)
 }
 
 /// One trial of a row, once: its places in the row's trials, and the points

@@ -93,6 +93,12 @@ pub(in super::super) fn yield_meter(
     }
 }
 
+/// The cell of a confidence or a capability that trials giving one value do
+/// not have, with `said` on hover.
+fn identical_cell(said: &str) -> Cell {
+    Cell::number("\u{2014}").hint(format!("{said}."))
+}
+
 /// A Wilson interval as its column states it: `80–97 %`, whole percent
 /// across a wide one.
 fn interval_cell(count: Option<YieldCount>) -> Cell {
@@ -179,7 +185,9 @@ fn row_cells(
             Cell::empty()
         }
     };
-    let cpk = if log {
+    let cpk = if shown.identical {
+        identical_cell(digest.identical_words())
+    } else if log {
         Cell::number("\u{2014}")
             .hint("Its values span decades, where a normal capability does not apply.")
     } else {
@@ -204,7 +212,11 @@ fn row_cells(
             shown.trials,
         ),
         yield_meter(shown.yield_count, gate),
-        interval_cell(shown.yield_count),
+        if shown.identical && shown.yield_count.is_some() {
+            identical_cell(digest.identical_words())
+        } else {
+            interval_cell(shown.yield_count)
+        },
         stat(shown.stats.mean),
         stat(shown.stats.std_dev),
         cpk,
