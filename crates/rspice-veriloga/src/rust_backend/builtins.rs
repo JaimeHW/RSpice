@@ -2181,7 +2181,36 @@ mod tests {
             source_digest: "fixture".to_string(),
             source_identity: "00".repeat(32),
             accepted_state_shape_identity: [0; 32],
+            has_integration_controls: false,
         }
+    }
+
+    #[test]
+    fn fresh_registry_dispatches_only_explicit_integration_controls() {
+        let root = temporary_registry_root("integration-bound");
+        let mut devices = [
+            generated_device_fixture("plain", "plain"),
+            generated_device_fixture("bounded", "bounded"),
+        ];
+        for enabled in [false, true] {
+            devices[1].has_integration_controls = enabled;
+            let packages = generated_model_packages(&devices);
+            write_registry(&root, &devices, &packages).unwrap();
+            let source = fs::read_to_string(root.join("src").join("registry.rs")).unwrap();
+            assert!(source.contains("pub fn integration_truncation_limit("));
+            assert_eq!(
+                source.contains("HAS_INTEGRATION_CONTROLS: bool = cfg!(any())"),
+                !enabled
+            );
+            assert_eq!(
+                source.contains("Self::Device1(device) => device.integration_truncation_limit()"),
+                enabled
+            );
+            assert!(
+                !source.contains("Self::Device0(device) => device.integration_truncation_limit()")
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn kernel_report(name: &str, regions: &[(&str, u64)]) -> GeneratedKernelStructureReport {
@@ -3152,6 +3181,30 @@ fn write_registry(
         }
         out.push_str("            Self::__NonExhaustive(value) => match *value {},\n");
         out.push_str("        }\n");
+    }
+    out.push_str("    }\n\n");
+    let controlled: Vec<_> = feature_names
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| devices[*index].has_integration_controls)
+        .collect();
+    out.push_str("    pub const HAS_INTEGRATION_CONTROLS: bool = cfg!(any(");
+    for (_, feature) in &controlled {
+        write!(out, "feature = {feature:?},")?;
+    }
+    out.push_str("));\n\n");
+    out.push_str("    pub fn integration_truncation_limit(&self) -> Option<rspice_veriloga_runtime::IntegrationBound> {\n");
+    if controlled.is_empty() {
+        out.push_str("        None\n");
+    } else {
+        out.push_str("        match self {\n");
+        for (index, feature) in controlled {
+            writeln!(
+                out,
+                "            #[cfg(feature = {feature:?})]\n            Self::Device{index}(device) => device.integration_truncation_limit(),"
+            )?;
+        }
+        out.push_str("            _ => None,\n        }\n");
     }
     out.push_str("    }\n\n");
     out.push_str(

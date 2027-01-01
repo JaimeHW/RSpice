@@ -100,6 +100,7 @@ fn generated_artifact_format_is_available_without_the_emitter() {
         source_digest: "source-digest".into(),
         source_identity: "source-identity".into(),
         accepted_state_shape_identity: [42; 32],
+        has_integration_controls: true,
     };
     let encoded = serde_json::to_vec(&artifact).unwrap();
     let decoded: GeneratedRustDevice = serde_json::from_slice(&encoded).unwrap();

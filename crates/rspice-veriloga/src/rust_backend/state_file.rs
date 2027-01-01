@@ -49,6 +49,7 @@ pub(super) fn generate_mod_file() -> String {
 #[derive(Debug, Clone)]
 pub(super) struct StateFileExtensions {
     pub idtmod_state_count: usize,
+    pub integration_abstols: Vec<ExprId>,
     /// Why harmonic balance cannot sample the model's residual, or `None`
     /// when the generator proved it `F(x) + dQ(x)/dt`.
     pub harmonic_balance_refusal: Option<String>,
@@ -106,6 +107,7 @@ impl Default for StateFileExtensions {
     fn default() -> Self {
         Self {
             idtmod_state_count: 0,
+            integration_abstols: Vec::new(),
             harmonic_balance_refusal: Some("the generator did not decide it".to_owned()),
             harmonic_balance_periodic_sites: Vec::new(),
             uses_cross_event_state: false,
@@ -718,6 +720,9 @@ impl Default for ParameterContext {
     if has_equation_abstols {
         out.push_str("        instance.equation_abstols = Self::resolve_equation_abstols(&instance.params)?;\n");
     }
+    if !extensions.integration_abstols.is_empty() {
+        out.push_str("        instance.integration_abstols = Self::resolve_integration_abstols(&instance.params)?;\n");
+    }
     out.push_str(&extensions.after_new);
     out.push_str("        Ok(instance)\n");
     out.push_str("    }\n\n");
@@ -1244,7 +1249,15 @@ impl Default for ParameterContext {
     if has_equation_abstols {
         out.push_str("        let equation_abstols = Self::resolve_equation_abstols(&params)?;\n");
     }
+    if !extensions.integration_abstols.is_empty() {
+        out.push_str(
+            "        let integration_abstols = Self::resolve_integration_abstols(&params)?;\n",
+        );
+    }
     out.push_str("        self.commit_parameter_state(params, model_params, param_given, model_param_given);\n");
+    if !extensions.integration_abstols.is_empty() {
+        out.push_str("        self.integration_abstols = integration_abstols;\n");
+    }
     if has_equation_abstols {
         out.push_str("        self.equation_abstols = equation_abstols;\n");
     }
@@ -1382,6 +1395,9 @@ impl Default for ParameterContext {
         "    /// Validate the complete parameter vector after finalizing dependent defaults.\n",
     );
     out.push_str("    pub fn validate_parameters(&self) -> Result<(), String> {\n");
+    if !extensions.integration_abstols.is_empty() {
+        out.push_str("        Self::resolve_integration_abstols(self.params.as_ref())?;\n");
+    }
     if has_equation_abstols {
         out.push_str("        Self::resolve_equation_abstols(self.params.as_ref())?;\n");
     }
@@ -1416,6 +1432,14 @@ impl Default for ParameterContext {
     out.push_str("    }\n\n");
     emit_parameter_finalization_helpers(artifact, parameter_fields, &per_instance, &mut out)?;
     emit_equation_abstols(artifact, parameter_fields, &mut out)?;
+    if !extensions.integration_abstols.is_empty() {
+        emit_integration_abstols(
+            artifact,
+            parameter_fields,
+            &extensions.integration_abstols,
+            &mut out,
+        )?;
+    }
     out.push_str("    fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {\n");
     out.push_str("        let old_params = std::mem::replace(&mut self.params, params);\n");
     out.push_str(
@@ -1517,6 +1541,9 @@ impl Default for ParameterContext {
     out.push_str("    }\n\n");
     out.push_str("    pub fn apply_validated_advance_state(&mut self) {\n");
     out.push_str("        debug_assert!(self.validate_advance_state().is_ok());\n");
+    if !extensions.integration_abstols.is_empty() {
+        out.push_str("        self.accept_integration_controls();\n");
+    }
     if event_state_count > 0 {
         out.push_str(
             "        self.event_state_accepted.copy_from_slice(&*self.event_state_candidate);\n",
@@ -3264,6 +3291,27 @@ fn parameter_default_rust_expr(
     ))
 }
 
+fn emit_integration_abstols(
+    artifact: &CanonicalIrArtifact,
+    parameter_fields: &ParameterBindings<'_>,
+    tolerances: &[ExprId],
+    out: &mut String,
+) -> Result<(), RustBackendError> {
+    let count = tolerances.len();
+    writeln!(out, "    fn resolve_integration_abstols(params: &Parameters) -> Result<Box<[f64; {count}]>, String> {{\n        let _ = params;\n        let mut values: Box<[f64; {count}]> = boxed_zero_f64_array();").unwrap();
+    for (index, &expression) in tolerances.iter().enumerate() {
+        let value = lower_parameter_default_expr(
+            artifact,
+            expression,
+            parameter_fields,
+            ParameterGivenLowering::Unsupported,
+        )?;
+        writeln!(out, "        values[{index}] = {value};\n        if !values[{index}].is_finite() || values[{index}] <= 0.0 {{ return Err(format!(\"integration tolerance {index} must be finite and positive, got {{}}\", values[{index}])); }}").unwrap();
+    }
+    out.push_str("        Ok(values)\n    }\n\n");
+    Ok(())
+}
+
 fn emit_equation_abstols(
     artifact: &CanonicalIrArtifact,
     parameter_fields: &ParameterBindings<'_>,
@@ -3884,6 +3932,7 @@ mod tests {
             source_digest: "aa00e2e747501388".to_string(),
             source_identity: "fixture-source".to_string(),
             accepted_state_shape_identity: [0; 32],
+            has_integration_controls: false,
         };
         let semantic_identity = generated_model_semantic_identity(&device);
         finalize_checkpoint_identity(&mut device).expect("identity finalizes");

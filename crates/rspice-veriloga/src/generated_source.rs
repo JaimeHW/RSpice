@@ -19,4 +19,7 @@ pub struct GeneratedRustDevice {
     pub source_digest: String,
     pub source_identity: String,
     pub accepted_state_shape_identity: [u8; 32],
+    /// Emit a local error controller only for models that declare one.
+    #[serde(default)]
+    pub has_integration_controls: bool,
 }

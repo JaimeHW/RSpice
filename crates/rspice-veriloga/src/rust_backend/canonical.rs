@@ -58,6 +58,7 @@ use std::fmt::Write as _;
 
 mod filters;
 mod frequency_scale;
+mod integration;
 mod kept_charges;
 use super::harmonic_balance;
 use crate::canonical_ir::charge::recover_stored_charges;
@@ -119,12 +120,6 @@ pub(crate) fn generate_device_measured(
                 .unwrap_or_else(|| "canonical artifact validation failed".to_string()),
         )
     })?;
-    if !artifact.hir.integration_tolerances.is_empty() {
-        return Err(unsupported(
-            artifact,
-            "ddt, idt or idtmod integration tolerance requires local error control",
-        ));
-    }
     let plan = ModelPlan::build(artifact, measurements)?;
 
     let names = RustDeviceNames::new(
@@ -141,7 +136,8 @@ pub(crate) fn generate_device_measured(
     checkpoint_phase(artifact, measurements, PipelinePhase::StateEmission)?;
     let phase_started = web_time::Instant::now();
     let accepted_state_shape_identity = plan.accepted_state_shape_identity(artifact)?;
-    let state_extensions = plan.state_extensions(artifact, options);
+    let mut state_extensions = plan.state_extensions(artifact, options);
+    plan.add_integration_controls(&mut state_extensions, options);
     let state = state_file::generate_state_file_with_extensions(
         artifact,
         options,
@@ -197,6 +193,7 @@ pub(crate) fn generate_device_measured(
         source_digest: artifact.metadata.source_digest.to_string(),
         source_identity: artifact.metadata.source_identity.to_string(),
         accepted_state_shape_identity,
+        has_integration_controls: !plan.integration_sites.is_empty(),
         files,
     };
     checkpoint_phase(
@@ -1157,6 +1154,8 @@ struct ModelPlan {
     /// Output position of each event-controlled procedural variable candidate,
     /// in dense accepted-state slot order.
     event_state_candidate_positions: Vec<usize>,
+    integration_sites: Vec<integration::Site>,
+    integration_reset_positions: Vec<usize>,
     timestep_bound_position: Option<usize>,
     discontinuity_position: Option<usize>,
     /// Output position of each operating-point output, parallel to
@@ -1380,11 +1379,12 @@ impl ModelPlan {
         let output_selection = super::outputs::select_outputs(artifact);
         // A module that reports nothing keeps no readback, so its body lowers
         // exactly as it did before outputs existed.
-        let lowered = if output_selection.is_empty() {
-            CfgModel::from_hir(&artifact.hir, &artifact.mir)
-        } else {
-            CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir)
-        };
+        let lowered =
+            if output_selection.is_empty() && artifact.hir.integration_tolerances.is_empty() {
+                CfgModel::from_hir(&artifact.hir, &artifact.mir)
+            } else {
+                CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir)
+            };
         let mut cfg = lowered.map_err(|diagnostics| {
             let mut reasons: Vec<String> = diagnostics
                 .iter()
@@ -1508,7 +1508,12 @@ impl ModelPlan {
         // The body before any charge is recovered, for the row-integration
         // proof below: the held coefficients this recovery adds would count
         // against it.
-        let unrecovered = (!ddt_slots.is_empty()).then(|| cfg.clone());
+        // A site's derivative bound is meaningless after replacing the
+        // individual authored charges by a summed row charge.
+        let keep_rates = ddt_slots
+            .keys()
+            .any(|id| artifact.hir.integration_tolerances.contains_key(id));
+        let unrecovered = (!ddt_slots.is_empty() && !keep_rates).then(|| cfg.clone());
         let authored_values = cfg.function.values.len();
         let (charges, first_order_complete) = recover_stored_charges(&mut cfg.function, &residuals);
         let projection = authored_values..cfg.function.values.len();
@@ -1682,6 +1687,8 @@ impl ModelPlan {
         cfg.function
             .validate()
             .map_err(|error| unsupported(artifact, format!("charge recovery: {error}")))?;
+        let integration_sites =
+            integration::sites(artifact, &cfg, &ddt_slots, &idt_slots, &idtmod_slots)?;
         measurements.metrics_mut().primal_cfg = cfg_structure_metrics(&cfg.function);
         measurements.record(
             PipelinePhase::DerivativePreparation,
@@ -1902,6 +1909,7 @@ impl ModelPlan {
         wanted.extend(activations.iter().flatten().copied());
         let activation_wanted = activations.iter().flatten().count();
         wanted.extend(cfg.event_state_candidates.iter().copied());
+        wanted.extend(integration_sites.iter().filter_map(|site| site.reset));
         wanted.extend(cfg.timestep_bound);
         wanted.extend(cfg.discontinuity);
         // Side effects are explicit optimization roots. They remain in their
@@ -2001,8 +2009,14 @@ impl ModelPlan {
         debug_assert!(mapped_activations.next().is_none());
         let event_state_end = activation_end + cfg.event_state_candidates.len();
         let event_state_candidates = mapped[activation_end..event_state_end].to_vec();
-        let timestep_bound = cfg.timestep_bound.map(|_| mapped[event_state_end]);
-        let bound_end = event_state_end + usize::from(timestep_bound.is_some());
+        let reset_end = event_state_end
+            + integration_sites
+                .iter()
+                .filter(|site| site.reset.is_some())
+                .count();
+        let integration_resets = &mapped[event_state_end..reset_end];
+        let timestep_bound = cfg.timestep_bound.map(|_| mapped[reset_end]);
+        let bound_end = reset_end + usize::from(timestep_bound.is_some());
         let discontinuity = cfg.discontinuity.map(|_| mapped[bound_end]);
         let task_effects = &mapped[bound_end + usize::from(discontinuity.is_some())..output_wanted];
         let output_values = &mapped[output_wanted..];
@@ -2122,6 +2136,13 @@ impl ModelPlan {
             .iter()
             .map(|candidate| {
                 outputs.push(*candidate);
+                outputs.len() - 1
+            })
+            .collect();
+        let integration_reset_positions = integration_resets
+            .iter()
+            .map(|reset| {
+                outputs.push(*reset);
                 outputs.len() - 1
             })
             .collect();
@@ -2423,6 +2444,8 @@ impl ModelPlan {
             source_branch_groups,
             activation_positions,
             event_state_candidate_positions,
+            integration_sites,
+            integration_reset_positions,
             timestep_bound_position,
             discontinuity_position,
             output_positions,
@@ -2469,7 +2492,22 @@ impl ModelPlan {
         };
 
         let mut shape = AcceptedStateShapeHasher::new();
-
+        if !self.integration_sites.is_empty() {
+            shape.section("integration-lte", self.integration_sites.len());
+            for site in &self.integration_sites {
+                shape.operator(
+                    "integration-lte",
+                    site.slot,
+                    expression(site.operator)?.span,
+                    Some(site.kind.name()),
+                    &[
+                        "previous_dt:f64:nonnegative",
+                        "older_dt:f64:nonnegative",
+                        "sample:f64:finite",
+                    ],
+                );
+            }
+        }
         let ddt = ordered(&self.ddt_slots, "ddt")?;
         shape.section("ddt", ddt.len());
         for (slot, operator) in ddt.into_iter().enumerate() {
@@ -4296,6 +4334,13 @@ fn canonical_model_cache_intern(
             );
         }
 
+        for (index, &position) in self.integration_reset_positions.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "        self.integration_reset[{index}] = ({}) != 0.0;",
+                self.numeric_newton_output(newton, &values, position)
+            );
+        }
         self.emit_source_structure(&values, out);
 
         for (index, row) in self.conduction.rows.iter().enumerate() {

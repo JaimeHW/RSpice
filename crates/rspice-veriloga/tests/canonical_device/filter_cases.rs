@@ -83,7 +83,9 @@ fn runtime_reference(name: &str, source: &str) -> String {
 }
 
 fn add_device(code: &mut String, name: &str, body: &str) {
-    let parameters = if name == "znd" {
+    let parameters = if name.starts_with("controlled_") {
+        "parameter real limit=0.125;"
+    } else if name == "znd" {
         "parameter real beta=1;"
     } else if name == "delayed_step" {
         "parameter real tt=0.02;"
@@ -119,6 +121,10 @@ fn add_device(code: &mut String, name: &str, body: &str) {
 fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
     let mut code = "extern crate rspice_veriloga_runtime as runtime;\n".to_string();
     for (name, body) in [
+        ("controlled_rate", "I(y)<+ddt(V(x)*V(x),limit/2);"),
+        ("controlled_area", "I(y)<+idt(V(x),0,0,limit/2);"),
+        ("controlled_phase", "I(y)<+idtmod(V(x),0.5,1.25,0,limit/2);"),
+        ("controlled_reset", "I(y)<+idt(V(x),0,V(x)<0,limit/2);"),
         ("delayed_step", "I(y)<+transition(V(x),0.25,1,0.5,tt/2);"),
         (
             "nested_widths",

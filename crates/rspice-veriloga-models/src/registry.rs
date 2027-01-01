@@ -752,6 +752,12 @@ impl GeneratedBuiltinKind {
         }
     }
 
+    pub const HAS_INTEGRATION_CONTROLS: bool = cfg!(any());
+
+    pub fn integration_truncation_limit(&self) -> Option<rspice_veriloga_runtime::IntegrationBound> {
+        None
+    }
+
     pub fn transient_step_bound(&self) -> Result<Option<crate::Value>, String> {
         match self {
             #[cfg(feature = "veriloga-model-diode-cmc")]

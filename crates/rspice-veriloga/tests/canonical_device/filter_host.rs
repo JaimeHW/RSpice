@@ -720,7 +720,72 @@ fn compare_runtime() {
     compare!(derived_laplace);
 }
 
+fn integration_bounds() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    macro_rules! verify {
+        ($name:ident,$operator:expr,$error:expr) => {{
+            let mut i = $name::Instance::new(&[1, 2]);
+            i.set_parameter("limit", 0.5).unwrap();
+            assert!(i.set_parameter("limit", 0.).is_err());
+            for t in [0., 1.] {
+                sample!(i, t, t, t, be(t), false);
+                i.validate_advance_state().unwrap();
+                i.apply_validated_advance_state();
+            }
+            let accepted = i.capture_persistent_state();
+            let mut malformed = accepted.clone();
+            let n = malformed.event_variables.len();
+            malformed.event_variables[n - 3] = -1.;
+            assert!(i.restore_persistent_state(&malformed).is_err());
+            assert_eq!(i.capture_persistent_state(), accepted);
+            sample!(i, 400., 3., 2., be(2.), false);
+            let bad = i.integration_truncation_limit().unwrap();
+            assert!(bad.estimate.error > 100.);
+            assert_eq!(i.capture_persistent_state(), accepted);
+            sample!(i, 2., 2., 1., be(1.), false);
+            let trial = i.capture_rollback_state();
+            sample!(i, -5., 2., 1., be(1.), false);
+            i.restore_rollback_state(&trial);
+            let verify = |bound: IntegrationBound| {
+                assert_eq!((bound.operator, bound.slot), ($operator, 0));
+                check(bound.tolerance, 0.25);
+                check(bound.estimate.error, $error);
+                check(bound.estimate.limit, 0.9 * 0.25 / $error);
+            };
+            verify(i.integration_truncation_limit().unwrap());
+            let mut restored = $name::Instance::new(&[1, 2]);
+            restored.set_parameter("limit", 0.5).unwrap();
+            restored.restore_persistent_state(&accepted).unwrap();
+            sample!(restored, 2., 2., 1., be(1.), false);
+            verify(restored.integration_truncation_limit().unwrap());
+            i.apply_validated_advance_state();
+            restored.apply_validated_advance_state();
+            assert_eq!(
+                i.capture_persistent_state(),
+                restored.capture_persistent_state()
+            );
+        }};
+    }
+    verify!(controlled_rate, "ddt", 1.);
+    verify!(controlled_area, "idt", 0.5);
+    verify!(controlled_phase, "idtmod", 0.5);
+    verify!(controlled_reset, "idt", 0.5);
+
+    let mut i = controlled_reset::Instance::new(&[1, 2]);
+    for (t, x) in [(0., 0.), (1., 1.), (2., -1.), (3., 5.), (4., 6.)] {
+        let dt = if t == 0. { 0. } else { 1. };
+        sample!(i, x, t, dt, be(dt), false);
+        assert_eq!(
+            i.integration_truncation_limit().is_some(),
+            t == 4.,
+            "reset at {t}"
+        );
+        i.apply_validated_advance_state();
+    }
+}
+
 fn main() {
+    integration_bounds();
     held_derivative_scales();
     compare_runtime();
     transition_queue();
