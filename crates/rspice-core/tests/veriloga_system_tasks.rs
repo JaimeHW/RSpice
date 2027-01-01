@@ -1260,3 +1260,111 @@ fn the_analog_and_digital_halves_write_through_each_others_descriptors() {
         both.strip_prefix("digital 1\n").unwrap()
     );
 }
+
+// A header-defined local tolerance causes real truncation retries. Every
+// accepted point must consume exactly one input token and publish one record
+// even across a serialized resume with both descriptors still open.
+#[test]
+fn nested_model_headers_and_file_effects_follow_accepted_integration_steps() {
+    use rspice_core::engine::{SimulationConfig, TransientCheckpoint};
+    use rspice_core::numerics::integration::IntegrationMethod;
+    let directory = scratch("integration_journal");
+    let headers = directory.join("model");
+    std::fs::create_dir_all(&headers).unwrap();
+    let input: String = (1..=2048).map(|line| format!("{line}\n")).collect();
+    std::fs::write(directory.join("samples.txt"), input).unwrap();
+    std::fs::write(
+        headers.join("limits.vams"),
+        r#"
+`include "factor.vams"
+`define TOL(x) ((x)*`FACTOR)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("reader.va"),
+        r#"
+`include "disciplines.vams"
+`include "model/limits.vams"
+module reader(p);
+    inout p; electrical p;
+    parameter real requested=1 from (0:inf);
+    aliasparam accuracy=requested;
+    integer input_fd,output_fd,count,rc;
+    analog begin
+        @(initial_step) begin
+            input_fd=$fopen("samples.txt","r");
+            output_fd=$fopen("accepted.txt","w");
+        end
+        rc=$fscanf(input_fd,"%d",count);
+        $fdisplay(output_fd,"%0d %.17g",count,$abstime);
+        $strobe("%0d %.17g",count,$abstime);
+        I(p)<+ -idt($abstime,0,0,`TOL(requested));
+    end
+endmodule
+"#,
+    )
+    .unwrap();
+    let deck = directory.join("deck.cir");
+    std::fs::write(
+        &deck,
+        "* nested control\n.hdl \"reader.va\"\nR1 p 0 1\nXa p reader accuracy=0.01\n.end\n",
+    )
+    .unwrap();
+    let run = |factor: &str| {
+        std::fs::write(
+            headers.join("factor.vams"),
+            format!("`define FACTOR {factor}\n"),
+        )
+        .unwrap();
+        let netlist = Netlist::parse_file(&deck).unwrap();
+        let collector = Arc::new(HdlOutputCollector::new());
+        let mut config = SimulationConfig {
+            integration_method: IntegrationMethod::BackwardEuler,
+            transient_initial_timestep: Some(0.125),
+            transient_lte_reltol: Some(0.05),
+            transient_lte_abstol: Some(10.),
+            transient_trtol: Some(1e6),
+            ..Default::default()
+        };
+        config.hdl.output = Some(collector.clone());
+        config.hdl.deck_directory = Some(directory.clone());
+        let engine = Engine::new(config);
+        let (before, saved) = engine
+            .run_tran_checkpointed_with_abort(&netlist, 0.5, 0.125, &NoAbort)
+            .unwrap();
+        let rejects = engine.convergence_quality().lte_rejections;
+        let state =
+            TransientCheckpoint::from_text(&saved.into_checkpoint().unwrap().to_text()).unwrap();
+        let (after, _) = engine
+            .run_tran_resume_with_abort(&netlist, &state, 1., 0.125, &NoAbort)
+            .unwrap();
+        assert!(rejects > 0, "provoke an actual rejected integration trial");
+        assert_eq!(before.time.last(), after.time.first());
+        let times: Vec<_> = before
+            .time
+            .iter()
+            .chain(after.time.iter().skip(1))
+            .copied()
+            .collect();
+        let file = std::fs::read_to_string(directory.join("accepted.txt")).unwrap();
+        let console = stdout(&collector.take()).concat();
+        assert_eq!(file.lines().count(), times.len());
+        assert_eq!(
+            file.lines().collect::<Vec<_>>(),
+            console.lines().collect::<Vec<_>>()
+        );
+        for (i, (line, time)) in file.lines().zip(&times).enumerate() {
+            let (count, stamp) = line.split_once(' ').unwrap();
+            assert_eq!(count.parse::<usize>().unwrap(), i + 1, "read at {time}");
+            assert_eq!(stamp.parse::<f64>().unwrap(), *time, "write {i}");
+        }
+        times.len()
+    };
+    let coarse = run("1.0");
+    let fine = run("0.25");
+    assert!(
+        fine > 3 * coarse,
+        "nested header change left {coarse} -> {fine} accepted points"
+    );
+}
