@@ -1193,6 +1193,67 @@ pub(super) fn after_save(
     joined(failures)
 }
 
+/// Keep the project in the file at `path` as a checkpoint, before another
+/// version of it takes its place. A sentence says why it was not kept.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn before_replacing(path: &Path, budget: u64) -> Result<(), String> {
+    let kept = super::project_lifecycle::read_native_binding(path)
+        .map_err(|error| error.to_string())
+        .and_then(|(project, _)| {
+            let id = project.file.workspace.project.id().to_string();
+            after_save(&id, Some(path), Some(path), Some(&project), None, budget)
+        });
+    kept.map_err(|error| {
+        format!("RSpice could not keep the version that is on this computer: {error}.")
+    })
+}
+
+/// Keep the saved version of the open project as a checkpoint, before another
+/// version of it takes its place. A sentence says why it was not kept.
+#[cfg(target_arch = "wasm32")]
+pub fn before_replacing(
+    model: &Model,
+    saved: &ProjectSnapshot,
+) -> impl Future<Output = Result<(), String>> + 'static {
+    let sealed = sealed_for_browser(saved);
+    let project_id = model.workspace.content.project.id().to_string();
+    let budget = budget_bytes(model);
+    async move {
+        let kept = match sealed {
+            Ok((manifest, snapshot, manifest_json)) => {
+                let (manifest_key, snapshot_key) = browser_keys(&manifest);
+                crate::workbench::lifecycle::project_lifecycle::publish_browser_checkpoint(
+                    &browser_project_prefix(&project_id),
+                    &manifest_key,
+                    &snapshot_key,
+                    &snapshot,
+                    &manifest_json,
+                    move |stored| browser_retention_removals(stored, budget, false),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        kept.map_err(|error| {
+            format!("RSpice could not keep the version that is in this browser: {error}.")
+        })
+    }
+}
+
+/// A checkpoint of `project` as it is before a Save: what describes it, its
+/// bytes, and the description as text.
+#[cfg(target_arch = "wasm32")]
+fn sealed_for_browser(
+    project: &ProjectSnapshot,
+) -> Result<(ProjectCheckpointManifest, Vec<u8>, String), String> {
+    let now = crate::time_compat::checked_unix_time_ms()
+        .map_err(|error| format!("the time could not be read: {error}"))?;
+    let (manifest, serialized) = seal_checkpoint(project, ProjectCheckpointReason::Save, now)?;
+    let manifest_json = serde_json::to_string(&manifest)
+        .map_err(|error| format!("project checkpoint manifest serialization failed: {error}"))?;
+    Ok((manifest, serialized.into_bytes(), manifest_json))
+}
+
 /// Copy the project's checkpoints in `from` into `to`, each snapshot and the
 /// results it reads before its manifest so a checkpoint is never listed
 /// before what it holds is there, and when `remove` is set delete each from
@@ -2339,26 +2400,14 @@ pub fn start_after_save(model: &Model, replaced: Option<&ProjectSnapshot>) {
     let budget = budget_bytes(model);
     let prefix = browser_project_prefix(&project_id);
     let removals = move |stored| browser_retention_removals(stored, budget, true);
-    let sealed = replaced.map(|replaced| {
-        crate::time_compat::checked_unix_time_ms()
-            .map_err(|error| format!("the time could not be read: {error}"))
-            .and_then(|now| seal_checkpoint(replaced, ProjectCheckpointReason::Save, now))
-            .and_then(|(manifest, serialized)| {
-                serde_json::to_string(&manifest)
-                    .map(|manifest_json| (manifest, serialized, manifest_json))
-                    .map_err(|error| {
-                        format!("project checkpoint manifest serialization failed: {error}")
-                    })
-            })
-    });
-    match sealed {
-        Some(Ok((manifest, serialized, manifest_json))) => {
+    match replaced.map(sealed_for_browser) {
+        Some(Ok((manifest, snapshot, manifest_json))) => {
             let (manifest_key, snapshot_key) = browser_keys(&manifest);
             crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_publish(
                 prefix,
                 manifest_key,
                 snapshot_key,
-                serialized.into_bytes(),
+                snapshot,
                 manifest_json,
                 removals,
                 |result| {

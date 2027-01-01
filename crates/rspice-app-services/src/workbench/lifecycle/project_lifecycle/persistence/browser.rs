@@ -681,6 +681,181 @@ async fn reopen_browser_binding(binding_id: uuid::Uuid) -> BrowserReopenResult {
     }
 }
 
+/// Whether this browser still keeps the project `binding_id` and its file.
+#[cfg(target_arch = "wasm32")]
+pub async fn browser_keeps_project(binding_id: uuid::Uuid) -> bool {
+    let metadata = match indexed_db_get(&binding_id.to_string()).await {
+        Ok(Some(record)) => metadata_from_record(&record),
+        Ok(None) => return false,
+        // Nothing says that it is gone.
+        Err(_) => return true,
+    };
+    match metadata {
+        Ok(metadata) if metadata.backend == BrowserBindingBackend::Opfs => {
+            open_opfs_binding_handle(binding_id, false).await.is_ok()
+        }
+        metadata => metadata.is_ok(),
+    }
+}
+
+/// Keep `bytes` as a new project called `name` in the browser's storage.
+/// `project_id` is the one in them. Returns the id it is kept under.
+#[cfg(target_arch = "wasm32")]
+pub async fn keep_new_browser_project(
+    name: &str,
+    project_id: String,
+    bytes: Vec<u8>,
+) -> Result<uuid::Uuid, String> {
+    if !browser_opfs_supported() || !browser_binding_store_supported() {
+        return Err("This browser keeps no projects.".to_owned());
+    }
+    let target = BrowserWriteTarget {
+        handle_id: None,
+        intent: BrowserWriteIntent::fresh(project_id, BrowserBindingBackend::Opfs),
+    };
+    let write = BrowserWriteStart::Opfs { target };
+    let written = run_browser_write(write, name, true, &mut (), |_, _| Ok(bytes)).await;
+    match written {
+        BrowserWriteResult::Saved {
+            handle_id,
+            binding_id,
+            ..
+        } => {
+            release_browser_handle(handle_id);
+            Ok(binding_id)
+        }
+        BrowserWriteResult::SavedSessionOnly {
+            handle_id,
+            persistence_error,
+            ..
+        } => {
+            release_browser_handle(handle_id);
+            Err(not_kept(&persistence_error))
+        }
+        other => Err(why_not_written(&other)),
+    }
+}
+
+/// Another version in the place of a saved project, until that one is not
+/// needed any more.
+#[cfg(target_arch = "wasm32")]
+#[must_use = "the version before is only here"]
+pub struct ReplacedBrowserProject {
+    /// The project file as it is now.
+    pub binding: PersistenceBinding,
+    before: Vec<u8>,
+}
+
+/// Put `bytes` in the place of the project file that `binding` names, as a
+/// Save does: nothing is written when something else changed the file.
+#[cfg(target_arch = "wasm32")]
+pub async fn replace_browser_project(
+    binding: &PersistenceBinding,
+    bytes: Vec<u8>,
+) -> Result<ReplacedBrowserProject, String> {
+    let PersistenceBinding::Browser { handle_id, .. } = binding;
+    let handle = resolve_browser_handle(*handle_id)?;
+    let before = (read_browser_handle_bytes(&handle).await).map_err(|error| not_kept(&error))?;
+    let binding = write_over(binding, bytes).await?;
+    Ok(ReplacedBrowserProject { binding, before })
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ReplacedBrowserProject {
+    /// Read the project as its file is now, with the results its runs name.
+    pub async fn read(&self) -> Result<ProjectSnapshot, String> {
+        let PersistenceBinding::Browser { handle_id, binding } = &self.binding;
+        let bytes = read_browser_handle_bytes(&resolve_browser_handle(*handle_id)?).await?;
+        rspice_app_state::state::run_store::browser::preload(&bytes).await;
+        let bytes = ProjectBytes::from_bytes(bytes)
+            .map_err(|_| crate::io::project_io::BROWSER_FILE_TOO_LARGE.to_owned())?;
+        let (project, _) = BrowserBinding::open(bytes, binding.display_name.clone())
+            .map_err(|error| error.to_string())?;
+        Ok(ProjectSnapshot::from_decoded(project))
+    }
+
+    /// Bring the version before back. Returns what the project file is then.
+    pub async fn put_back(self) -> Result<PersistenceBinding, String> {
+        write_over(&self.binding, self.before).await
+    }
+}
+
+/// Write `bytes` in the project file that `binding` names, and say what it is
+/// then.
+#[cfg(target_arch = "wasm32")]
+async fn write_over(
+    binding: &PersistenceBinding,
+    bytes: Vec<u8>,
+) -> Result<PersistenceBinding, String> {
+    let PersistenceBinding::Browser { handle_id, binding } = binding;
+    let intent = binding
+        .prepare_write(binding.receipt.project_id.clone())
+        .map_err(|error| not_kept(&error))?;
+    intent.validate_generation()?;
+    let write = BrowserWriteStart::Existing {
+        handle: resolve_browser_handle(*handle_id)?,
+        target: BrowserWriteTarget {
+            handle_id: Some(*handle_id),
+            intent: intent.clone(),
+        },
+    };
+    let name = &binding.display_name;
+    let written = run_browser_write(write, name, true, &mut (), |_, _| Ok(bytes)).await;
+    let is_durable = matches!(written, BrowserWriteResult::Saved { .. });
+    let (BrowserWriteResult::Saved {
+        binding_id,
+        backend,
+        project_id,
+        generation,
+        display_name,
+        digest,
+        ..
+    }
+    | BrowserWriteResult::SavedSessionOnly {
+        binding_id,
+        backend,
+        project_id,
+        generation,
+        display_name,
+        digest,
+        ..
+    }) = written
+    else {
+        return Err(why_not_written(&written));
+    };
+    let receipt = BrowserBindingReceipt {
+        binding_id,
+        backend,
+        project_id,
+        accepted_generation: generation,
+        accepted_digest: digest,
+    };
+    let binding = intent
+        .accept_publication(digest, receipt, display_name, is_durable)
+        .map_err(|error| not_kept(&error))?;
+    Ok(PersistenceBinding::Browser {
+        handle_id: *handle_id,
+        binding,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn why_not_written(written: &BrowserWriteResult) -> String {
+    match written {
+        BrowserWriteResult::ExternalChange { .. } => {
+            "The project was changed in the meantime, in another tab or by another program."
+                .to_owned()
+        }
+        BrowserWriteResult::Failed(error) => not_kept(error),
+        _ => "The browser did not keep the project.".to_owned(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn not_kept(error: &dyn std::fmt::Display) -> String {
+    format!("The browser did not keep the project: {error}.")
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(super) struct BrowserBindingPersistRequest<'a> {
     binding_id: uuid::Uuid,
@@ -906,55 +1081,66 @@ pub(crate) fn start_browser_checkpoint_publish(
     complete: impl FnOnce(Result<(), String>) + 'static,
 ) {
     wasm_bindgen_futures::spawn_local(async move {
-        let writing =
-            crate::workbench::lifecycle::project_checkpoint::CheckpointInFlight::new(&snapshot_key);
-        let result = async {
-            indexed_db_add_unique(
+        complete(
+            publish_browser_checkpoint(
+                &project_prefix,
+                &manifest_key,
                 &snapshot_key,
-                &js_sys::Uint8Array::from(snapshot.as_slice()).into(),
+                &snapshot,
+                &manifest,
+                retention_removals,
             )
-            .await?;
-            let observed = indexed_db_get(&snapshot_key)
-                .await?
-                .ok_or_else(|| "IndexedDB did not retain project checkpoint bytes".to_owned())?;
-            let observed = js_sys::Uint8Array::new(&observed).to_vec();
-            if observed != snapshot {
-                let _ = indexed_db_delete(&snapshot_key).await;
-                return Err("IndexedDB checkpoint readback did not match staged bytes".to_owned());
-            }
-            if let Err(error) =
-                indexed_db_add_unique(&manifest_key, &wasm_bindgen::JsValue::from_str(&manifest))
-                    .await
-            {
-                let _ = indexed_db_delete(&snapshot_key).await;
-                return Err(error);
-            }
-            let committed = indexed_db_get(&manifest_key)
-                .await?
-                .and_then(|value| value.as_string())
-                .ok_or_else(|| "IndexedDB did not retain the checkpoint manifest".to_owned())?;
-            if committed != manifest {
-                let _ = indexed_db_delete(&manifest_key).await;
-                let _ = indexed_db_delete(&snapshot_key).await;
-                return Err(
-                    "IndexedDB checkpoint manifest readback did not match staged text".to_owned(),
-                );
-            }
-
-            // Retention runs only after the new manifest is committed and
-            // read back; the store decides what it keeps from the manifests.
-            if let Err(error) = prune_browser_checkpoints(&project_prefix, retention_removals).await
-            {
-                log::warn!(
-                    "Browser project checkpoint committed, but retention cleanup was incomplete: {error}"
-                );
-            }
-            Ok(())
-        }
-        .await;
-        drop(writing);
-        complete(result);
+            .await,
+        );
     });
+}
+
+/// Keep a checkpoint, and remove those that `retention_removals` picks once
+/// it is kept.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn publish_browser_checkpoint(
+    project_prefix: &str,
+    manifest_key: &str,
+    snapshot_key: &str,
+    snapshot: &[u8],
+    manifest: &str,
+    retention_removals: impl FnOnce(Vec<(String, Option<String>)>) -> Vec<String>,
+) -> Result<(), String> {
+    let _writing =
+        crate::workbench::lifecycle::project_checkpoint::CheckpointInFlight::new(snapshot_key);
+    indexed_db_add_unique(snapshot_key, &js_sys::Uint8Array::from(snapshot).into()).await?;
+    let observed = indexed_db_get(snapshot_key)
+        .await?
+        .ok_or_else(|| "IndexedDB did not retain project checkpoint bytes".to_owned())?;
+    let observed = js_sys::Uint8Array::new(&observed).to_vec();
+    if observed != snapshot {
+        let _ = indexed_db_delete(snapshot_key).await;
+        return Err("IndexedDB checkpoint readback did not match staged bytes".to_owned());
+    }
+    if let Err(error) =
+        indexed_db_add_unique(manifest_key, &wasm_bindgen::JsValue::from_str(manifest)).await
+    {
+        let _ = indexed_db_delete(snapshot_key).await;
+        return Err(error);
+    }
+    let committed = indexed_db_get(manifest_key)
+        .await?
+        .and_then(|value| value.as_string())
+        .ok_or_else(|| "IndexedDB did not retain the checkpoint manifest".to_owned())?;
+    if committed != manifest {
+        let _ = indexed_db_delete(manifest_key).await;
+        let _ = indexed_db_delete(snapshot_key).await;
+        return Err("IndexedDB checkpoint manifest readback did not match staged text".to_owned());
+    }
+
+    // Retention runs only after the new manifest is committed and
+    // read back; the store decides what it keeps from the manifests.
+    if let Err(error) = prune_browser_checkpoints(project_prefix, retention_removals).await {
+        log::warn!(
+            "Browser project checkpoint committed, but retention cleanup was incomplete: {error}"
+        );
+    }
+    Ok(())
 }
 
 /// Remove the checkpoints `removals` picks from the project's manifests by

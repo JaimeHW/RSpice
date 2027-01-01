@@ -14,6 +14,11 @@ pub use rspice_project::persistence::native::{
 // the `mod` keeps the module compiling (and type-checking) on both targets.
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::*;
+#[cfg(target_arch = "wasm32")]
+pub use browser::{
+    ReplacedBrowserProject, browser_keeps_project, keep_new_browser_project,
+    replace_browser_project,
+};
 
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 pub use rspice_project::persistence::BrowserBindingBackend;

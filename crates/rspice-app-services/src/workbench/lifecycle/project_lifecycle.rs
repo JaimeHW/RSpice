@@ -28,7 +28,9 @@ pub use browser_open_lock::{follow as follow_browser_open_lock, open_anyway};
 #[cfg(not(target_arch = "wasm32"))]
 pub use open_access::open_anyway;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use persistence::{start_browser_checkpoint_prune, start_browser_checkpoint_publish};
+pub(crate) use persistence::{
+    publish_browser_checkpoint, start_browser_checkpoint_prune, start_browser_checkpoint_publish,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use results_writes::results_held_back;
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,7 +55,6 @@ mod source;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::path::PathBuf;
 
 pub(crate) use crate::product::TransactionId;
@@ -1071,6 +1072,21 @@ pub fn canonical_native_path(platform: &PlatformState) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The open project's file, as what belongs to a file on this computer names
+/// it. In the browser it is the id under which its storage keeps the project:
+/// the name that the project has there can change.
+pub fn file_of_open_project(platform: &PlatformState) -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        canonical_native_path(platform)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let PersistenceBinding::Browser { binding, .. } = platform.project_lifecycle.binding()?;
+        Some(PathBuf::from(binding.receipt.binding_id.to_string()))
+    }
+}
+
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub fn normalize_native_path(path: &Path) -> Result<PathBuf, ProjectLifecycleError> {
     persistence::normalize_native_path(path).map_err(ProjectLifecycleError::from)
@@ -1955,6 +1971,26 @@ pub fn start_browser_project_write(
 
 #[cfg(target_arch = "wasm32")]
 pub use persistence::BrowserWriteResult;
+
+#[cfg(target_arch = "wasm32")]
+pub use persistence::{
+    ReplacedBrowserProject, browser_keeps_project, keep_new_browser_project,
+    replace_browser_project,
+};
+
+/// The open project's file has what it had, and was written in the meantime:
+/// `binding` names it as it is now.
+#[cfg(target_arch = "wasm32")]
+pub fn follow_restored_browser_project(platform: &mut PlatformState, binding: PersistenceBinding) {
+    let lifecycle = &mut platform.project_lifecycle;
+    let is_it = (lifecycle.accepted_binding.as_ref()).is_some_and(|open| {
+        open.browser_receipt().binding_id == binding.browser_receipt().binding_id
+    });
+    if is_it {
+        platform.browser_project_binding_receipt = binding.durable_browser_receipt();
+        lifecycle.accepted_binding = Some(binding);
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 pub use persistence::BrowserOpenResult;
