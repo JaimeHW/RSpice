@@ -1,8 +1,6 @@
 //! A person's published pages: the list, and what can be done with a page.
 
-use rspice_cloud_client::contract::{
-    AnswerPublicationRemovalRequest, Publication, PublicationVisibility, UpdatePublicationRequest,
-};
+use rspice_cloud_client::contract::{Publication, PublicationVisibility, UpdatePublicationRequest};
 use rspice_cloud_client::{PageRequest, PublicationSlug};
 use rspice_project::publication::PendingVersion;
 
@@ -31,7 +29,6 @@ pub struct Page {
 pub struct Removal {
     pub removed_at: String,
     pub reason: String,
-    pub answered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +75,6 @@ impl From<Publication> for Page {
             removal: page.removal.map(|removal| Removal {
                 removed_at: removal.removed_at,
                 reason: removal.reason,
-                answered: removal.answered_at.is_some(),
             }),
             versions: (page.versions.into_iter())
                 .filter(|version| version.removed_at.is_none())
@@ -205,20 +201,5 @@ impl Server {
             cloud.remove_publication_version(token, slug, version).await
         })
         .await
-    }
-
-    /// Answer the removal of a page by RSpice.
-    pub(crate) async fn answer(&self, address: &str, text: &str) -> Result<Page, Failure> {
-        let slug = slug(address)?;
-        let request = AnswerPublicationRemovalRequest {
-            text: text.to_owned(),
-        };
-        self.ask_patiently(AT_A_WINDOW, async |cloud, token| {
-            cloud
-                .answer_publication_removal(token, slug, &request)
-                .await
-        })
-        .await
-        .map(Page::from)
     }
 }

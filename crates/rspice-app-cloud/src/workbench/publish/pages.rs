@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use egui::{Context, Id, Ui};
-use rspice_cloud_client::contract::MAX_REMOVAL_ANSWER;
 
 use super::window::removal_words;
 use super::{can_publish, is_signed_in, words};
@@ -16,18 +15,20 @@ use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TableState, Tone, fitted_standard_width,
 };
 use crate::ui::widgets::{
-    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, MenuRow,
-    menu_popup_at, menu_radio_rows,
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, MenuRow, menu_popup_at,
+    menu_radio_rows,
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::window_parts::{WIDE, keep_within, second_sentence, sentence, small};
+use crate::workbench::window_parts::{WIDE, plain, second_sentence, sentence, small};
 
 /// The most rows that show at once where nothing says how tall the window may
 /// be.
 const MOST_ROWS: f32 = 16.0;
 const WHO: usize = 1;
 const WHO_CAN_FIND: [&str; 2] = ["Anyone with the link", "Search engines too"];
+/// Where people write to RSpice.
+const SUPPORT: &str = "support@rspice.app";
 
 /// What the window keeps while it is open.
 #[derive(Default)]
@@ -71,10 +72,6 @@ enum About {
     Removed {
         slug: String,
     },
-    Answer {
-        slug: String,
-        text: String,
-    },
 }
 
 impl About {
@@ -82,8 +79,7 @@ impl About {
         match self {
             Self::RemoveVersion { slug, .. }
             | Self::Unpublish { slug }
-            | Self::Removed { slug }
-            | Self::Answer { slug, .. } => slug,
+            | Self::Removed { slug } => slug,
         }
     }
 }
@@ -530,31 +526,23 @@ fn cells(pages: &Pages, row: Row) -> Vec<Cell> {
 
 /// Draw the question in front of the list, if there is one.
 fn show_question(ctx: &Context, pages: &mut Pages, account: &CloudAccountService) {
-    let Some(mut question) = pages.question.take() else {
+    let Some(question) = pages.question.take() else {
         return;
     };
     let Some(page) = pages.page(question.about.slug()).cloned() else {
         return;
     };
     let is_asked = pages.asked.is_some();
-    let choice = match &mut question.about {
+    let choice = match &question.about {
         About::RemoveVersion { number, .. } => {
             ask_removal(ctx, &page, *number, question.failed, is_asked)
         }
         About::Unpublish { .. } => ask_unpublish(ctx, &page, question.failed, is_asked),
         About::Removed { .. } => show_removed(ctx, &page),
-        About::Answer { text, .. } => ask_answer(ctx, text, question.failed, is_asked),
     };
     match (choice, &question.about) {
-        (DialogChoice::Ghost | DialogChoice::Cancelled, _) => return,
-        // The list stays; the answer is written in a window of its own.
-        (DialogChoice::Primary, About::Removed { .. }) => return,
-        (DialogChoice::Secondary, About::Removed { slug }) => {
-            question.about = About::Answer {
-                slug: slug.clone(),
-                text: String::new(),
-            };
-        }
+        (DialogChoice::Ghost | DialogChoice::Cancelled, _)
+        | (DialogChoice::Primary, About::Removed { .. }) => return,
         (DialogChoice::Primary, About::RemoveVersion { slug, number }) => {
             let (slug, number) = (slug.clone(), *number);
             pages.ask(account, move |server| async move {
@@ -567,12 +555,6 @@ fn show_question(ctx: &Context, pages: &mut Pages, account: &CloudAccountService
             pages.ask(account, move |server| async move {
                 server.unpublish(&slug).await?;
                 Ok(Change::Unpublished(slug))
-            });
-        }
-        (DialogChoice::Primary, About::Answer { slug, text }) => {
-            let (slug, text) = (slug.clone(), text.trim().to_owned());
-            pages.ask(account, move |server| async move {
-                server.answer(&slug, &text).await.map(Change::Page)
             });
         }
         _ => {}
@@ -659,44 +641,21 @@ fn show_removed(ctx: &Context, page: &Page) -> DialogChoice {
         return DialogChoice::Cancelled;
     };
     let why = removal_words("this page", removal);
-    let mut dialog = small(page.title(), "Close", &why);
-    if !removal.answered {
-        dialog = dialog.secondary("Answer…");
-    }
-    dialog.show(ctx, |ui| {
+    small(page.title(), "Close", &why).show(ctx, |ui| {
         sentence(ui, &why);
         ui.add_space(8.0);
         sentence(
             ui,
-            match removal.answered {
-                true => "You answered this decision. RSpice reads your answer.",
-                false => {
-                    "Publish the project again without what broke the rules, or answer this \
-                     decision."
-                }
-            },
+            "Your project is unchanged, and you can publish it again once this is fixed.",
         );
-    })
-}
-
-fn ask_answer(ctx: &Context, text: &mut String, failed: bool, is_asked: bool) -> DialogChoice {
-    let mut dialog = small(
-        "Answer this decision",
-        if failed { "Try again" } else { "Send" },
-        "What RSpice reads before it decides about this page again.",
-    )
-    .ghost("Cancel")
-    .primary_enabled(!is_asked && !text.trim().is_empty())
-    .primary_on_enter(false);
-    if failed {
-        dialog = dialog
-            .hint("Your answer was not sent.")
-            .hint_tone(DialogHintTone::Error);
-    }
-    dialog.show(ctx, |ui| {
-        let id = Id::new("rspice.published-pages.answer");
-        let mut rows = FormRows::in_ui(ui);
-        rows.text_multiline("Answer", id, text, "", 6);
-        keep_within(text, MAX_REMOVAL_ANSWER);
+        ui.add_space(8.0);
+        // The address can be selected and copied.
+        let words = format!("If this is a mistake, write to {SUPPORT}.");
+        let color = Tokens::get(ui.ctx()).color.text;
+        ui.add(
+            egui::Label::new(plain(&words).color(color))
+                .wrap()
+                .selectable(true),
+        );
     })
 }
