@@ -138,9 +138,10 @@ enum Wrong {
 
 pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -> Vec<Cell> {
     let limit = facts.limits.get(&output.id).copied();
-    let receipt = facts
+    let reading = facts
         .judged
         .and_then(|(_, run)| facts.simulation.nominal_scalar_output(run, output.id));
+    let receipt = reading.as_ref().map(|reading| reading.receipt);
     let requested = limit.map_or("", |limit| limit.unit.as_str());
     let unit = if requested.is_empty() {
         receipt
@@ -158,9 +159,12 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
         Some((sheet, row))
     });
     let nominal = judged.and_then(|(_, row)| row.nominal.as_ref().or(row.cells.first()));
-    let value = nominal
-        .and_then(|cell| cell.value)
-        .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
+    let decided = nominal.and_then(|cell| cell.value);
+    let value = decided.or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
+    let open = reading
+        .as_ref()
+        .and_then(|reading| reading.open.as_deref())
+        .filter(|_| decided.is_none());
     let unmeasured = value
         .is_none()
         .then(|| {
@@ -188,7 +192,10 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
     cells[Col::Limit.index()] = limit_cell(limit, &unit);
     cells[Col::Value.index()] = value.map_or_else(
         || absent_value(wrong.as_ref()),
-        |value| value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts),
+        |value| match open {
+            Some(why) => undecided_cell(value, &unit, why, facts.digits),
+            None => value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts),
+        },
     );
     cells[Col::Status.index()] = wrong.as_ref().map_or_else(Cell::empty, |wrong| {
         Cell::text(status_words(wrong, &unit, facts.digits))
@@ -265,14 +272,21 @@ pub(crate) fn reading_sentence(model: &Model, output: &SavedOutput, test: &str) 
     let Some(run) = super::super::output_evidence::selected_plan_dataset(model) else {
         return Some(format!("It is read on the next run of {test}."));
     };
-    if let Some(receipt) = model.simulation.nominal_scalar_output(run, output.id)
-        && let Some(value) = receipt.value()
+    if let Some(nominal) = model.simulation.nominal_scalar_output(run, output.id)
+        && let Some(value) = nominal.receipt.value()
     {
-        let unit = receipt
+        let unit = nominal
+            .receipt
             .scalar_display_unit()
             .map_or_else(|| output.value_unit(), str::to_owned);
         let reading = reading_text(value.value(), &unit, significant_digits(model));
-        return Some(format!("It reads {reading} on Run {}.", run.id));
+        return Some(match nominal.open {
+            Some(why) => format!(
+                "It reads {reading} on Run {}, which is undecided: {why}.",
+                run.id
+            ),
+            None => format!("It reads {reading} on Run {}.", run.id),
+        });
     }
     unmeasured(&model.simulation, run, output).map(|reason| format!("{reason}."))
 }
@@ -461,6 +475,21 @@ fn value_cell(
         cell = cell.meter(used, tone);
     }
     cell
+}
+
+/// The value of an output the run was cut short of, marked with the word
+/// Verify says of it; `why` is under the pointer.
+pub(in crate::workbench) fn undecided_cell(
+    value: f64,
+    unit: &str,
+    why: &str,
+    digits: usize,
+) -> Cell {
+    let text = rspice_results::cut_short::undecided(&reading_text(value, unit, digits));
+    Cell::runs(reading_runs(&text, unit))
+        .toned(Tone::Caution)
+        .hint(format!("Undecided: {why}."))
+        .sort_by(SortKey::Number(value))
 }
 
 /// How much of its limit `value` uses: its share of a ceiling, a floor's

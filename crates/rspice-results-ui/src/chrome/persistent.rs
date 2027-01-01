@@ -226,6 +226,9 @@ pub struct MeasurementReadout {
     pub reading: Result<(f64, String), String>,
     /// Over a family, the statistic it reports and what the members read.
     pub family: Option<FamilyMeasurementSummary>,
+    /// Why what it read is not decided: it reads past the end of a run that
+    /// was cut short.
+    pub open: Option<String>,
 }
 
 impl MeasurementReadout {
@@ -237,6 +240,10 @@ impl MeasurementReadout {
             |statistic| format!("{} {}", self.name, statistic.label()),
         );
         let reading = match &self.reading {
+            Ok((value, unit)) if self.open.is_some() => {
+                let value = value_text(*value, unit, statistic, significant_digits);
+                return format!("{name} = {}", rspice_results::cut_short::undecided(&value));
+            }
             Ok((value, unit)) => Ok((*value, unit.as_str(), statistic)),
             Err(why) => Err(why.as_str()),
         };
@@ -298,16 +305,19 @@ pub fn evidence_bar(
                             );
                         }
                         for measurement in measurements {
-                            let color = if measurement.reading.is_ok() {
-                                t.color.text
-                            } else {
-                                t.color.text_dim
+                            let color = match (&measurement.reading, &measurement.open) {
+                                (Err(_), _) => t.color.text_dim,
+                                (Ok(_), Some(_)) => t.color.warn,
+                                (Ok(_), None) => t.color.text,
                             };
-                            ui.label(
+                            let shown = ui.label(
                                 RichText::new(measurement.text(significant_digits))
                                     .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                                     .color(color),
                             );
+                            if let Some(why) = &measurement.open {
+                                shown.on_hover_text(format!("Undecided: {why}."));
+                            }
                             if let Some(family) = &measurement.family {
                                 ui.label(
                                     RichText::new(family_text(family, significant_digits))
@@ -340,14 +350,24 @@ fn measurement_text(
     significant_digits: usize,
 ) -> String {
     match reading {
-        Ok((value, _, Some(FamilyStatistic::Yield))) => format!("{name} = {}", percent(value)),
-        Ok((value, unit, _)) => {
-            format!(
-                "{name} = {}",
-                fmt_si_significant(value, unit, significant_digits)
-            )
-        }
+        Ok((value, unit, statistic)) => format!(
+            "{name} = {}",
+            value_text(value, unit, statistic, significant_digits)
+        ),
         Err(why) => format!("{name}: {why}"),
+    }
+}
+
+/// What a measurement read, as the evidence bar prints it.
+fn value_text(
+    value: f64,
+    unit: &str,
+    statistic: Option<FamilyStatistic>,
+    significant_digits: usize,
+) -> String {
+    match statistic {
+        Some(FamilyStatistic::Yield) => percent(value),
+        _ => fmt_si_significant(value, unit, significant_digits),
     }
 }
 

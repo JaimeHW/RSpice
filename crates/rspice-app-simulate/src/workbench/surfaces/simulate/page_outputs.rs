@@ -59,6 +59,7 @@ use rspice_ui_kit::input::paste;
 use super::name_field;
 
 pub(super) use cells::reading_sentence;
+pub(in crate::workbench) use cells::undecided_cell;
 
 pub use check::{OutputCheck, materialized_traces, open_materialized_traces, output_check};
 #[cfg(any(test, feature = "test-support"))]

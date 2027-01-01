@@ -141,6 +141,8 @@ struct OutputRow {
     plot: bool,
     /// The newest run's value at its nominal point, when it gave one.
     value: Option<f64>,
+    /// Why that value is not decided, where the run was cut short of it.
+    open: Option<String>,
     unit: String,
     /// Why the row is marked: it fails its limit.
     problem: Option<String>,
@@ -558,12 +560,17 @@ fn output_rows(model: &Model) -> Vec<OutputRow> {
                     .iter()
                     .find(|row| row.specification_id == Some(limit.id))
             });
-            let receipt =
+            let reading =
                 run.and_then(|run| model.simulation.nominal_scalar_output(run, output.id));
+            let receipt = reading.as_ref().map(|reading| reading.receipt);
             let requested = limit.map_or("", |limit| limit.unit.as_str());
-            let value = judged
-                .and_then(|row| row.nominal.as_ref()?.value)
-                .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
+            let decided = judged.and_then(|row| row.nominal.as_ref()?.value);
+            let value =
+                decided.or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
+            let open = reading
+                .as_ref()
+                .and_then(|reading| reading.open.clone())
+                .filter(|_| decided.is_none());
             let problem = judged.and_then(|row| match row.status {
                 Some(RowStatus::Fail) => Some(match limit_text(&row.comparison, &row.unit) {
                     Some(limit) => format!("Fails its limit, {limit}"),
@@ -581,6 +588,7 @@ fn output_rows(model: &Model) -> Vec<OutputRow> {
                 name: output.name.clone(),
                 plot: output.display_intent == SavedOutputDisplayIntent::Plot,
                 value,
+                open,
                 unit: if requested.is_empty() {
                     receipt
                         .and_then(|receipt| receipt.scalar_display_unit())
@@ -611,7 +619,10 @@ fn output_cells(row: &OutputRow, digits: usize) -> Vec<Cell> {
     }
     let value = row
         .value
-        .map_or_else(Cell::absent, |value| reading_cell(value, &row.unit, digits));
+        .map_or_else(Cell::absent, |value| match &row.open {
+            Some(why) => page_outputs::undecided_cell(value, &row.unit, why, digits),
+            None => reading_cell(value, &row.unit, digits),
+        });
     vec![name, value]
 }
 

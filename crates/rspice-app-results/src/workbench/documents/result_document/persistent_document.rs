@@ -695,6 +695,7 @@ fn read_measurements(
             persistent::MeasurementReadout {
                 name: measurement.label.clone(),
                 family: read.as_ref().ok().and_then(|read| read.family.clone()),
+                open: read.as_ref().ok().and_then(|read| read.open.clone()),
                 reading: read.map(|read| (read.value, read.unit)),
             }
         })

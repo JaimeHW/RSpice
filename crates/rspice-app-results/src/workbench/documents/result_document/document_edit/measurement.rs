@@ -582,7 +582,9 @@ fn kept_reading(
     let digits = super::measurement_table::digits(state);
     Some(
         super::measurement_reading::read_kept(state, document, measurement, run).map(|read| {
-            rspice_results::number_format::fmt_column_reading(read.value, &read.unit, digits)
+            let text =
+                rspice_results::number_format::fmt_column_reading(read.value, &read.unit, digits);
+            read.marked(text)
         }),
     )
 }

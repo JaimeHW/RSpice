@@ -73,6 +73,77 @@ fn run_of_points(points: &[(AnalysisType, f64, bool, Option<u64>)]) -> Vec<Analy
         .collect()
 }
 
+/// What an output reading `expression` gave an analysis, or why it gave
+/// nothing.
+fn receipt(
+    output: crate::product::SavedOutputId,
+    expression: &str,
+    read: Result<f64, &str>,
+) -> rspice_results::saved_output::SavedOutputReceipt {
+    use rspice_results::saved_output::{
+        ComplexExpressionPolicy, SavedOutputDisplayIntent, SavedOutputKind,
+        SavedOutputMaterializationStatus as Status, SavedOutputReceipt, ScalarOutputValue,
+    };
+    SavedOutputReceipt {
+        scalar_unit: None,
+        output_id: output,
+        output_revision: crate::product::ObjectRevision::INITIAL,
+        analysis_id: crate::product::AnalysisInstanceId::new(),
+        contract_digest: crate::product::ContentDigest::from_bytes([3; 32]),
+        name: "vmax".to_owned(),
+        source_expression: expression.to_owned(),
+        complex_policy: ComplexExpressionPolicy::default(),
+        output_kind: SavedOutputKind::DerivedExpression,
+        save: true,
+        display_intent: SavedOutputDisplayIntent::default(),
+        source_bindings: None,
+        status: match read {
+            Ok(value) => Status::Evaluated {
+                value: ScalarOutputValue::new(value).expect("a number"),
+            },
+            Err(reason) => Status::Unavailable {
+                reason: reason.to_owned(),
+            },
+        },
+    }
+}
+
+/// An output is read at the nominal point, and is not decided where the
+/// transient there was cut short of it.
+#[test]
+fn an_output_is_undecided_where_the_nominal_point_was_cut_short() {
+    let output = crate::product::SavedOutputId::new();
+    let mut state = SimulationState::default();
+    let run = state.start_imported_run().expect("a run starts");
+    let points = [
+        (AnalysisType::Transient, 125.0, false, None),
+        (AnalysisType::Transient, 27.0, true, None),
+    ];
+    for (mut analysis, value) in run_of_points(&points).into_iter().zip([1.0, 2.0]) {
+        analysis
+            .saved_output_receipts
+            .push(receipt(output, "max(V(out))", Ok(value)));
+        run.add_analysis(analysis);
+    }
+    let read = |state: &SimulationState| {
+        let run = &state.retained.runs[0];
+        let nominal = state.nominal_scalar_output(run, output).expect("a value");
+        (nominal.receipt.value().unwrap().value(), nominal.open)
+    };
+    assert_eq!(read(&state), (2.0, None));
+
+    let cut = rspice_results::cut_short::CutShort {
+        last_time: 1.2e-3,
+        stop_time: 5e-3,
+        measurements: Vec::new(),
+        assertions: Vec::new(),
+    };
+    state.retained.runs[0].analyses[0].checks.cut_short = Some(cut.clone());
+    assert_eq!(read(&state), (2.0, None), "another point was cut short");
+    state.retained.runs[0].analyses[1].checks.cut_short = Some(cut.clone());
+    assert_eq!(read(&state), (2.0, Some(cut.reason())));
+}
+
 /// A run whose first points are a corner and a trial is shown at its nominal
 /// point once it is over; one of its analyses picked as it went stays shown.
 #[test]

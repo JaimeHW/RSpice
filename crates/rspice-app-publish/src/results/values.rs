@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rspice_app_state::state::{AnalysisResult, RetainedTrace, SimulationRun};
 use rspice_publication::format::{Measured, Verdict};
+use rspice_results::cut_short::undecided;
 use rspice_results::number_format::fmt_measured;
 use rspice_results::specification::SpecificationComparison;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
@@ -128,10 +129,15 @@ fn unlimited<'a>(
         unit: Option<&'a str>,
         error: Option<&'a str>,
         range: Option<(f64, f64)>,
+        /// Why one of the values is not decided, where a run was cut short.
+        open: Option<String>,
     }
     let mut held: Vec<Held<'_>> = Vec::new();
     let mut places = HashMap::new();
-    for measurement in analyses.flat_map(|analysis| &analysis.measurements) {
+    let measured = analyses.flat_map(|analysis| {
+        (analysis.measurements.iter()).map(move |measurement| (analysis, measurement))
+    });
+    for (analysis, measurement) in measured {
         let name = measurement.name.to_ascii_lowercase();
         let Some(called) = called(&measurement.name).filter(|_| !bounded.contains(&name)) else {
             continue;
@@ -142,30 +148,40 @@ fn unlimited<'a>(
                 unit: (measurement.units.as_ref()).and_then(|units| units.value.symbol()),
                 error: measurement.error.as_deref(),
                 range: None,
+                open: None,
             });
             held.len() - 1
         });
         if let Some(value) = measurement.value.filter(|value| value.is_finite()) {
             let (least, most) = held[place].range.unwrap_or((value, value));
             held[place].range = Some((least.min(value), most.max(value)));
+            if held[place].open.is_none() {
+                held[place].open = analysis.open_measurement(measurement);
+            }
         }
     }
     held.into_iter()
         .map(|held| {
             let said = |value: f64| fmt_measured(value, held.unit, digits);
+            let value = match held.range {
+                Some((least, most)) if least < most => {
+                    format!("{} to {}", said(least), said(most))
+                }
+                Some((value, _)) => said(value),
+                None => String::new(),
+            };
             Measured {
                 name: held.name.to_owned(),
-                value: match held.range {
-                    Some((least, most)) if least < most => {
-                        format!("{} to {}", said(least), said(most))
-                    }
-                    Some((value, _)) => said(value),
-                    None => String::new(),
+                value: match held.open {
+                    Some(_) => undecided(&value),
+                    None => value,
                 },
                 limit: String::new(),
                 verdict: Verdict::NoLimit,
                 why: match (held.range, held.error) {
-                    (Some(_), _) => String::new(),
+                    (Some(_), _) => held
+                        .open
+                        .map_or_else(String::new, |why| format!("Undecided: {why}.")),
                     (None, Some(error)) => error.to_owned(),
                     (None, None) => "The run gave no value.".to_owned(),
                 },
@@ -206,7 +222,7 @@ fn limited(row: &Row) -> Measured {
         Some(RowStatus::Error | RowStatus::NotMeasured) | None => Verdict::Unknown,
     };
     let why = match (&value, &row.failure) {
-        (_, Some(failure)) if verdict == Verdict::Unknown => failure.clone(),
+        (_, Some(failure)) if verdict == Verdict::Unknown || value.is_none() => failure.clone(),
         (None, _) => "The run gave no value.".to_owned(),
         _ => String::new(),
     };
@@ -227,5 +243,56 @@ fn in_words(comparison: &SpecificationComparison, unit: &str) -> String {
         (Some(least), None) => format!("at least {}", said(least)),
         (None, Some(most)) => format!("at most {}", said(most)),
         (Some(least), Some(most)) => format!("{} to {}", said(least), said(most)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_app_state::state::AnalysisType;
+
+    /// A value the run was cut short of has the word on the page that Results
+    /// and Verify say of it, and the reason; one that was settled before has
+    /// neither.
+    #[test]
+    fn a_published_value_of_a_cut_short_run_is_undecided() {
+        let mut analysis = AnalysisResult::new(1, AnalysisType::Transient, "TRAN");
+        for (name, value) in [("vmax", 2.0), ("t_rise", 3.0)] {
+            analysis
+                .measurements
+                .push(rspice_results::engine_evidence::MeasureResult::success(
+                    name, value,
+                ));
+        }
+        analysis.checks.cut_short = Some(rspice_results::cut_short::CutShort {
+            last_time: 1.2e-3,
+            stop_time: 5e-3,
+            measurements: vec!["VMAX".to_owned()],
+            assertions: Vec::new(),
+        });
+
+        let values = unlimited(std::iter::once(&analysis), &HashSet::new(), 4);
+        let said: Vec<_> = values
+            .iter()
+            .map(|value| {
+                (
+                    value.name.as_str(),
+                    value.value.as_str(),
+                    value.why.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "vmax",
+                    "undecided \u{b7} 2.000",
+                    "Undecided: the transient stopped at 1.2 ms of 5 ms, because its results had \
+                     no more room.",
+                ),
+                ("t_rise", "3.000", ""),
+            ]
+        );
     }
 }

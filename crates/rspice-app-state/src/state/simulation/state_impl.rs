@@ -4,6 +4,16 @@ use super::*;
 use crate::product::{DatasetId, RunId};
 use rspice_results::saved_output::SavedOutputReceipt;
 
+/// What a test's output reads at the nominal point of a run.
+#[derive(Debug, Clone)]
+pub struct NominalOutput<'a> {
+    /// The reading: its value and the value's unit.
+    pub receipt: &'a SavedOutputReceipt,
+    /// Why the value is not decided: it reads past the end of a run that was
+    /// cut short, so it is what the part that was solved gives.
+    pub open: Option<String>,
+}
+
 impl SimulationState {
     /// Lifecycle of the exact execution currently owned by the controller.
     #[must_use]
@@ -348,24 +358,27 @@ impl SimulationState {
         &'a self,
         run: &'a SimulationRun,
         output: crate::product::SavedOutputId,
-    ) -> Option<&'a SavedOutputReceipt> {
+    ) -> Option<NominalOutput<'a>> {
         let mut first = None;
         for (position, receipt) in self.output_receipts(run, output) {
             if receipt.value().is_none() {
                 continue;
             }
-            let nominal = run
-                .analyses
-                .get(position)
+            let analysis = run.analyses.get(position);
+            let nominal = analysis
                 .and_then(|analysis| analysis.provenance())
                 .and_then(|provenance| provenance.pvt_point())
                 .is_none_or(|point| point.is_nominal());
             if nominal {
-                return Some(receipt);
+                first = Some((analysis, receipt));
+                break;
             }
-            first.get_or_insert(receipt);
+            first.get_or_insert((analysis, receipt));
         }
-        first
+        first.map(|(analysis, receipt)| NominalOutput {
+            receipt,
+            open: analysis.and_then(|analysis| analysis.open_output(receipt)),
+        })
     }
 
     /// The readings taken of `run` for the outputs its test gained after it

@@ -60,6 +60,19 @@ enum Reading {
     Absent,
 }
 
+impl Reading {
+    /// The number printed as `text`; `open` says why it is not decided.
+    fn of(text: String, open: Option<&str>) -> Self {
+        match open {
+            Some(why) => Self::Undecided {
+                text: rspice_results::cut_short::undecided(&text),
+                why: format!("Undecided: {why}."),
+            },
+            None => Self::Value(text),
+        }
+    }
+}
+
 /// One row of the table.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -123,13 +136,7 @@ fn over_points(
     let one = |reading: &PointReading| match &reading.value {
         PointValue::Value(number) => {
             let text = format(number.value, number.unit.as_deref());
-            match &number.open {
-                Some(why) => Reading::Undecided {
-                    text: rspice_results::cut_short::undecided(&text),
-                    why: format!("Undecided: {why}."),
-                },
-                None => Reading::Value(text),
-            }
+            Reading::of(text, number.open.as_deref())
         }
         PointValue::Failed(why) => Reading::Failed(why.clone()),
         PointValue::NotRun => Reading::Failed("The run has not solved this point.".to_owned()),
@@ -529,9 +536,10 @@ fn read_page(state: ResultsReads<'_>, open: &HashSet<String>) -> Page {
                 .map(|run| {
                     match super::measurement_reading::read_kept(state, document, measurement, run) {
                         Ok(read) => {
-                            Reading::Value(rspice_results::number_format::fmt_column_reading(
+                            let text = rspice_results::number_format::fmt_column_reading(
                                 read.value, &read.unit, digits,
-                            ))
+                            );
+                            Reading::of(text, read.open.as_deref())
                         }
                         Err(why) => Reading::Failed(why),
                     }

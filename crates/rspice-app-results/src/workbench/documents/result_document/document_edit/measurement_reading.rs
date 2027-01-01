@@ -23,6 +23,20 @@ pub struct KeptReading {
     pub unit: String,
     /// Over a family, what its members read.
     pub family: Option<FamilyMeasurementSummary>,
+    /// Why the value is not decided: it reads past the end of a run that was
+    /// cut short, so it is what the part that was solved gives.
+    pub open: Option<String>,
+}
+
+impl KeptReading {
+    /// `text`, the value as the page prints it, marked where it is not
+    /// decided.
+    pub fn marked(&self, text: String) -> String {
+        match self.open {
+            Some(_) => rspice_results::cut_short::undecided(&text),
+            None => text,
+        }
+    }
 }
 
 /// What `measurement`, kept by `document`, reads on `run`: on the analysis
@@ -64,6 +78,7 @@ pub fn read_kept(
                 unit()
             },
             family: Some(summary),
+            open: why_open(analysis, expression, None),
         });
     }
     let window = window(state, measurement.window, run, analysis)?;
@@ -75,7 +90,23 @@ pub fn read_kept(
         },
         unit: unit(),
         family: None,
+        open: why_open(analysis, expression, window),
     })
+}
+
+/// Why what `expression` reads on `analysis` over `window`, or over every
+/// sample, is not decided: the run was cut short, and it reads on.
+fn why_open(
+    analysis: &AnalysisResult,
+    expression: &str,
+    window: Option<(f64, f64)>,
+) -> Option<String> {
+    let cut = analysis.checks.cut_short.as_ref()?;
+    if window.is_some_and(|(_, to)| to <= cut.last_time) {
+        return None;
+    }
+    let expression = crate::analysis::calculator::parser::try_parse(expression).ok()?;
+    cut.leaves_open(&expression, true).then(|| cut.reason())
 }
 
 /// The part of the x-axis a measurement over `window` reads on `analysis`
@@ -148,4 +179,31 @@ pub(super) fn pane_analysis<'a>(
         super::super::create_document::source_analysis_identity(run, analysis)
             == binding.analysis_id
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a run that was cut short, a reading of the whole record is not
+    /// decided; one that ends within the part that was solved is, as is one
+    /// of an event that was found there.
+    #[test]
+    fn a_kept_reading_past_the_end_of_a_cut_short_run_is_not_decided() {
+        let mut analysis = AnalysisResult::new(1, crate::state::AnalysisType::Transient, "TRAN");
+        assert_eq!(why_open(&analysis, "max(V(out))", None), None);
+        analysis.checks.cut_short = Some(rspice_results::cut_short::CutShort {
+            last_time: 1.2e-3,
+            stop_time: 5e-3,
+            measurements: Vec::new(),
+            assertions: Vec::new(),
+        });
+        let why = "the transient stopped at 1.2 ms of 5 ms, because its results had no more room";
+        for window in [None, Some((0.0, 2e-3))] {
+            let open = why_open(&analysis, "max(V(out))", window);
+            assert_eq!(open.as_deref(), Some(why), "{window:?}");
+        }
+        assert_eq!(why_open(&analysis, "max(V(out))", Some((0.0, 1e-3))), None);
+        assert_eq!(why_open(&analysis, "cross(V(out), 0.5)", None), None);
+    }
 }

@@ -48,7 +48,13 @@ impl CutShort {
     #[must_use]
     pub fn leaves_output_open(&self, expression: &str, found: bool) -> bool {
         crate::calculator::spice_parser::try_parse(expression)
-            .is_ok_and(|expression| !is_settled(&expression, found, self.last_time))
+            .is_ok_and(|expression| self.leaves_open(&expression, found))
+    }
+
+    /// [`Self::leaves_output_open`] of an expression that was read already.
+    #[must_use]
+    pub fn leaves_open(&self, expression: &CalculatorExpr, found: bool) -> bool {
+        !is_settled(expression, found, self.last_time)
     }
 }
 

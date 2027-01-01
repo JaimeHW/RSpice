@@ -292,7 +292,7 @@ pub struct Measured {
     pub limit: String,
     #[serde(default)]
     pub verdict: Verdict,
-    /// Why there is no value.
+    /// Why there is no value, or why the one there is, is not decided.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
     /// The figure that shows it, as an index in [`ResultSet::figures`].
