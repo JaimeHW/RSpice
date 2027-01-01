@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(draft.integration_mode, NoiseIntegrationMode::Enabled);
         assert_eq!(
             draft.to_config().expect_err("no output node is named"),
-            "output node or expression is required"
+            rspice_simulation_contract::drafts::NO_NOISE_OUTPUT
         );
         let named_output = NoiseDraft {
             output: "out".to_owned(),
@@ -506,7 +506,7 @@ mod tests {
             named_output
                 .to_config()
                 .expect_err("no input source is named"),
-            "input source is required"
+            rspice_simulation_contract::drafts::NO_NOISE_INPUT
         );
         assert!(
             NoiseDraft {

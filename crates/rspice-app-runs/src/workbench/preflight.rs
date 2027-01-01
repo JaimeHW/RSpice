@@ -39,7 +39,9 @@ use rspice_app_state::workbench::app_state::design_checks::{CheckScope, WorkedOu
 use rspice_app_state::workbench::app_state::design_names::DesignNames;
 use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::drafts::{NO_NESTED_NAME, NO_SWEPT_NAME};
+use rspice_simulation_contract::drafts::{
+    NO_NESTED_NAME, NO_NOISE_INPUT, NO_NOISE_OUTPUT, NO_SWEPT_NAME,
+};
 use rspice_simulation_contract::field_refusal::FieldRefusal;
 use rspice_simulation_contract::spice_value::SpiceValueError;
 
@@ -2033,9 +2035,11 @@ fn field_finding(name: &str, refusal: &FieldRefusal) -> (Option<String>, String)
         "This analysis has no probe" => Some(("has no probe", "Choose the loop's probe to run")),
         NO_SWEPT_NAME => Some((error, "Choose what to sweep")),
         NO_NESTED_NAME => Some((error, "Choose what the second sweep steps")),
-        "output node is empty" => {
-            Some(("has no output node", "Choose the node the noise is read at"))
-        }
+        NO_NOISE_OUTPUT => Some(("has no output node", "Choose the node the noise is read at")),
+        NO_NOISE_INPUT => Some((
+            "has no input source",
+            "Choose the source the noise is referred to",
+        )),
         _ => None,
     };
     if let Some((lacks, change)) = missing {

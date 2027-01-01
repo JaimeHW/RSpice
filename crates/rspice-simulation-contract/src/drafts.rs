@@ -15,7 +15,7 @@ pub use core::{AcSetup, DcSetup, DistoDraft, TranNoise, TranSetup};
 pub use dc_sweep::{NO_NESTED_NAME, NO_SWEPT_NAME};
 pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
-pub use noise::NoiseDraft;
+pub use noise::{NO_NOISE_INPUT, NO_NOISE_OUTPUT, NoiseDraft};
 pub use statistical::{
     AcMismatchDraft, DcMismatchDraft, ac_mismatch_refusals, dc_mismatch_refusals,
     dc_mismatch_share_threshold, validate_ac_mismatch, validate_dc_mismatch,

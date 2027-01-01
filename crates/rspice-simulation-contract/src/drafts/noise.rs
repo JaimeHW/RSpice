@@ -9,6 +9,13 @@ use crate::config::{
 };
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 
+/// Said of a noise analysis that names nothing to read the noise at.
+pub const NO_NOISE_OUTPUT: &str =
+    "name the node or voltage the noise is read at, such as out or V(out)";
+
+/// Said of a noise analysis that names no source to refer the noise to.
+pub const NO_NOISE_INPUT: &str = "name the source the noise is referred to, such as V1";
+
 /// Noise draft with an independent, losslessly persisted analysis contract.
 ///
 /// It owns its point count and sweep mode rather than borrowing AC's. Raw text
@@ -100,7 +107,7 @@ impl NoiseDraft {
         );
         let input_source = self.input.trim().to_owned();
         if input_source.is_empty() {
-            refused.refuse("Input source", "input source is required");
+            refused.refuse("Input source", NO_NOISE_INPUT);
         }
 
         // A sweep over a variable at one frequency is the run's own table:
@@ -210,7 +217,7 @@ fn parse_noise_output_expression(
 ) -> Result<(String, String), String> {
     let output = output.trim();
     if output.is_empty() {
-        return Err("output node or expression is required".to_owned());
+        return Err(NO_NOISE_OUTPUT.to_owned());
     }
     let has_voltage_prefix = output
         .get(..2)
