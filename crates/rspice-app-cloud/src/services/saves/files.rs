@@ -1,6 +1,7 @@
 //! What of a project goes to the cloud: its file as it is stored here, the
 //! results kept beside it, and the files it reads that lie in its folder. What
-//! it reads from anywhere else stays on this computer, and is named.
+//! it reads from anywhere else stays on this computer and is named. The
+//! project file goes without what it holds of such a file.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
@@ -10,7 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use rspice_app_state::simulation::files_read::{OwnFolders, files_beside, path_in_folder};
+use rspice_app_state::simulation::files_copied::copy_files;
+use rspice_app_state::simulation::files_named::CopiedFiles;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_state::simulation::files_read::{Beside, OwnFolders, files_beside, path_in_folder};
 use rspice_cloud_client::contract::{
     MAX_ARTIFACT_BYTES, PREVIEW_NAME, ProjectFile, ProjectFilePart, ProjectFileRole,
 };
@@ -46,8 +50,16 @@ pub struct Source {
 pub struct Contents {
     /// The project file first.
     pub files: Vec<Found>,
-    /// The files and folders it reads that lie outside its own folder.
-    pub stays: Vec<String>,
+    /// What it reads from other folders. Nothing of it is sent.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+/// A file in another folder, or a library in a folder of its own there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    pub name: String,
+    /// About how much larger the project is with a copy of it.
+    pub size: u64,
 }
 
 /// A file of the project.
@@ -502,22 +514,44 @@ impl Source {
     ) -> Result<Contents, String> {
         look(&self.file, &self.folders, with_results)
     }
+
+    /// Copy what the project reads from other folders into its own. `None`
+    /// when there is nothing like that.
+    pub fn copy_from_elsewhere(&self) -> Result<Option<CopiedFiles>, String> {
+        let (_, project) = read_project(&self.file, &self.folders)?;
+        let may_be_named = |name: &str| ProjectFileRole::Linked.allows_name(name);
+        copy_files(&project, &self.file, &self.folders, &may_be_named)
+    }
+}
+
+/// The bytes of a project file, and the project without its results.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_project(
+    file: &Path,
+    folders: &OwnFolders,
+) -> Result<(Vec<u8>, rspice_project::ProjectFile), String> {
+    let bytes = std::fs::read(file).map_err(|error| cannot_read(&error))?;
+    let project =
+        rspice_project::persistence::read_without_results(&bytes, file, &folders.variables)
+            .map_err(|error| cannot_read(&error))?;
+    Ok((bytes, project))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cannot_read(error: &dyn std::fmt::Display) -> String {
+    format!("The project file could not be read: {error}.")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result<Contents, String> {
-    let cannot =
-        |error: &dyn std::fmt::Display| format!("The project file could not be read: {error}.");
     let name = named(project_file.file_name().and_then(|name| name.to_str()))?;
-    let bytes = std::fs::read(project_file).map_err(|error| cannot(&error))?;
-    let project =
-        rspice_project::persistence::read_without_results(&bytes, project_file, &folders.variables)
-            .map_err(|error| cannot(&error))?;
+    let (bytes, project) = read_project(project_file, folders)?;
     let folder = project_file.parent().unwrap_or(Path::new("."));
     let itself = project_file.canonicalize().ok();
     let mut linked = BTreeMap::new();
-    let mut stays = Vec::new();
-    for path in files_beside(&project, project_file, folders).files {
+    let mut elsewhere = BTreeMap::new();
+    let Beside { files: read, held } = files_beside(&project, project_file, folders);
+    for path in read {
         if path.canonicalize().ok() == itself {
             continue;
         }
@@ -527,11 +561,17 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
             Some(name) => {
                 linked.entry(name).or_insert(path);
             }
-            None => stays.push(rspice_design::deck::plain_path(&path).display().to_string()),
+            None => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                let name = name.to_string_lossy().into_owned();
+                let size = size_of(&path);
+                let place = path.canonicalize().unwrap_or(path);
+                elsewhere.insert((name.clone(), place), Elsewhere { name, size });
+            }
         }
     }
-    stays.sort();
-    stays.dedup();
+    // Nobody was asked about what is in there of other folders.
+    let bytes = held.from(bytes).map_err(|error| cannot_read(&error))?;
     let mut files = vec![Found {
         role: ProjectFileRole::Project,
         name,
@@ -559,7 +599,24 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
             });
         }
     }
-    Ok(Contents { files, stays })
+    Ok(Contents {
+        files,
+        elsewhere: elsewhere.into_values().collect(),
+    })
+}
+
+/// The size of a file, or of all that is in a folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn size_of(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return path.metadata().map_or(0, |about| about.len());
+    };
+    (entries.flatten())
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => size_of(&entry.path()),
+            _ => entry.metadata().map_or(0, |about| about.len()),
+        })
+        .sum()
 }
 
 /// The name of the project file in the cloud.
@@ -617,8 +674,13 @@ impl Source {
         }));
         Ok(Contents {
             files,
-            stays: Vec::new(),
+            elsewhere: Vec::new(),
         })
+    }
+
+    /// The browser has no other folders.
+    pub fn copy_from_elsewhere(&self) -> Result<Option<CopiedFiles>, String> {
+        Ok(None)
     }
 }
 

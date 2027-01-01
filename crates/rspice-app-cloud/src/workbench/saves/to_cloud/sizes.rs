@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rspice_cloud_client::contract::StorageUse;
 
 use super::super::facts::free_in;
-use super::super::{Here, Sizes};
+use super::super::{Elsewhere, Here, Sizes};
 use super::source;
 use crate::services::server::Answer;
 use crate::workbench::cloud::CloudFeature;
@@ -34,7 +34,8 @@ struct Found {
     all: (u64, u64),
     /// What the cloud does not have.
     new: (u64, u64),
-    stays: Vec<String>,
+    /// The names of what lies in other folders, and how large that is.
+    elsewhere: (Vec<String>, u64),
 }
 
 impl Look {
@@ -45,13 +46,18 @@ impl Look {
         };
         // Nothing is said of the room before the server said how much it is.
         let free = storage.map_or(u64::MAX, free_in);
-        here.sizes = Some(Sizes {
-            with_results: found.all.0,
-            without_results: found.all.1,
-            too_much_with_results: found.new.0.saturating_sub(free),
-            too_much_without_results: found.new.1.saturating_sub(free),
+        let sizes = |copies: u64| Sizes {
+            with_results: found.all.0 + copies,
+            without_results: found.all.1 + copies,
+            too_much_with_results: (found.new.0 + copies).saturating_sub(free),
+            too_much_without_results: (found.new.1 + copies).saturating_sub(free),
+        };
+        here.sizes = Some(sizes(0));
+        let (names, copies) = &found.elsewhere;
+        here.elsewhere = (!names.is_empty()).then(|| Elsewhere {
+            names: names.clone(),
+            sizes: sizes(*copies),
         });
-        here.stays_here.clone_from(&found.stays);
     }
 }
 
@@ -101,7 +107,12 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>) {
         Ok(Found {
             all: contents.sizes(),
             new: contents.new_since(&version, &known),
-            stays: contents.stays,
+            elsewhere: (
+                (contents.elsewhere.iter())
+                    .map(|file| file.name.clone())
+                    .collect(),
+                contents.elsewhere.iter().map(|file| file.size).sum(),
+            ),
         })
     }));
 }

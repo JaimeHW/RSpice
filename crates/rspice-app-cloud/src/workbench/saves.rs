@@ -17,15 +17,16 @@ mod window;
 use egui::Context;
 
 pub use facts::{
-    Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
-    InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
+    Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Elsewhere,
+    Facts, Here, InCloud, Known, LocalVersion, NotSent, OtherFiles, Question, Sending, Sizes,
+    Versions,
 };
 pub use from_cloud::{Coming, Taken};
 pub(crate) use from_cloud::{go_over, went_over};
 pub use window::OpenWindows;
 pub(crate) use window::{
     ask_when_free, open_from_title, open_projects, open_save_to_cloud, open_versions,
-    show_open_from_cloud, show_question, show_save_to_cloud, show_versions,
+    show_open_from_cloud, show_other_files, show_question, show_save_to_cloud, show_versions,
 };
 
 use crate::services::saves::record::Records;
@@ -72,7 +73,7 @@ impl Saves {
 
     /// What the title bar says beside the project's name.
     pub fn title_note(&self) -> Option<TitleNote> {
-        let said = title::said(&self.in_cloud()?.sending)?;
+        let said = title::said_of_project(self.in_cloud()?)?;
         Some(TitleNote {
             words: said.words,
             warns: said.warns,
@@ -87,13 +88,15 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     for ask in std::mem::take(&mut cx.own.saves.asks) {
         match ask {
             Ask::SaveToCloud { .. }
+            | Ask::OtherFiles(_)
             | Ask::EachSave(_)
             | Ask::SendAgain(_)
             | Ask::OpenMine
             | Ask::KeepMine
             | Ask::TakeFromCloud
             | Ask::KeepOnlyHere
-            | Ask::SaveToCloudAgain => to_cloud::carry_out(cx, ask),
+            | Ask::SaveToCloudAgain
+            | Ask::Forget => to_cloud::carry_out(cx, ask),
             Ask::ReadProjects
             | Ask::ReadVersions(_)
             | Ask::Open { .. }
@@ -104,7 +107,6 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
             | Ask::DeleteVersion { .. }
             | Ask::GoBack { .. }
             | Ask::OpenAsCopy { .. } => from_cloud::carry_out(cx, ask),
-            Ask::Forget => cx.own.saves.facts.asked = None,
         }
     }
     to_cloud::poll(cx, ctx);

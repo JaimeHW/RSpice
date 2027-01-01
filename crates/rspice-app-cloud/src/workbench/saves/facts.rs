@@ -4,7 +4,7 @@
 use rspice_cloud_client::contract::{NewerSave, Project, ProjectVersion, StorageUse};
 use rspice_cloud_live::Uuid;
 
-pub use crate::services::saves::EachSave;
+pub use crate::services::saves::{EachSave, OtherFiles};
 
 /// What the windows and the title bar show at the moment.
 #[derive(Debug, Clone, Default)]
@@ -66,11 +66,20 @@ pub struct Here {
     pub refused: Option<String>,
     /// How large it is, once its files were read.
     pub sizes: Option<Sizes>,
-    /// The files it reads that lie outside its own folder. They stay on this
-    /// computer.
-    pub stays_here: Vec<String>,
+    /// What it reads from other folders. `None` when there is nothing, or its
+    /// files were not read yet.
+    pub elsewhere: Option<Elsewhere>,
     /// `None` when it is not in the cloud of this person.
     pub cloud: Option<InCloud>,
+}
+
+/// What a project reads from other folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// The names of the files, and of the libraries in folders of their own.
+    pub names: Vec<String>,
+    /// How large the project is with copies of them.
+    pub sizes: Sizes,
 }
 
 /// The size of a project in bytes.
@@ -88,6 +97,16 @@ pub(super) fn free_in(storage: StorageUse) -> u64 {
     storage.limit_bytes.saturating_sub(storage.used_bytes)
 }
 
+/// "nmos.lib", "nmos.lib and step.csv", or "nmos.lib, step.csv and 3 more".
+pub(super) fn few(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+    }
+}
+
 /// A project of this computer that is in the cloud.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InCloud {
@@ -96,6 +115,9 @@ pub struct InCloud {
     pub name: String,
     pub each_save: EachSave,
     pub sending: Sending,
+    /// The names of the files in other folders that the last Save went to the
+    /// cloud without, unless the person wanted that.
+    pub without: Vec<String>,
 }
 
 /// What became of the last Save.
@@ -205,6 +227,8 @@ pub enum AskedFor {
     },
     /// One of the two versions in a [`Question`] was taken.
     Choice,
+    /// What the project reads from other folders is copied into its own.
+    Copies,
 }
 
 /// What RSpice asks about the project in front by itself.
@@ -239,11 +263,16 @@ pub struct LocalVersion {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// Put the project in front in the cloud under `name`, and send every Save
-    /// from now on.
+    /// from now on. With copies, [`Facts::asked`] says how that goes, and
+    /// nothing goes to the cloud when one cannot be made.
     SaveToCloud {
         name: String,
         each_save: EachSave,
+        /// `None` when it reads nothing from other folders.
+        other_files: Option<OtherFiles>,
     },
+    /// What becomes of the files in other folders, from now on.
+    OtherFiles(OtherFiles),
     /// Send every Save of the project in front this way from now on.
     EachSave(EachSave),
     /// Send the last Save once more, this way.
@@ -297,6 +326,7 @@ pub enum Ask {
     /// back.
     KeepOnlyHere,
     SaveToCloudAgain,
-    /// Forget what [`Facts::asked`] says of the last change.
+    /// Forget what [`Facts::asked`] says of the last change. A project that
+    /// waits for its copies does not go to the cloud then.
     Forget,
 }

@@ -3,7 +3,8 @@
 use egui::{Context, Id, Ui};
 use rspice_cloud_client::contract::MAX_PROJECT_NAME;
 
-use super::super::{Account, Ask, EachSave, Facts, Here, Sizes};
+use super::super::facts::few;
+use super::super::{Account, Ask, EachSave, Elsewhere, Facts, OtherFiles, Sizes};
 use super::Desk;
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows};
 use crate::workbench::cloud::commands::CloudCommand;
@@ -21,6 +22,10 @@ pub(super) struct SaveToCloud {
     name: Option<String>,
     /// 0 with the results and 1 without them, as the choice shows them.
     without_results: usize,
+    /// Whether the files in other folders stay on this computer.
+    leaves: bool,
+    /// Whether the copies were asked for.
+    waits: bool,
 }
 
 /// What the button does.
@@ -50,6 +55,10 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
         desk.open.save_to_cloud = choice == DialogChoice::None;
         return;
     }
+    if form.waits && desk.is_done() {
+        desk.open.save_to_cloud = false;
+        return;
+    }
     // The storage comes with the projects.
     if desk.facts.account == Account::Ready && desk.is_forgotten(&desk.facts.projects) {
         desk.ask(Ask::ReadProjects);
@@ -59,14 +68,26 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
         0 => EachSave::WithResults,
         _ => EachSave::WithoutResults,
     };
-    let foot = foot(desk, here, each_save);
+    let other_files = here.elsewhere.as_ref().map(|_| match form.leaves {
+        true => OtherFiles::Leave,
+        false => OtherFiles::Copy,
+    });
+    let copies = other_files == Some(OtherFiles::Copy);
+    let sizes = match &here.elsewhere {
+        Some(elsewhere) if copies => Some(elsewhere.sizes),
+        _ => here.sizes,
+    };
+    let mut foot = foot(desk, sizes, each_save);
     let saves = matches!(foot.primary.1, Act::Save(_));
+    if let Some(why) = desk.not_copied().filter(|_| copies) {
+        foot.words = Some(why.to_owned());
+    }
     let is_named = !name.trim().is_empty();
     let mut dialog = Dialog::new(TITLE, foot.primary.0)
         .description("What each Save of this project sends to the cloud.")
         .size(DialogSize::Transaction)
         .width_from_content(WIDE)
-        .primary_enabled(is_named || !saves);
+        .primary_enabled((is_named && !desk.is_copying()) || !saves);
     if foot.primary.1 != Act::Close {
         dialog = dialog.ghost("Cancel");
     }
@@ -78,7 +99,7 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
     }
     let facts = desk.facts;
     let choice = dialog.show(ctx, |ui| {
-        rows(ui, facts, here, &mut name, &mut form.without_results);
+        rows(ui, facts, here.elsewhere.as_ref(), sizes, &mut name, form);
     });
     keep_within(&mut name, MAX_PROJECT_NAME);
     let said = name.trim().to_owned();
@@ -91,8 +112,11 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
             desk.ask(Ask::SaveToCloud {
                 name: said,
                 each_save,
+                other_files,
             });
-            desk.open.save_to_cloud = false;
+            form.waits = copies;
+            desk.open.save_to_cloud = copies;
+            return;
         }
         (DialogChoice::Primary, Act::MakeRoom) => {
             desk.then = Some(CloudCommand::OpenFromCloud);
@@ -100,9 +124,12 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, form: &mut SaveToCloud) {
         }
         _ => desk.open.save_to_cloud = false,
     }
+    if form.waits && !desk.open.save_to_cloud {
+        desk.ask(Ask::Forget);
+    }
 }
 
-fn foot(desk: &Desk<'_>, here: &Here, each_save: EachSave) -> Foot {
+fn foot(desk: &Desk<'_>, sizes: Option<Sizes>, each_save: EachSave) -> Foot {
     let warn = |words: String, label, act| Foot {
         words: Some(words),
         primary: (label, act),
@@ -122,7 +149,7 @@ fn foot(desk: &Desk<'_>, here: &Here, each_save: EachSave) -> Foot {
         }
         Account::NotKnown | Account::Ready => {}
     }
-    if let Some(sizes) = &here.sizes
+    if let Some(sizes) = &sizes
         && chosen(sizes, each_save).1 > 0
     {
         let is_free = free_words(desk.facts, sizes, each_save);
@@ -181,13 +208,19 @@ fn free_words(facts: &Facts, sizes: &Sizes, each_save: EachSave) -> String {
     }
 }
 
-fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_results: &mut usize) {
+fn rows(
+    ui: &mut Ui,
+    facts: &Facts,
+    elsewhere: Option<&Elsewhere>,
+    sizes: Option<Sizes>,
+    name: &mut String,
+    form: &mut SaveToCloud,
+) {
     let mut rows = FormRows::in_ui(ui);
     rows.text_sans("Name", Id::new("rspice.save_to_cloud.name"), name, "");
-    let sizes = here
-        .sizes
-        .map(|sizes| [sizes.with_results, sizes.without_results].map(words::size));
-    let [with, without] = sizes.unwrap_or_default();
+    let [with, without] = sizes
+        .map(|sizes| [sizes.with_results, sizes.without_results].map(words::size))
+        .unwrap_or_default();
     rows.stacked_choice_with_values(
         "Save",
         &[
@@ -195,15 +228,17 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
             "The project without its results",
         ],
         &[&with, &without],
-        without_results,
+        &mut form.without_results,
     );
-    rows.derived("From now on, each Save also goes to the cloud. RSpice sends only what changed.");
-    let outside = [
-        "file outside the project's folder stays",
-        "files outside the project's folder stay",
-    ];
-    if let Some(stays) = stays_words(&here.stays_here, outside) {
-        rows.derived(&stays);
+    rows.derived("After this, the normal Save (Ctrl+S) also saves to the cloud.");
+    if let Some(elsewhere) = elsewhere {
+        let options = ["Copy into the project", "Leave on this computer"].map(str::to_owned);
+        let selected = &options[usize::from(form.leaves)];
+        let id = "rspice.save_to_cloud.other_files";
+        if let Some(chosen) = rows.select("Other files", id, selected, &options) {
+            form.leaves = chosen == 1;
+        }
+        rows.derived(&other_files_words(&elsewhere.names, form.leaves));
     }
     // Nobody has a storage who cannot save.
     if matches!(facts.account, Account::SignedOut | Account::NoPlan) {
@@ -217,7 +252,7 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
         }
         return;
     };
-    let size = (here.sizes).map_or(0, |sizes| match *without_results {
+    let size = sizes.map_or(0, |sizes| match form.without_results {
         0 => sizes.with_results,
         _ => sizes.without_results,
     });
@@ -243,24 +278,19 @@ fn storage_bar(ui: &mut Ui, used: f32, added: f32, said: &str) {
     ui.add(faint(ui, said).wrap());
 }
 
-/// "2 files outside the project's folder stay on this computer: nmos.lib and
-/// step.csv." What they are is said for one file and for several.
-fn stays_words(files: &[String], [one, several]: [&str; 2]) -> Option<String> {
-    /// The most files that are named.
-    const NAMED: usize = 3;
-    let name = |file: &String| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned();
-    let mut names: Vec<String> = files.iter().take(NAMED).map(name).collect();
-    if files.len() > NAMED {
-        names.push(match files.len() - NAMED {
-            1 => "1 other".to_owned(),
-            others => format!("{others} others"),
-        });
-    }
-    let names = words::joined(&names);
-    let (many, which) = match files.len() {
-        0 => return None,
-        1 => (1, one),
-        many => (many, several),
+/// Where the files are, and what the choice means for the other computers.
+fn other_files_words(names: &[String], leaves: bool) -> String {
+    let (is, stays, another, it) = match names.len() {
+        1 => ("is", "stays", "another folder", "it"),
+        _ => ("are", "stay", "other folders", "them"),
     };
-    Some(format!("{many} {which} on this computer: {names}."))
+    let names = few(names);
+    match leaves {
+        true => format!(
+            "{names} {stays} on this computer. Elsewhere the project does not run without {it}."
+        ),
+        false => {
+            format!("{names} {is} in {another}. With a copy, the project runs on every computer.")
+        }
+    }
 }

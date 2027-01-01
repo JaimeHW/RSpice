@@ -117,6 +117,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.saves_question")),
     },
     DialogSpec {
+        key: DialogKey("cloud.other_files"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.other_files"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.other_files")),
+    },
+    DialogSpec {
         key: DialogKey("framework.command_palette"),
         modality: Modality::Dialog,
         is_open: Some(|state| state.workbench.command_palette.open),

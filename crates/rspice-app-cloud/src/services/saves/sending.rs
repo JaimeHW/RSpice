@@ -49,6 +49,9 @@ pub struct Order {
     pub saved_at: String,
     /// What the project file holds apart from its results.
     pub design: Option<ContentDigest>,
+    /// Whether nothing is sent before what the project reads from other
+    /// folders is copied into its own.
+    pub copies: bool,
     /// Whether nothing is sent when the cloud has the files as they are.
     pub only_if_new: bool,
 }
@@ -66,6 +69,9 @@ pub enum Stage {
     Sent(ProjectVersion),
     /// The cloud had everything already.
     NothingNew,
+    /// The project reads files from other folders, which are copied into its
+    /// own first. Nothing was sent.
+    HasToCopy,
     NotSent(Why),
     /// Somebody stopped it. The Save is not in the cloud.
     Stopped,
@@ -106,6 +112,7 @@ enum Ended {
     File(Trouble),
     Why(Why),
     NothingNew,
+    HasToCopy,
     /// The cloud is not what it was when this Save was asked for: it follows
     /// this version now.
     Again(Option<u32>),
@@ -221,6 +228,7 @@ impl Shared {
                 Ok(version) => return Stage::Sent(version),
                 Err(Ended::Why(why)) => return Stage::NotSent(why),
                 Err(Ended::NothingNew) => return Stage::NothingNew,
+                Err(Ended::HasToCopy) => return Stage::HasToCopy,
                 Err(Ended::Again(now)) => after = now,
                 Err(Ended::File(Trouble::Unreadable(why))) => {
                     return Stage::NotSent(Why::Failed(why));
@@ -255,8 +263,15 @@ impl Shared {
         let order = &self.order;
         let look = order.source.look(&version, order.with_results).await;
         let contents = look.map_err(|why| Ended::File(Trouble::Unreadable(why)))?;
+        if order.copies && !contents.elsewhere.is_empty() {
+            return Err(Ended::HasToCopy);
+        }
+        let without: Vec<String> = (contents.elsewhere.iter())
+            .map(|file| file.name.clone())
+            .collect();
         if order.only_if_new {
             if (contents.is(&version, &known).await).map_err(Ended::File)? {
+                self.change(|record| record.without = without);
                 return Err(Ended::NothingNew);
             }
             self.change(|record| {
@@ -280,6 +295,7 @@ impl Shared {
         // of another computer.
         self.change(|record| {
             record.read.clone_from(&ready.read);
+            record.without = without;
             let this = Unanswered {
                 project_file: project_file(&ours).to_vec(),
                 design: self.order.design,

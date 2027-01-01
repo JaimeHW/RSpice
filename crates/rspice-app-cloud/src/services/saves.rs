@@ -14,4 +14,4 @@ pub mod test_cloud;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use record::EachSave;
+pub use record::{EachSave, OtherFiles};

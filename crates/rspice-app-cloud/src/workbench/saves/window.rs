@@ -5,6 +5,7 @@
 
 mod download;
 mod open_from_cloud;
+mod other_files;
 mod preview;
 mod question;
 mod save_to_cloud;
@@ -17,7 +18,7 @@ use rspice_app_services::services::recent_files::project_folder;
 
 use super::previews::Previews;
 use super::title;
-use super::{Account, Ask, Facts, Known};
+use super::{Account, Ask, AskedFor, Facts, Known};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{LineHeights, RowKey, TableState};
@@ -35,6 +36,9 @@ pub struct OpenWindows {
     pub versions: bool,
     /// What RSpice asks by itself about the project in front.
     pub question: bool,
+    /// What becomes of the files that the project in front reads from other
+    /// folders.
+    pub other_files: bool,
 }
 
 /// What the windows keep while they are open.
@@ -44,6 +48,7 @@ pub(super) struct Windows {
     open_from_cloud: open_from_cloud::OpenFromCloud,
     versions: versions::VersionList,
     question: question::Questions,
+    other_files: other_files::FilesElsewhere,
 }
 
 /// What a window draws from, and where it puts what was asked for.
@@ -82,6 +87,18 @@ impl Desk<'_> {
     /// Why the last change did not happen.
     fn failed(&self) -> Option<&str> {
         self.facts.asked.as_ref()?.failed.as_deref()
+    }
+
+    /// Whether files of other folders are being copied into the project.
+    fn is_copying(&self) -> bool {
+        let asked = self.facts.asked.as_ref();
+        asked.is_some_and(|asked| asked.what == AskedFor::Copies && asked.failed.is_none())
+    }
+
+    /// Why nothing was copied from other folders.
+    fn not_copied(&self) -> Option<&str> {
+        let asked = self.facts.asked.as_ref()?;
+        (asked.failed.as_deref()).filter(|_| asked.what == AskedFor::Copies)
     }
 
     /// Whether the browser shows the sign-in page.
@@ -150,6 +167,14 @@ pub(crate) fn show_question(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     }
 }
 
+pub(crate) fn show_other_files(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+    if cx.state.saves.other_files {
+        draw(cx, ctx, |ctx, desk, windows| {
+            other_files::show(ctx, desk, &mut windows.other_files);
+        });
+    }
+}
+
 /// File > Save to cloud.
 pub(crate) fn open_save_to_cloud(cx: &mut Cx<'_, CloudFeature>) {
     cx.own.account.read_account();
@@ -185,6 +210,9 @@ pub(crate) fn open_from_title(cx: &mut Cx<'_, CloudFeature>) {
     if asks && (saves.in_cloud()).is_some_and(|cloud| title::is_a_question(&cloud.sending)) {
         saves.windows.question = question::Questions::default();
         cx.state.saves.question = true;
+    } else if let Some(cloud) = saves.in_cloud().filter(|cloud| title::went_without(cloud)) {
+        saves.windows.other_files = other_files::FilesElsewhere::of(cloud);
+        cx.state.saves.other_files = true;
     } else {
         open_versions(cx);
     }

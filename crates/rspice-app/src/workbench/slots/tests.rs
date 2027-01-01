@@ -283,6 +283,9 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("question_about_a_saved_project", |dialogs| {
         dialogs.cloud.saves.question = true
     }),
+    ("files_of_other_folders", |dialogs| {
+        dialogs.cloud.saves.other_files = true
+    }),
     ("run_details", |dialogs| {
         let run = rspice_app_state::state::SimulationRun::new(1);
         dialogs.results.run_details = Some(Box::new(RunDetailsDialogState::new(&run)));

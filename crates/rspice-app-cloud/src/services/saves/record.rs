@@ -39,6 +39,16 @@ impl EachSave {
     }
 }
 
+/// What becomes of the files that a project reads from other folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherFiles {
+    /// A Save copies them into the project.
+    Copy,
+    /// They stay on this computer.
+    Leave,
+}
+
 /// What this computer knows of one project file that is in the cloud.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -52,6 +62,14 @@ pub struct Record {
     /// The project's name in the cloud.
     pub name: String,
     pub each_save: EachSave,
+    /// `None` until the person was asked. That happens once the project reads
+    /// a file from another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_files: Option<OtherFiles>,
+    /// The names of the files in other folders that the last Save went to the
+    /// cloud without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
     /// The version that was last sent from this file or taken into it. `None`
     /// for a project that is not in the cloud yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +139,8 @@ impl Record {
             file,
             name,
             each_save: EachSave::default(),
+            other_files: None,
+            without: Vec::new(),
             version: None,
             unsent: None,
             unanswered: Vec::new(),

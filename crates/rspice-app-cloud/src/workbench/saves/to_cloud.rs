@@ -7,6 +7,7 @@
 //! closes.
 
 mod choices;
+mod copying;
 mod first;
 mod sizes;
 
@@ -18,7 +19,9 @@ use rspice_cloud_live::Uuid;
 use rspice_project::cloud::CloudBinding;
 
 use super::facts::free_in;
-use super::{Account, Ask, AskedFor, Here, InCloud, LocalVersion, NotSent, Question, Saves};
+use super::{
+    Account, Ask, AskedFor, Here, InCloud, LocalVersion, NotSent, OtherFiles, Question, Saves,
+};
 use crate::product::ContentDigest;
 use crate::services::cloud_account::CloudSessionPhase;
 use crate::services::saves::checking::{Checking, How, Local, Opened, Unknown};
@@ -43,6 +46,9 @@ pub(super) struct ToCloud {
     /// The project in front on its way to the cloud for the first time, until
     /// its file is saved.
     first: Option<first::First>,
+    /// The Save of the project in front that waits for copies of what the
+    /// project reads from other folders.
+    copying: Option<copying::Copying>,
     sizes: sizes::Look,
     /// Whether something waited for the connection in the last frame.
     waited: bool,
@@ -80,6 +86,20 @@ struct Front {
     /// The version of another computer that the person wants here, once the
     /// one of this computer is in the cloud.
     takes: Option<u32>,
+    /// Why what it reads from other folders could not be copied last, which
+    /// was said.
+    not_copied: Option<String>,
+}
+
+/// What is sent of a project.
+struct Outgoing {
+    source: Source,
+    design: Option<ContentDigest>,
+    with_results: bool,
+    /// Whether what it reads from other folders is copied first.
+    copies: bool,
+    /// Whether nothing is sent when the cloud has the same.
+    only_if_new: bool,
 }
 
 /// Who is signed in, seen from the owner of a project.
@@ -93,14 +113,23 @@ enum Who {
 
 pub(super) fn carry_out(cx: &mut Cx<'_, CloudFeature>, ask: Ask) {
     match ask {
-        Ask::SaveToCloud { name, each_save } => first::save_to_cloud(cx, name, each_save),
+        Ask::SaveToCloud {
+            name,
+            each_save,
+            other_files,
+        } => first::save_to_cloud(cx, name, each_save, other_files),
+        Ask::OtherFiles(other_files) => choices::other_files(cx, other_files),
         Ask::EachSave(each_save) => choices::each_save(cx, each_save),
-        Ask::SendAgain(each_save) => send_front(cx, with_results(each_save)),
+        Ask::SendAgain(each_save) => send_asked(cx, with_results(each_save)),
         Ask::OpenMine => cx.own.saves.facts.question = None,
         Ask::KeepMine => choices::keep_mine(cx),
         Ask::TakeFromCloud => choices::take_from_cloud(cx),
         Ask::KeepOnlyHere => choices::keep_only_here(cx),
         Ask::SaveToCloudAgain => choices::save_to_cloud_again(cx),
+        Ask::Forget => {
+            cx.own.saves.facts.asked = None;
+            first::forget(&mut cx.own.saves.to_cloud);
+        }
         _ => {}
     }
 }
@@ -149,6 +178,7 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     first::poll(cx);
     follow_front(cx);
     settle_ways(cx, ctx);
+    copying::poll(cx);
     settle_check(cx);
     let saves = &mut cx.own.saves;
     let free = saves.facts.storage.map(free_in);
@@ -281,6 +311,7 @@ impl ToCloud {
             }
             goes_on
         });
+        self.copying.take_if(|copying| copying.is_of(cloud));
     }
 
     /// The project in front, when it is this one.
@@ -305,15 +336,26 @@ impl Saves {
     pub fn is_sending(&self) -> Option<String> {
         let is_moving =
             |way: &&Way| matches!(way.sending.stage(), Stage::UnderWay { waiting: false, .. });
-        let way = self.to_cloud.ways.iter().find(is_moving)?;
-        Some(way.sending.order().name.clone())
+        let way = self.to_cloud.ways.iter().find(is_moving);
+        let order = way
+            .map(|way| way.sending.order())
+            .or_else(|| self.copying())?;
+        Some(order.name.clone())
+    }
+
+    /// The Save that waits for its copies.
+    fn copying(&self) -> Option<&Order> {
+        Some(&self.to_cloud.copying.as_ref()?.order)
     }
 
     /// The name of a project on its way, also when it waits for the
     /// connection.
     pub fn on_its_way(&self) -> Option<String> {
-        let way = self.to_cloud.ways.first()?;
-        Some(way.sending.order().name.clone())
+        let way = self.to_cloud.ways.first();
+        let order = way
+            .map(|way| way.sending.order())
+            .or_else(|| self.copying())?;
+        Some(order.name.clone())
     }
 
     /// Have RSpice quit once everything is sent, or not. It stays open when
@@ -325,13 +367,16 @@ impl Saves {
     /// Whether everything is sent that RSpice waited for to quit. Says it
     /// once.
     pub fn quits_now(&mut self) -> bool {
-        self.to_cloud.ways.is_empty() && std::mem::take(&mut self.to_cloud.quits)
+        self.on_its_way().is_none() && std::mem::take(&mut self.to_cloud.quits)
     }
 
     /// Say whether a Save that somebody asked for is not over yet.
     pub fn note_save(&mut self, goes_on: bool) {
         if let Some(first) = &mut self.to_cloud.first {
             first.goes_on = goes_on;
+        }
+        if let Some(copying) = &mut self.to_cloud.copying {
+            copying.goes_on = goes_on;
         }
     }
 }
@@ -430,6 +475,10 @@ fn take_saves(cx: &mut Cx<'_, CloudFeature>) {
         } else if record.each_save != EachSave::WithResults {
             continue;
         }
+        // This Save brought the copies, or the person was told why not.
+        let has_copied =
+            (cx.own.saves.to_cloud.copying_of(cloud)).is_some_and(copying::Copying::saves);
+        let copies = is_new && !has_copied && copying::is_wanted(cx, &record);
         let to_cloud = &mut cx.own.saves.to_cloud;
         to_cloud.stop(cloud);
         let over = to_cloud.front_of(cloud).and_then(|front| {
@@ -439,19 +488,17 @@ fn take_saves(cx: &mut Cx<'_, CloudFeature>) {
             front.over
         });
         if who == Who::Owner && (record.each_save.sends() || record.version.is_none()) {
-            let with_results = with_results(record.each_save);
-            // A finished run writes its results into the file by itself. So
-            // the cloud may not have them when there was nothing to save.
-            let only_if_new = !is_new;
-            send(
-                cx,
+            let outgoing = Outgoing {
                 source,
-                &record,
-                over,
-                with_results,
-                saved.design,
-                only_if_new,
-            );
+                design: saved.design,
+                with_results: with_results(record.each_save),
+                copies,
+                // A finished run writes its results into the file by itself.
+                // So the cloud may not have them when there was nothing to
+                // save.
+                only_if_new: !is_new,
+            };
+            send(cx, outgoing, &record, over);
         }
     }
 }
@@ -472,22 +519,21 @@ fn keep(records: &Records, record: &Record, change: impl FnOnce(&mut Record)) {
     }
 }
 
-/// Send the project in `source` in place of what is on its way of it.
-fn send(
-    cx: &mut Cx<'_, CloudFeature>,
-    source: Source,
-    record: &Record,
-    over: Option<u32>,
-    with_results: bool,
-    design: Option<ContentDigest>,
-    only_if_new: bool,
-) {
+/// Send a project in place of what is on its way of it.
+fn send(cx: &mut Cx<'_, CloudFeature>, outgoing: Outgoing, record: &Record, over: Option<u32>) {
     let Some(server) = cx.own.account.server() else {
         return;
     };
     let saves = &mut cx.own.saves;
     // A project that is not in the cloud follows no version.
     let known = record.version.as_ref().map(|version| version.number);
+    let Outgoing {
+        source,
+        design,
+        with_results,
+        copies,
+        only_if_new,
+    } = outgoing;
     let order = Order {
         source,
         project: record.project,
@@ -498,6 +544,7 @@ fn send(
         with_results,
         saved_at: record.unsent.clone().unwrap_or_else(now),
         design,
+        copies,
         only_if_new,
     };
     saves.to_cloud.stop(cloud_of(&order));
@@ -505,10 +552,32 @@ fn send(
     saves.to_cloud.ways.push(way);
 }
 
-/// Send the file of the project in front as it is.
+/// Send the file of the project in front as it is. The project does not change
+/// for it: nobody asked for anything.
 fn send_front(cx: &mut Cx<'_, CloudFeature>, with_results: bool) {
-    let over = (cx.own.saves.to_cloud.front.as_ref()).and_then(|front| front.over);
-    if send_after(cx, with_results, over)
+    send_last_save(cx, with_results, false);
+}
+
+/// Send the project in front because the person asked for it. What it reads
+/// from other folders is copied first, if they want that.
+fn send_asked(cx: &mut Cx<'_, CloudFeature>, with_results: bool) {
+    let front = cx.own.saves.to_cloud.front.as_ref();
+    let copies = front.is_some_and(|front| copying::is_wanted(cx, &front.record));
+    send_last_save(cx, with_results, copies);
+}
+
+fn send_last_save(cx: &mut Cx<'_, CloudFeature>, with_results: bool, copies: bool) {
+    let front = cx.own.saves.to_cloud.front.as_ref();
+    let over = front.and_then(|front| front.over);
+    let Some(saved) = front_as_saved(cx) else {
+        return;
+    };
+    let outgoing = Outgoing {
+        with_results,
+        copies,
+        ..saved
+    };
+    if send_after(cx, outgoing, over)
         && let Some(front) = &mut cx.own.saves.to_cloud.front
     {
         front.last = super::Sending::Quiet;
@@ -519,25 +588,33 @@ fn send_front(cx: &mut Cx<'_, CloudFeature>, with_results: bool) {
 /// afterwards. It goes over `newest` this once. What is said of its last Save
 /// stays true until it is there.
 fn send_into_list(cx: &mut Cx<'_, CloudFeature>, newest: u32) {
-    if let Some(front) = &cx.own.saves.to_cloud.front {
-        let with_results = with_results(front.record.each_save);
-        send_after(cx, with_results, Some(newest));
+    if let Some(saved) = front_as_saved(cx) {
+        send_after(cx, saved, Some(newest));
     }
 }
 
-/// Returns whether the project is one that this person can send.
-fn send_after(cx: &mut Cx<'_, CloudFeature>, with_results: bool, over: Option<u32>) -> bool {
+/// The project in front as its last Save left it, for the cloud.
+fn front_as_saved(cx: &Cx<'_, CloudFeature>) -> Option<Outgoing> {
     let lifecycle = &cx.platform.project_lifecycle;
-    let design = lifecycle.saved_design();
-    let source = lifecycle.binding().map(|binding| source(cx, binding));
+    let front = cx.own.saves.to_cloud.front.as_ref()?;
+    Some(Outgoing {
+        source: source(cx, lifecycle.binding()?),
+        design: lifecycle.saved_design(),
+        with_results: with_results(front.record.each_save),
+        copies: false,
+        only_if_new: false,
+    })
+}
+
+/// Returns whether the project is one that this person can send.
+fn send_after(cx: &mut Cx<'_, CloudFeature>, outgoing: Outgoing, over: Option<u32>) -> bool {
     let front = cx.own.saves.to_cloud.front.as_mut();
-    let (Some(source), Some(front)) = (source, front.filter(|front| front.who == Who::Owner))
-    else {
+    let Some(front) = front.filter(|front| front.who == Who::Owner) else {
         return false;
     };
     front.check = None;
     let record = front.record.clone();
-    send(cx, source, &record, over, with_results, design, false);
+    send(cx, outgoing, &record, over);
     true
 }
 
@@ -580,7 +657,8 @@ fn open(cx: &mut Cx<'_, CloudFeature>, file: PathBuf, cloud: CloudBinding, who: 
         let _ = saves.records.write(&record);
         record
     });
-    let is_under_way = saves.to_cloud.way_of(cloud).is_some();
+    let is_under_way =
+        saves.to_cloud.way_of(cloud).is_some() || saves.to_cloud.copying_of(cloud).is_some();
     let front = saves.to_cloud.front.insert(Front {
         file,
         cloud,
@@ -592,6 +670,7 @@ fn open(cx: &mut Cx<'_, CloudFeature>, file: PathBuf, cloud: CloudBinding, who: 
         without_results: false,
         over: None,
         takes: None,
+        not_copied: None,
     });
     if who != Who::Owner || is_under_way {
         return;
@@ -628,6 +707,7 @@ fn settle_ways(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         let order = way.sending.order();
         match way.sending.stage() {
             Stage::UnderWay { .. } | Stage::Stopped | Stage::NothingNew => {}
+            Stage::HasToCopy => copying::begin(cx, order),
             Stage::Sent(version) => sent(cx, order, &version),
             Stage::NotSent(why) => not_sent(cx, order, way.sending.size(), why),
         }
@@ -814,7 +894,23 @@ fn show_front(cx: &mut Cx<'_, CloudFeature>) {
         id: front.cloud.id,
         name: front.record.name.clone(),
         each_save: front.record.each_save,
-        sending: (to_cloud.way_of(front.cloud)).map_or_else(|| front.said(), Way::said),
+        sending: match (
+            to_cloud.way_of(front.cloud),
+            to_cloud.copying_of(front.cloud),
+        ) {
+            (Some(way), _) => way.said(),
+            (None, Some(copying)) => super::Sending::UnderWay {
+                bytes: None,
+                since: copying.since,
+                size: 0,
+                saved_at: copying.order.saved_at.clone(),
+            },
+            (None, None) => front.said(),
+        },
+        without: match front.record.other_files {
+            Some(OtherFiles::Leave) => Vec::new(),
+            _ => front.record.without.clone(),
+        },
     });
     saves.facts.here = is_open.then(|| {
         let mut here = Here {

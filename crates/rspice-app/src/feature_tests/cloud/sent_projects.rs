@@ -28,17 +28,15 @@ use crate::workbench::session::project_transactions::create_example_project;
 
 const ADA: Uuid = Uuid::from_u128(0xada);
 const MAX: Uuid = Uuid::from_u128(0x3a);
-/// The model file that the project reads from its folder, and one that lies
-/// elsewhere.
+/// The model file that the project reads from its folder.
 const MODEL: &str = "models/diode.lib";
-const ELSEWHERE: &str = "shared.lib";
 
 /// A computer with a project that was never in the cloud: `divider.rspiceproj`
 /// and what it reads.
-struct Computer {
-    root: PathBuf,
-    cloud: TestCloud,
-    replay: Replay,
+pub(super) struct Computer {
+    pub root: PathBuf,
+    pub cloud: TestCloud,
+    pub replay: Replay,
 }
 
 impl Drop for Computer {
@@ -48,22 +46,17 @@ impl Drop for Computer {
 }
 
 impl Computer {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let root = std::env::temp_dir().join(format!("rspice-to-cloud-{}", Uuid::new_v4()));
         let cloud = TestCloud::start();
         let mut app = RSpiceApp::test_instance();
         create_example_project(&mut app.state, EXAMPLES[1]).expect("the example opens");
-        for (model, name) in [
-            (format!("project/{MODEL}"), "one"),
-            (ELSEWHERE.into(), "two"),
-        ] {
-            let model = root.join(model);
-            std::fs::create_dir_all(model.parent().unwrap()).expect("the folder is made");
-            std::fs::write(&model, format!(".model {name} D (IS=1e-14)\n")).expect("it is written");
-            (app.state.model.model_library_manager)
-                .load_library_file(&model, None)
-                .expect("the model file reads");
-        }
+        let model = root.join("project").join(MODEL);
+        std::fs::create_dir_all(model.parent().unwrap()).expect("the folder is made");
+        std::fs::write(&model, ".model one D (IS=1e-14)\n").expect("it is written");
+        (app.state.model.model_library_manager)
+            .load_library_file(&model, None)
+            .expect("the model file reads");
         sign_in(&mut app, &cloud, &root);
         let mut computer = Self {
             root,
@@ -77,11 +70,12 @@ impl Computer {
     }
 
     /// The same with the project in the cloud.
-    fn with_project_in_cloud(each_save: EachSave) -> Self {
+    pub fn with_project_in_cloud(each_save: EachSave) -> Self {
         let mut computer = Self::new();
         computer.ask(Ask::SaveToCloud {
             name: "Divider".to_owned(),
             each_save,
+            other_files: None,
         });
         computer.until("the project is in the cloud", |computer| {
             computer.is_done(1)
@@ -90,7 +84,7 @@ impl Computer {
     }
 
     /// Close RSpice, start it again and open the project.
-    fn start_again(&mut self) {
+    pub fn start_again(&mut self) {
         let mut app = RSpiceApp::test_instance();
         sign_in(&mut app, &self.cloud, &self.root);
         self.replay = Replay::of(app);
@@ -98,30 +92,30 @@ impl Computer {
         assert!(self.app().state.load_project_from_path(&file));
     }
 
-    fn app(&mut self) -> &mut RSpiceApp {
+    pub fn app(&mut self) -> &mut RSpiceApp {
         &mut self.replay.app
     }
 
-    fn file(&self) -> PathBuf {
+    pub fn file(&self) -> PathBuf {
         self.root.join("project").join("divider.rspiceproj")
     }
 
-    fn sign_in_as(&mut self, person: Option<Uuid>) {
+    pub fn sign_in_as(&mut self, person: Option<Uuid>) {
         (self.app().cloud.account).sign_in_as(person, &["cloud_saves"]);
     }
 
-    fn ask(&mut self, ask: Ask) {
+    pub fn ask(&mut self, ask: Ask) {
         self.app().cloud.saves.ask(ask);
         self.frames(1);
     }
 
-    fn frames(&mut self, frames: usize) {
+    pub fn frames(&mut self, frames: usize) {
         for _ in 0..frames {
             self.replay.frame(Vec::new());
         }
     }
 
-    fn until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
+    pub fn until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
         let since = Instant::now();
         while !is_so(self) {
             let facts = &self.replay.app.cloud.saves.facts;
@@ -138,7 +132,7 @@ impl Computer {
     }
 
     /// Draw one more part.
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         let state = &mut self.app().state;
         let parts = state.model.schematic.document().components.len() as i32;
         state.model.schematic.with_undo("Place", |schematic| {
@@ -148,13 +142,13 @@ impl Computer {
     }
 
     /// How many parts are on the sheet.
-    fn parts(&self) -> usize {
+    pub fn parts(&self) -> usize {
         let model = &self.replay.app.state.model;
         model.schematic.document().components.len()
     }
 
     /// File > Save.
-    fn save(&mut self) {
+    pub fn save(&mut self) {
         let outbox = &mut self.app().state.workbench.outbox;
         outbox.push(ProjectFileAction::Save);
         self.frames(1);
@@ -162,43 +156,43 @@ impl Computer {
         self.frames(1);
     }
 
-    fn is_saved(&self) -> bool {
+    pub fn is_saved(&self) -> bool {
         let state = &self.replay.app.state;
         !state.asked_save_goes_on() && !project_lifecycle::has_unsaved_changes_fresh(state)
     }
 
-    fn here(&self) -> &Here {
+    pub fn here(&self) -> &Here {
         (self.replay.app.cloud.saves.facts.here.as_ref()).expect("a project is open")
     }
 
-    fn in_cloud(&self) -> &InCloud {
+    pub fn in_cloud(&self) -> &InCloud {
         self.here().cloud.as_ref().expect("it is in the cloud")
     }
 
     /// The project of the cloud that the open project says it is.
-    fn cloud_of_file(&self) -> Option<CloudBinding> {
+    pub fn cloud_of_file(&self) -> Option<CloudBinding> {
         self.replay.app.state.model.workspace.content.cloud
     }
 
-    fn id(&self) -> Uuid {
+    pub fn id(&self) -> Uuid {
         self.cloud_of_file().expect("it is in the cloud").id
     }
 
     /// Whether the last Save is version `number` in the cloud.
-    fn is_done(&self, number: u32) -> bool {
+    pub fn is_done(&self, number: u32) -> bool {
         let sending = self.here().cloud.as_ref().map(|cloud| &cloud.sending);
         matches!(sending, Some(Sending::Done { .. })) && self.versions().last() == Some(&number)
     }
 
-    fn versions(&self) -> Vec<u32> {
+    pub fn versions(&self) -> Vec<u32> {
         self.cloud.versions(self.id())
     }
 
-    fn question(&self) -> Option<&Question> {
+    pub fn question(&self) -> Option<&Question> {
         self.replay.app.cloud.saves.facts.question.as_ref()
     }
 
-    fn not_sent(&self) -> Option<&NotSent> {
+    pub fn not_sent(&self) -> Option<&NotSent> {
         match &self.in_cloud().sending {
             Sending::NotSent { why, .. } => Some(why),
             _ => None,
@@ -206,7 +200,7 @@ impl Computer {
     }
 
     /// The project file of a version in the cloud.
-    fn version(&self, number: u32) -> Vec<u8> {
+    pub fn version(&self, number: u32) -> Vec<u8> {
         (self.cloud.files(self.id(), number).into_iter())
             .find(|(role, ..)| *role == ProjectFileRole::Project)
             .map(|(.., bytes)| bytes)
@@ -214,7 +208,7 @@ impl Computer {
     }
 
     /// Another computer saves `bytes` as the newest version.
-    fn save_elsewhere(&self, bytes: &[u8]) -> u32 {
+    pub fn save_elsewhere(&self, bytes: &[u8]) -> u32 {
         let name = "divider.rspiceproj".to_owned();
         let files = [(ProjectFileRole::Project, name, bytes.to_vec())];
         let saved_at = "2026-12-30T10:00:00Z";
@@ -222,19 +216,19 @@ impl Computer {
     }
 
     /// The project file on this computer.
-    fn saved(&self) -> Vec<u8> {
+    pub fn saved(&self) -> Vec<u8> {
         std::fs::read(self.file()).expect("the project file is read")
     }
 }
 
-fn sign_in(app: &mut RSpiceApp, cloud: &TestCloud, root: &std::path::Path) {
+pub(super) fn sign_in(app: &mut RSpiceApp, cloud: &TestCloud, root: &std::path::Path) {
     app.cloud.saves = Saves::at_start(root.join("records"));
     app.cloud.account = CloudAccountService::at(&cloud.url(), &cloud.url());
     app.cloud.account.sign_in_as(Some(ADA), &["cloud_saves"]);
 }
 
 /// Every Save goes to the cloud from the moment that the person asks for it,
-/// with what the project reads in its folder. What lies elsewhere is named.
+/// with what the project reads in its folder.
 #[test]
 fn a_project_goes_to_the_cloud_with_each_save() {
     let mut computer = Computer::new();
@@ -242,17 +236,14 @@ fn a_project_goes_to_the_cloud_with_each_save() {
     computer.until("its size is shown", |computer| {
         computer.here().sizes.is_some()
     });
-    let stays = &computer.here().stays_here;
-    assert!(
-        stays.len() == 1 && stays[0].ends_with(ELSEWHERE),
-        "{stays:?}"
-    );
+    assert_eq!(computer.here().elsewhere, None);
     computer.app().state.cloud.saves.save_to_cloud = false;
     assert_eq!(computer.here().cloud, None);
 
     computer.ask(Ask::SaveToCloud {
         name: "Half".to_owned(),
         each_save: EachSave::WithResults,
+        other_files: None,
     });
     computer.until("it is in the cloud", |computer| {
         computer.cloud_of_file().is_some() && computer.is_done(1)
@@ -307,6 +298,7 @@ fn a_project_without_a_file_gets_one_first() {
     let save = || Ask::SaveToCloud {
         name: "Divider".to_owned(),
         each_save: EachSave::WithResults,
+        other_files: None,
     };
     script_next_choice(ScriptedChoice::Cancelled);
     computer.ask(save());
@@ -376,6 +368,7 @@ fn a_save_that_is_given_up_puts_nothing_in_the_cloud() {
     computer.ask(Ask::SaveToCloud {
         name: "Divider".to_owned(),
         each_save: EachSave::WithResults,
+        other_files: None,
     });
     computer.until("RSpice asks what to do with the other file", |computer| {
         let lifecycle = &computer.replay.app.state.platform.project_lifecycle;

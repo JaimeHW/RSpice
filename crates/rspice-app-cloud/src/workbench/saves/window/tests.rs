@@ -6,11 +6,13 @@ use rspice_cloud_client::contract::{NewerSave, Project, ProjectVersion, StorageU
 use rspice_cloud_live::Uuid;
 
 use super::super::{
-    Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
-    InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
+    Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Elsewhere,
+    Facts, Here, InCloud, Known, LocalVersion, NotSent, OtherFiles, Question, Sending, Sizes,
+    Versions,
 };
 use super::{
-    Desk, OpenWindows, Previews, Windows, open_from_cloud, question, save_to_cloud, versions,
+    Desk, OpenWindows, Previews, Windows, open_from_cloud, other_files, question, save_to_cloud,
+    versions,
 };
 use crate::services::cloud_account::{
     CloudAccountAvailability, CloudAccountService, CloudSessionPhase, CloudSessionSnapshot,
@@ -91,6 +93,9 @@ impl Bench {
             if desk.open.question {
                 question::show(&ctx, desk, windows);
             }
+            if desk.open.other_files {
+                other_files::show(&ctx, desk, &mut windows.other_files);
+            }
             self.then = desk.then.or(self.then);
         });
         if let Some(update) = &output.platform_output.accesskit_update {
@@ -137,6 +142,18 @@ impl Bench {
     }
 
     pub fn press_at(&mut self, at: Pos2) {
+        self.click_at(at);
+        self.frame(Vec::new());
+    }
+
+    /// Press the button `name`, and leave what it asks for to the work.
+    fn click(&mut self, name: &str) {
+        self.settle();
+        let at = self.place(name);
+        self.click_at(at);
+    }
+
+    fn click_at(&mut self, at: Pos2) {
         self.frame(vec![Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.frame(vec![Event::PointerButton {
@@ -146,7 +163,6 @@ impl Bench {
                 modifiers: Modifiers::NONE,
             }]);
         }
-        self.frame(Vec::new());
     }
 
     pub fn key(&mut self, key: Key) {
@@ -271,6 +287,7 @@ pub(super) fn facts_in_cloud(sending: Sending) -> Facts {
             name: here.name.clone(),
             each_save: EachSave::WithResults,
             sending,
+            without: Vec::new(),
         });
     }
     facts
@@ -362,6 +379,7 @@ fn save_to_cloud_saves_what_was_chosen() {
     let save = |each_save| Ask::SaveToCloud {
         name: "Buck converter".to_owned(),
         each_save,
+        other_files: None,
     };
     let mut bench = save_window(facts());
     bench.press("Save");
@@ -396,6 +414,97 @@ fn save_to_cloud_saves_what_was_chosen() {
         assert_eq!(bench.asked(), []);
         assert!(!bench.is_enabled("Save"));
     }
+}
+
+/// The window stays until the copies are there, and says why there are none.
+/// Without copies there is nothing to wait for.
+#[test]
+fn save_to_cloud_waits_for_the_copies() {
+    let save = |other_files| Ask::SaveToCloud {
+        name: "Buck converter".to_owned(),
+        each_save: EachSave::WithResults,
+        other_files: Some(other_files),
+    };
+    let copies = |failed: Option<&str>| {
+        Some(Asked {
+            what: AskedFor::Copies,
+            failed: failed.map(str::to_owned),
+        })
+    };
+    let mut facts = facts();
+    let here = facts.here.as_mut().expect("a project");
+    here.elsewhere = Some(Elsewhere {
+        names: vec!["nmos.lib".to_owned()],
+        sizes: here.sizes.expect("sizes"),
+    });
+    let mut bench = save_window(facts.clone());
+    bench.click("Save");
+    assert_eq!(bench.asked(), [save(OtherFiles::Copy)]);
+    bench.facts.asked = copies(None);
+    bench.settle();
+    assert!(bench.open.save_to_cloud && !bench.is_enabled("Save"));
+    bench.facts.asked = copies(Some("“nmos.lib” could not be copied: it is locked."));
+    bench.click("Save");
+    assert_eq!(bench.asked(), [save(OtherFiles::Copy)]);
+    bench.facts.asked = copies(None);
+    bench.settle();
+    bench.facts.asked = None;
+    bench.settle();
+    assert!(!bench.open.save_to_cloud);
+    assert_eq!(bench.asked(), []);
+
+    // Who gives the window up gives the copies up.
+    let mut bench = save_window(facts.clone());
+    bench.click("Save");
+    bench.asked();
+    bench.facts.asked = copies(None);
+    bench.press("Cancel");
+    assert_eq!(bench.asked(), [Ask::Forget]);
+
+    let mut bench = save_window(facts);
+    bench.press("Other files");
+    bench.press("Leave on this computer");
+    bench.press("Save");
+    assert_eq!(bench.asked(), [save(OtherFiles::Leave)]);
+    assert!(!bench.open.save_to_cloud);
+}
+
+/// What the title bar says of a Save that went without a file is answered in
+/// a window of its own.
+#[test]
+fn files_of_other_folders_are_copied_or_stay() {
+    let done = Sending::Done {
+        saved_at: "2026-12-29T14:02:00-06:00".to_owned(),
+    };
+    let window = || {
+        let mut facts = facts_in_cloud(done.clone());
+        let cloud = facts.here.as_mut().and_then(|here| here.cloud.as_mut());
+        let cloud = cloud.expect("in the cloud");
+        cloud.without = vec!["nmos.lib".to_owned()];
+        let files = other_files::FilesElsewhere::of(cloud);
+        let mut bench = Bench::new(facts);
+        bench.windows.other_files = files;
+        bench.open.other_files = true;
+        bench
+    };
+    let mut bench = window();
+    bench.click("Copy into the project");
+    assert_eq!(bench.asked(), [Ask::OtherFiles(OtherFiles::Copy)]);
+    bench.facts.asked = Some(Asked {
+        what: AskedFor::Copies,
+        failed: None,
+    });
+    bench.settle();
+    assert!(bench.open.other_files);
+    bench.facts.asked = None;
+    bench.settle();
+    assert!(!bench.open.other_files);
+
+    let mut bench = window();
+    bench.press("Leave it here");
+    let answers = [Ask::OtherFiles(OtherFiles::Leave), Ask::Forget];
+    assert_eq!(bench.asked(), answers);
+    assert!(!bench.open.other_files);
 }
 
 /// The server says who signed in after the window asked for that person's

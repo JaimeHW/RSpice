@@ -1,6 +1,6 @@
 //! A Save on its way to a small cloud on this computer.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rspice_app_publish::preview::{Preview, Shows};
@@ -140,6 +140,7 @@ impl Desk {
             with_results: true,
             saved_at: record.unsent.unwrap_or_default(),
             design: None,
+            copies: false,
             only_if_new: false,
         }
     }
@@ -219,14 +220,11 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
         .unwrap()
         .block_on(desk.source().look(&[], true));
     let look = look.unwrap();
-    let stays = look.stays;
-    assert_eq!(stays.len(), 1, "{stays:?}");
-    assert!(
-        Path::new(&stays[0]).ends_with("shared/pmos.lib"),
-        "{stays:?}"
-    );
+    let elsewhere: Vec<_> = look.elsewhere.iter().map(|file| &file.name).collect();
+    assert_eq!(elsewhere, ["pmos.lib"]);
 
     let record = desk.record();
+    assert_eq!(record.without, ["pmos.lib"]);
     assert_eq!(record.unsent, None);
     assert_eq!(record.version.unwrap().number, 1);
     desk.cloud.take_uploaded();

@@ -1,7 +1,7 @@
 //! What is said of the last Save: beside the project's name in the title bar,
 //! and in its row in the list of versions.
 
-use super::{NotSent, Sending};
+use super::{InCloud, NotSent, Sending};
 use crate::workbench::publish::words;
 
 /// How long the title bar says only that a Save is on its way. Most have
@@ -57,6 +57,28 @@ pub(crate) fn said(sending: &Sending) -> Option<Said> {
             })
         },
     })
+}
+
+/// What is said of the project in front.
+pub(super) fn said_of_project(cloud: &InCloud) -> Option<Said> {
+    if !went_without(cloud) {
+        return said(&cloud.sending);
+    }
+    let without = match cloud.without.as_slice() {
+        [one] => one.clone(),
+        several => format!("{} files", several.len()),
+    };
+    Some(Said {
+        words: format!("In the cloud without {without}"),
+        warns: true,
+        says_more_in: None,
+    })
+}
+
+/// Whether the last Save is in the cloud without files that the person was not
+/// asked about, or that could not be copied.
+pub(super) fn went_without(cloud: &InCloud) -> bool {
+    matches!(cloud.sending, Sending::Done { .. }) && !cloud.without.is_empty()
 }
 
 /// Whether RSpice asks the person what to do about it.

@@ -4,8 +4,13 @@
 use egui::Context;
 use rspice_project::cloud::CloudBinding;
 
-use super::super::{Asked, AskedFor, EachSave, NotSent, Question, Saves, Sending, from_cloud};
-use super::{Front, Way, lifecycle_view, not_now, now, send_front, send_into_list, with_results};
+use super::super::{
+    Asked, AskedFor, EachSave, NotSent, OtherFiles, Question, Saves, Sending, from_cloud,
+};
+use super::{
+    Front, Outgoing, Way, front_as_saved, lifecycle_view, not_now, now, send_after, send_asked,
+    send_into_list, with_results,
+};
 use crate::services::saves::record::Record;
 use crate::services::server::AT_A_WINDOW;
 use crate::time_compat::Instant;
@@ -41,9 +46,47 @@ pub(super) fn each_save(cx: &mut Cx<'_, CloudFeature>, each_save: EachSave) {
     }
     let is_unsent = front.record.unsent.is_some();
     let wanted = with_results(each_save);
+    if let Some(copying) = &mut saves.to_cloud.copying
+        && copying.is_of(cloud)
+    {
+        copying.order.with_results = wanted;
+        return;
+    }
     let way = saves.to_cloud.way_of(cloud);
     if way.map_or(is_unsent, |way| way.sending.order().with_results != wanted) {
-        send_front(cx, wanted);
+        send_asked(cx, wanted);
+    }
+}
+
+/// What becomes of the files in other folders. They are copied at once when
+/// the person wants it, and the cloud has the project with them then.
+pub(super) fn other_files(cx: &mut Cx<'_, CloudFeature>, other_files: OtherFiles) {
+    let saves = &mut cx.own.saves;
+    let front = change(saves, |record| record.other_files = Some(other_files));
+    let over = front.and_then(|front| front.over);
+    if other_files == OtherFiles::Leave {
+        return;
+    }
+    if let Some(why) = cx.model.safe_mode.read_only_reason() {
+        cx.own.saves.facts.asked = Some(Asked {
+            what: AskedFor::Copies,
+            failed: Some(why),
+        });
+        return;
+    }
+    cx.own.saves.facts.asked = Some(Asked {
+        what: AskedFor::Copies,
+        failed: None,
+    });
+    let each_save = (cx.own.saves.to_cloud.front.as_ref()).map(|front| front.record.each_save);
+    if let Some((each_save, saved)) = each_save.zip(front_as_saved(cx)) {
+        let outgoing = Outgoing {
+            with_results: with_results(each_save),
+            copies: true,
+            only_if_new: true,
+            ..saved
+        };
+        send_after(cx, outgoing, over);
     }
 }
 
@@ -58,7 +101,7 @@ pub(super) fn keep_mine(cx: &mut Cx<'_, CloudFeature>) {
     {
         front.over = Some(cloud.number);
         let each_save = front.record.each_save;
-        send_front(cx, with_results(each_save));
+        send_asked(cx, with_results(each_save));
     }
 }
 
@@ -167,6 +210,6 @@ pub(super) fn save_to_cloud_again(cx: &mut Cx<'_, CloudFeature>) {
     if let Some(front) = front {
         front.over = None;
         let each_save = front.record.each_save;
-        send_front(cx, with_results(each_save));
+        send_asked(cx, with_results(each_save));
     }
 }

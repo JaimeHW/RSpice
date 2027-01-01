@@ -515,6 +515,8 @@ fn keep_record(cx: &mut Cx<'_, CloudFeature>, project: Uuid, placed: &Placed) {
     // compares the files instead.
     let _ = saves.records.write(&Record {
         each_save,
+        other_files: before.as_ref().and_then(|record| record.other_files),
+        without: before.map_or_else(Vec::new, |record| record.without),
         version: Some(KnownVersion {
             number: placed.version.number,
             saved_at: placed.version.saved_at.clone(),

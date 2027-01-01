@@ -209,6 +209,11 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         is_open: |cloud| cloud.saves.question,
         render: saves::show_question,
     },
+    FeatureDialog {
+        key: DialogKey("cloud.other_files"),
+        is_open: |cloud| cloud.saves.other_files,
+        render: saves::show_other_files,
+    },
     // The console is open while its route is current. The route is the
     // shell's, and the dialog order's step asks it there; nothing in the
     // cloud's own state opens the console.
