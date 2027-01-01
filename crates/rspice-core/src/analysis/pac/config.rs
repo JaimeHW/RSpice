@@ -324,8 +324,12 @@ impl From<&crate::netlist::PacCard> for PacConfig {
             input_source: Some(card.input_source.to_uppercase()),
             output_node: card.output_node.as_ref().map(|node| node.to_uppercase()),
             output_ref: card.output_ref.as_ref().map(|node| node.to_uppercase()),
-            reltol: card.reltol,
-            abstol: card.abstol,
+            reltol: card
+                .reltol
+                .unwrap_or(crate::netlist::PacCard::DEFAULT_RELTOL),
+            abstol: card
+                .abstol
+                .unwrap_or(crate::netlist::PacCard::DEFAULT_ABSTOL),
             include_dc: card.include_dc,
             pac_magnitude: card.pac_magnitude,
             fundamental_freq: 0.0,
@@ -360,8 +364,12 @@ impl From<&crate::netlist::PxfCard> for PacConfig {
             input_source: Some(card.input_source.to_uppercase()),
             output_node: Some(card.output_node.to_uppercase()),
             output_ref: card.output_ref.as_ref().map(|node| node.to_uppercase()),
-            reltol: card.reltol,
-            abstol: card.abstol,
+            reltol: card
+                .reltol
+                .unwrap_or(crate::netlist::PxfCard::DEFAULT_RELTOL),
+            abstol: card
+                .abstol
+                .unwrap_or(crate::netlist::PxfCard::DEFAULT_ABSTOL),
             // Neither setting reaches a PXF reading. The conversion matrix is
             // solved at a unit drive and published unscaled, and `include_dc`
             // selects which *spectra* a publisher emits, not which sidebands
@@ -591,8 +599,8 @@ mod pxf_card_conversion_tests {
             output_ref: Some("ref".to_owned()),
             output_sideband,
             max_sideband,
-            reltol: 1.0e-3,
-            abstol: 1.0e-12,
+            reltol: Some(1.0e-3),
+            abstol: Some(1.0e-12),
             source: PeriodicSourceSelector::Preceding,
         }
     }

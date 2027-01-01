@@ -2206,8 +2206,8 @@ fn transfer_card(input: &str) -> crate::netlist::PxfCard {
         output_ref: None,
         output_sideband: 0,
         max_sideband: 0,
-        reltol: 1.0e-3,
-        abstol: 1.0e-12,
+        reltol: Some(1.0e-3),
+        abstol: Some(1.0e-12),
         source: crate::netlist::PeriodicSourceSelector::Preceding,
     }
 }

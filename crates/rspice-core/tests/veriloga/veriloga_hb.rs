@@ -1047,8 +1047,8 @@ fn hb_carrier_transfers(deck: &str) -> Vec<Complex64> {
         output_ref: None,
         output_sideband: 1,
         max_sideband: 2,
-        reltol: 1e-9,
-        abstol: 1e-15,
+        reltol: Some(1e-9),
+        abstol: Some(1e-15),
         source: PeriodicSourceSelector::Preceding,
     };
     let hb = engine
@@ -1165,8 +1165,8 @@ fn shooting_carrier_transfers(deck: &str) -> Vec<Complex64> {
         output_ref: None,
         output_sideband: 1,
         max_sideband: 2,
-        reltol: 1e-9,
-        abstol: 1e-15,
+        reltol: Some(1e-9),
+        abstol: Some(1e-15),
         source: PeriodicSourceSelector::Preceding,
     };
     let pac = engine
@@ -2243,8 +2243,8 @@ fn a_carried_non_quasi_static_charge_gives_its_closed_form_in_periodic_small_sig
                 output_ref: None,
                 output_sideband: 0,
                 max_sideband: MAX_SIDEBAND,
-                reltol: 1e-9,
-                abstol: 1e-15,
+                reltol: Some(1e-9),
+                abstol: Some(1e-15),
                 source: PeriodicSourceSelector::Preceding,
             },
             &hb.operating_point,

@@ -838,8 +838,8 @@ pub(super) fn parse_pac_command(
         output_ref: output_ref.map(|node| node.to_ascii_uppercase()),
         sideband_min,
         sideband_max,
-        reltol: reltol.unwrap_or(PacCard::DEFAULT_RELTOL),
-        abstol: abstol.unwrap_or(PacCard::DEFAULT_ABSTOL),
+        reltol,
+        abstol,
         pac_magnitude: pac_magnitude.unwrap_or(PacCard::DEFAULT_PAC_MAGNITUDE),
         include_dc,
         source: source.unwrap_or_default(),
@@ -1075,8 +1075,6 @@ pub(super) fn parse_pxf_command(
             },
         ));
     }
-    let reltol = reltol.unwrap_or(PxfCard::DEFAULT_RELTOL);
-    let abstol = abstol.unwrap_or(PxfCard::DEFAULT_ABSTOL);
     let source = source.unwrap_or_default();
 
     if let Some(sources) = sources {
@@ -1170,8 +1168,8 @@ pub(super) fn parse_pxf_command(
             sidebands,
             relative_harmonic,
             frequency_axis: frequency_axis.unwrap_or_default(),
-            reltol,
-            abstol,
+            reltol: reltol.unwrap_or(PxfCard::DEFAULT_RELTOL),
+            abstol: abstol.unwrap_or(PxfCard::DEFAULT_ABSTOL),
             source,
         })));
     }
@@ -2167,8 +2165,7 @@ mod tests {
         assert_eq!(card.sweep.stop_freq, 1.0e9);
         assert_eq!(card.sideband_min, PacCard::DEFAULT_SIDEBAND_MIN);
         assert_eq!(card.sideband_max, PacCard::DEFAULT_SIDEBAND_MAX);
-        assert_eq!(card.reltol, PacCard::DEFAULT_RELTOL);
-        assert_eq!(card.abstol, PacCard::DEFAULT_ABSTOL);
+        assert_eq!((card.reltol, card.abstol), (None, None));
         assert_eq!(card.input_source, "VRF");
         assert_eq!(card.output_node.as_deref(), Some("OUT"));
         assert_eq!(card.output_ref, None);
@@ -2305,8 +2302,7 @@ mod tests {
         assert_eq!(card.sweep.stop_freq, 5.0e6);
         assert_eq!(card.sideband_min, -3);
         assert_eq!(card.sideband_max, 7);
-        assert_eq!(card.reltol, 1e-5);
-        assert_eq!(card.abstol, 1e-15);
+        assert_eq!((card.reltol, card.abstol), (Some(1e-5), Some(1e-15)));
         assert_eq!(card.output_node.as_deref(), Some("OUT"));
         assert_eq!(card.output_ref.as_deref(), Some("REF"));
         assert_eq!(card.source, PeriodicSourceSelector::Hb);
@@ -2410,8 +2406,7 @@ mod tests {
         assert_eq!(card.input_sideband, 1);
         assert_eq!(card.output_sideband, 1);
         assert_eq!(card.max_sideband, 5);
-        assert_eq!(card.reltol, PacCard::DEFAULT_RELTOL);
-        assert_eq!(card.abstol, PacCard::DEFAULT_ABSTOL);
+        assert_eq!((card.reltol, card.abstol), (None, None));
         assert_eq!(card.source, PeriodicSourceSelector::Preceding);
     }
 
@@ -2446,8 +2441,7 @@ mod tests {
         assert_eq!(card.input_sideband, -1);
         assert_eq!(card.output_sideband, 2);
         assert_eq!(card.max_sideband, 3);
-        assert_eq!(card.reltol, 1e-5);
-        assert_eq!(card.abstol, 1e-15);
+        assert_eq!((card.reltol, card.abstol), (Some(1e-5), Some(1e-15)));
         assert_eq!(card.source, PeriodicSourceSelector::Hb);
     }
 

@@ -4026,10 +4026,12 @@ pub struct PacCard {
     pub sideband_min: i32,
     /// Highest output sideband index relative to the input.
     pub sideband_max: i32,
-    /// Relative tolerance for the frequency-domain solve.
-    pub reltol: Value,
-    /// Absolute tolerance for small-signal currents, in amps.
-    pub abstol: Value,
+    /// Relative tolerance for the frequency-domain solve; `None` where the
+    /// card states none.
+    pub reltol: Option<Value>,
+    /// Absolute tolerance for small-signal currents, in amps; `None` where
+    /// the card states none.
+    pub abstol: Option<Value>,
     /// Amplitude of the small-signal drive applied at `input_source`, in the
     /// source's own unit. The conversion matrix stays a unit-normalized
     /// transfer; every published response spectrum is this amplitude's.
@@ -4106,10 +4108,12 @@ pub struct PxfCard {
     /// harmonic-balance steady state the solve spans every sideband its
     /// harmonics couple, as `.PAC`'s does.
     pub max_sideband: i32,
-    /// Relative tolerance for the periodic operating point.
-    pub reltol: Value,
-    /// Absolute tolerance for small-signal currents, in amps.
-    pub abstol: Value,
+    /// Relative tolerance for the periodic operating point; `None` where the
+    /// card states none.
+    pub reltol: Option<Value>,
+    /// Absolute tolerance for small-signal currents, in amps; `None` where
+    /// the card states none.
+    pub abstol: Option<Value>,
     /// Which upstream periodic analysis this card linearizes around.
     pub source: PeriodicSourceSelector,
 }
@@ -4124,9 +4128,9 @@ impl PxfCard {
     /// [`PacCard::DEFAULT_SIDEBAND_MAX`] gives a `.PAC` that does not say.
     pub(crate) const DEFAULT_MAX_SIDEBAND: i32 = PacCard::DEFAULT_SIDEBAND_MAX;
     /// Relative tolerance when the card does not say.
-    pub(crate) const DEFAULT_RELTOL: Value = PacCard::DEFAULT_RELTOL;
+    pub const DEFAULT_RELTOL: Value = PacCard::DEFAULT_RELTOL;
     /// Absolute tolerance when the card does not say.
-    pub(crate) const DEFAULT_ABSTOL: Value = PacCard::DEFAULT_ABSTOL;
+    pub const DEFAULT_ABSTOL: Value = PacCard::DEFAULT_ABSTOL;
 }
 
 /// What a `.PNOISE` card measures the noise against.

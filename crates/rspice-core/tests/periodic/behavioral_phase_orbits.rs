@@ -233,8 +233,8 @@ fn pxf_card(offsets: &[f64; 2]) -> PxfCard {
         output_ref: None,
         output_sideband: 1,
         max_sideband: MAX_SIDEBAND,
-        reltol: 1e-9,
-        abstol: 1e-15,
+        reltol: Some(1e-9),
+        abstol: Some(1e-15),
         source: PeriodicSourceSelector::Preceding,
     }
 }

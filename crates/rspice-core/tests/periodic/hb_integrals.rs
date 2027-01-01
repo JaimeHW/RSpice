@@ -807,8 +807,8 @@ fn hb_integral_dependents_share_transfer_and_noise_from_fresh_hb_and_pss() {
         output_ref: None,
         output_sideband: 1,
         max_sideband: 1,
-        reltol: 1e-6,
-        abstol: 1e-12,
+        reltol: Some(1e-6),
+        abstol: Some(1e-12),
         source: PeriodicSourceSelector::Preceding,
     };
     for pxf in [

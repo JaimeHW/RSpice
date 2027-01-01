@@ -813,8 +813,8 @@ fn pxf_card(input_sideband: i32, output_sideband: i32) -> rspice_core::netlist::
         output_ref: None,
         output_sideband,
         max_sideband: 1,
-        reltol: 1.0e-3,
-        abstol: 1.0e-12,
+        reltol: Some(1.0e-3),
+        abstol: Some(1.0e-12),
         source: rspice_core::netlist::PeriodicSourceSelector::Preceding,
     }
 }

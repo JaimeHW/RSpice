@@ -1166,8 +1166,8 @@ fn pxf_measurement() -> (crate::netlist::PxfCard, crate::analysis::pxf::PxfResul
         output_ref: None,
         output_sideband: 0,
         max_sideband: 1,
-        reltol: 1.0e-3,
-        abstol: 1.0e-12,
+        reltol: Some(1.0e-3),
+        abstol: Some(1.0e-12),
         source: crate::netlist::PeriodicSourceSelector::Preceding,
     };
     let mut result = PxfResult::new(1.0e6, card.input_sideband, card.output_sideband);
