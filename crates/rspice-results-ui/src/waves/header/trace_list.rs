@@ -21,7 +21,7 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 use super::{Coincidence, Entry, LEGEND_SWATCH, Merged, PaneHeaderHost, UnitPaneHeaderResponse};
 use crate::waves::pane::SwatchStyle;
-use crate::waves::{ReadoutPolicy, StripModel, StripTrace, cursor_interpolation};
+use crate::waves::{ReadoutPolicy, StripModel, StripTrace, cursor_interpolation, no_level};
 
 /// A row of the list: the legend chip's height and air above and below it.
 const ROW: f32 = 24.0;
@@ -837,5 +837,14 @@ fn curve_line(
         name,
         ink,
     );
-    response
+    let no_level = match row.entry {
+        Entry::Signal(trace) if response.contains_pointer() => {
+            no_level::of_trace(model, trace, &row.name)
+        }
+        _ => None,
+    };
+    match no_level {
+        Some(why) => response.on_hover_text(why),
+        None => response,
+    }
 }

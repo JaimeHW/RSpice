@@ -1,7 +1,9 @@
 //! Waveform pane legend rows and their visibility controls.
 
 use super::pane::SwatchStyle;
-use super::{ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_interpolation};
+use super::{
+    ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_interpolation, no_level,
+};
 use crate::strip::{self, HEADER_PADDING_X};
 use egui::Ui;
 use rspice_results::calculator::signal_name::signal_formula;
@@ -1156,7 +1158,7 @@ impl Entry<'_> {
         match self {
             Self::Signal(trace) => legend_chip(
                 ui,
-                (trace, also, chip, dimmed),
+                (model, trace, also, chip, dimmed),
                 curve,
                 display_name,
                 host,
@@ -1729,8 +1731,6 @@ fn fitted_chips(chips: &[LegendEntry], width: f32) -> usize {
     chips.len()
 }
 
-/// A plotted trace's chip: its swatch, which hides it, then its name and
-/// value, which select it. The full name is on hover.
 /// A legend entry's name: in the dim text colour on a strip that is not the
 /// active one, as the row's own ink otherwise.
 fn legend_text(ui: &Ui, label: &str, dimmed: bool) -> egui::RichText {
@@ -1742,9 +1742,18 @@ fn legend_text(ui: &Ui, label: &str, dimmed: bool) -> egui::RichText {
     }
 }
 
+/// A plotted trace's chip: its swatch, which hides it, then its name and
+/// value, which select it. The full name is on hover, with why the plot draws
+/// nothing of a curve that has no level.
 fn legend_chip(
     ui: &mut Ui,
-    (trace, also, entry, dimmed): (&StripTrace, &[&StripTrace], &LegendEntry, bool),
+    (model, trace, also, entry, dimmed): (
+        &StripModel,
+        &StripTrace,
+        &[&StripTrace],
+        &LegendEntry,
+        bool,
+    ),
     curve: Option<(&StripModel, super::strip_layout::Curve)>,
     display_name: &impl for<'a> Fn(&'a str) -> Cow<'a, str>,
     host: &mut impl PaneHeaderHost,
@@ -1790,9 +1799,16 @@ fn legend_chip(
     }
     // The strip selects among the shown run's signals.
     let selected = trace.picked.is_none() && host.trace_selected(trace);
-    let label = ui
-        .selectable_label(selected, legend_text(ui, &entry.label, dimmed))
-        .on_hover_text(&named);
+    let label = ui.selectable_label(selected, legend_text(ui, &entry.label, dimmed));
+    let no_level = label
+        .contains_pointer()
+        .then(|| no_level::of_trace(model, trace, &shown))
+        .flatten();
+    let label = label.on_hover_text(match (no_level, also.is_empty()) {
+        (Some(why), true) => why,
+        (Some(why), false) => format!("{named}\n{why}"),
+        (None, _) => named,
+    });
     // Another run's curve is dragged only where the strips can move it by
     // itself, which is asked while the pointer is on its name.
     let held = trace.picked.is_some()

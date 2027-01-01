@@ -7,6 +7,7 @@ use super::{
     extent::{self, FamilyEnvelopePlan},
     header::{self as pane_header, WAVE_PANE_HEADER_HEIGHT, elide},
     navigation::{self, WAVE_SHARED_X_HEIGHT},
+    no_level,
     pane::{self as pane_view, ResolvedExpr, pane_auto_y},
     trace_key,
 };
@@ -1856,7 +1857,8 @@ fn show_strip_plot(
     // A pane with nothing to show keeps its header row, where its hidden
     // traces wait to be shown again and its plotted ones are named, and gives
     // its height to the others: nothing is plotted on it, or nothing plotted
-    // on it holds a finite value to draw.
+    // on it holds a finite value to draw. One whose curves have no level in
+    // decibels keeps its plot, which says so.
     let mut extrema_samples = 0;
     let collapsed: Vec<bool> = panes
         .iter()
@@ -1869,6 +1871,7 @@ fn show_strip_plot(
                 |count| extrema_samples += count,
             );
             pane_auto_y(range, expressions_range(exprs), &[]).is_none()
+                && no_level::of_pane(model, &pane.traces, super::as_returned).is_none()
         })
         .collect();
     host.note_sample_reads(0, extrema_samples);
@@ -2869,6 +2872,12 @@ fn show_unit_pane(
         }
         (auto_y, _) => auto_y,
     };
+    let no_level = whole
+        .range()
+        .is_none()
+        .then(|| no_level::of_pane(model, &pane.traces, |name| host.shown_name(name)))
+        .flatten();
+    let auto_y = auto_y.or(no_level.as_ref().map(|_| no_level::RULED_LEVELS));
     let Some((auto_y0, auto_y1)) = auto_y else {
         // A pane with nothing plotted is its header alone; the hint is for a
         // pane whose plotted traces hold no finite value to fit.
@@ -3044,6 +3053,9 @@ fn show_unit_pane(
     let drawn = pane_view::show_plot(ui, &mut host.session_mut().cache, model, pane, input);
     let y_labels_width = drawn.y_labels_width;
     let response = drawn.response;
+    if let Some(why) = &no_level {
+        no_level::show(ui, response.plot_rect, why);
+    }
     note_plot_stop(ui.ctx(), response.response.id);
     let plot_choice = plot_menu(
         ui,

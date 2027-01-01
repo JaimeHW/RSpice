@@ -223,6 +223,41 @@ fn a_long_run_that_diverges_partway_still_draws() {
     draw_and_tessellate(&mut state, show);
 }
 
+/// A signal that is 0 at every frequency has no level to draw. Its pane keeps
+/// its plot and its axis and says why nothing is on them, for an output the
+/// drawing saves as for a signal of the run; beside a curve that has a level
+/// the plot says nothing of it.
+#[test]
+fn a_signal_that_is_zero_at_every_frequency_says_why_nothing_is_drawn() {
+    let output = |name: &str, values: [f64; 2]| {
+        RetainedTrace::new(name, vec![1.0, 10.0], values.to_vec(), "#0af")
+            .with_unit("V")
+            .with_complex_components(name, values.to_vec(), vec![0.0; 2])
+    };
+    let painted =
+        |traces: Vec<RetainedTrace>| {
+            let mut state = ResultsTestHost::default();
+            state.model.simulation.start_run().add_analysis(
+                AnalysisResult::new(1, AnalysisType::Ac, "AC").with_waveforms(traces),
+            );
+            state.results.results.session.viewer = super::super::super::ResultViewer::Bode;
+            super::interaction::painted_texts(&mut state, show_bode)
+        };
+    for name in ["vout", "|V(out)|"] {
+        let why = format!("{name} is 0 at every frequency, which has no level in decibels.");
+        let alone = painted(vec![output(name, [0.0; 2])]);
+        assert!(alone.contains(&why), "{alone:?}");
+        assert!(
+            alone
+                .iter()
+                .any(|text| *text != why && text.ends_with("dB")),
+            "the axis stands: {alone:?}"
+        );
+        let beside = painted(vec![output(name, [0.0; 2]), output("V(in)", [1.0, 0.5])]);
+        assert!(!beside.contains(&why), "{beside:?}");
+    }
+}
+
 #[test]
 fn the_log_frequency_sheets_survive_a_non_positive_abscissa() {
     let mut state = ResultsTestHost::default();
