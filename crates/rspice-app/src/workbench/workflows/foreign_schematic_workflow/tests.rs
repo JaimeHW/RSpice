@@ -32,7 +32,7 @@ fn card(role: ForeignCardRole, text: &str) -> ForeignCard {
 fn analysis_cards_become_the_drafts_of_their_analyses() {
     use ForeignCardRole::Analysis;
     let plan = plan_cards(vec![
-        card(Analysis, ".tran 0 10m 1m 1u uic startup"),
+        card(Analysis, ".tran 0 10m 1m 1u uic startup step"),
         card(Analysis, ".ac oct 20 10 1meg"),
         card(Analysis, ".dc V1 0 5 0.1 V2 0 1 0.5"),
         card(Analysis, ".noise V(out) V1 dec 10 1 100k"),
@@ -102,7 +102,8 @@ fn analysis_cards_become_the_drafts_of_their_analyses() {
     assert!(matches!(drafts[5], AnalysisDraft::OperatingPoint(_)));
     assert_eq!(drafts.len(), 6);
     assert_eq!(plan.kept.len(), 1, "the list sweep stays on the sheet");
-    assert!(plan.dropped[0].contains("`startup`"), "{:?}", plan.dropped);
+    assert!(tran.ramp_supplies, "LTspice's startup ramps the supplies");
+    assert!(plan.dropped[0].contains("`step`"), "{:?}", plan.dropped);
 
     let setup = crate::workbench::app_state::AppState::default()
         .model
@@ -1438,7 +1439,7 @@ fn a_card_left_as_text_and_words_left_out_are_counted_as_not_come_across() {
         &path,
         "Version 4\nSHEET 1 880 680\n\
          SYMBOL res 32 64 R0\nSYMATTR InstName R1\nSYMATTR Value 1k\n\
-         TEXT 32 240 Left 2 !.tran 1m startup\n\
+         TEXT 32 240 Left 2 !.tran 1m step\n\
          TEXT 32 280 Left 2 !.four 1k V(out)\n",
     )
     .expect("schematic");
@@ -1466,7 +1467,7 @@ fn a_card_left_as_text_and_words_left_out_are_counted_as_not_come_across() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
         rows.iter()
-            .any(|row| row.starts_with("`.tran 1m startup`: `startup`")),
+            .any(|row| row.starts_with("`.tran 1m step`: `step`")),
         "{rows:?}"
     );
     assert!(

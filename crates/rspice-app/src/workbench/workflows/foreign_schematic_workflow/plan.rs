@@ -905,6 +905,7 @@ fn analysis_draft(
     let draft = match card.keyword().as_str() {
         ".tran" => {
             let mut uic = false;
+            let mut ramp_supplies = false;
             let mut steady = false;
             let mut nodiscard = None;
             let mut values = Vec::new();
@@ -913,6 +914,8 @@ fn analysis_draft(
                     "uic" => uic = true,
                     "steady" => steady = true,
                     "nodiscard" => nodiscard = Some(word.clone()),
+                    // QSPICE reads the word and ramps nothing.
+                    "startup" if tool == ForeignTool::Ltspice => ramp_supplies = true,
                     "startup" | "step" => ignored.push(word.clone()),
                     _ => values.push(word.as_str()),
                 }
@@ -957,6 +960,7 @@ fn analysis_draft(
                     _ => format_si_value(ceiling),
                 };
                 tran.uic = uic;
+                tran.ramp_supplies = ramp_supplies;
                 // A card that stops at steady state without NODISCARD drops
                 // the start-up, as its author meant.
                 tran.steady.enabled = steady;

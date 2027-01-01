@@ -290,13 +290,15 @@ impl super::TranSetup {
             .collect()
     }
 
-    /// `card`, this transient's `.TRAN` card, with its steady-state words on
-    /// its first line and the cards that follow it under it.
+    /// `card`, this transient's `.TRAN` card, with its start-up and
+    /// steady-state words on its first line and the cards that follow it
+    /// under it.
     pub fn with_following_cards(&self, card: &str) -> String {
         let (first, rest) = card
             .split_once('\n')
             .map_or((card, None), |(first, rest)| (first, Some(rest)));
-        let mut text = format!("{first}{}", self.steady.card_words());
+        let startup = if self.ramp_supplies { " startup" } else { "" };
+        let mut text = format!("{first}{startup}{}", self.steady.card_words());
         for line in rest
             .into_iter()
             .map(str::to_owned)
@@ -372,6 +374,11 @@ mod tests {
         );
         setup.steady.enabled = false;
         assert_eq!(setup.with_following_cards(".tran 10n 1m"), ".tran 10n 1m");
+        setup.ramp_supplies = true;
+        assert_eq!(
+            setup.with_following_cards(".tran 10n 1m 0 1n uic"),
+            ".tran 10n 1m 0 1n uic startup"
+        );
     }
 
     #[test]

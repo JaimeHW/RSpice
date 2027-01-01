@@ -39,14 +39,17 @@ fn held(word: &str) -> String {
     rspice_vocabulary::property::shown_number_spelling(word)
 }
 
-/// `.tran tstep tstop [tstart [tmax]] [uic]`, or `.tran tstop` alone.
+/// `.tran tstep tstop [tstart [tmax]] [uic] [startup]`, or `.tran tstop`
+/// alone.
 fn transient(words: &[&str]) -> Result<(AnalysisDraft, Vec<String>), String> {
     let mut uic = false;
+    let mut ramp_supplies = false;
     let mut values = Vec::new();
     let mut ignored = Vec::new();
     for word in words {
         match word.to_ascii_lowercase().as_str() {
             "uic" => uic = true,
+            "startup" => ramp_supplies = true,
             _ if number(word).is_ok() => values.push(*word),
             _ => ignored.push((*word).to_owned()),
         }
@@ -68,6 +71,7 @@ fn transient(words: &[&str]) -> Result<(AnalysisDraft, Vec<String>), String> {
             tran.max_step = held(max_step);
         }
         tran.uic = uic;
+        tran.ramp_supplies = ramp_supplies;
     }
     Ok((draft, ignored))
 }
@@ -192,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_transient_card_reads_as_spice_reads_it() {
-        let (draft, ignored) = analysis_card_draft(".TRAN 1n 2u 0 5n uic").unwrap();
+        let (draft, ignored) = analysis_card_draft(".TRAN 1n 2u 0 5n uic startup").unwrap();
         assert!(ignored.is_empty());
         let AnalysisDraft::Transient(tran) = draft else {
             panic!("a transient draft");
@@ -203,9 +207,10 @@ mod tests {
                 tran.stop.as_str(),
                 tran.start.as_str(),
                 tran.max_step.as_str(),
-                tran.uic
+                tran.uic,
+                tran.ramp_supplies
             ),
-            ("1n", "2u", "0", "5n", true)
+            ("1n", "2u", "0", "5n", true, true)
         );
     }
 

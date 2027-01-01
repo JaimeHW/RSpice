@@ -18,6 +18,11 @@ pub struct TranSetup {
     pub max_step: String,
     /// Skip the DC operating point and use initial conditions.
     pub uic: bool,
+    /// Ramp the supplies from zero, `STARTUP` on this card: every source
+    /// whose value is DC alone rises to it over the first 20 us, and the
+    /// others follow their waveforms.
+    #[serde(default)]
+    pub ramp_supplies: bool,
     /// Optional accepted-state capture and immutable continuation selections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<crate::tran_checkpoint::TranCheckpointDraft>,
@@ -43,6 +48,7 @@ impl Default for TranSetup {
             start: "0".to_owned(),
             max_step: "auto".to_owned(),
             uic: false,
+            ramp_supplies: false,
             checkpoint: None,
             noise: TranNoise::default(),
             accuracy: None,

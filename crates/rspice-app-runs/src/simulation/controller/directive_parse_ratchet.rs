@@ -193,6 +193,7 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
                 tran.max_step =
                     max_timestep.map_or_else(String::new, |value: f64| value.to_string());
                 tran.uic = uic;
+                tran.ramp_supplies = uic;
                 let state = engine_facing_state();
                 let directive = controller
                     .analysis_draft_directive(&state.model, &draft)
@@ -215,6 +216,11 @@ fn transient_drafts_preserve_start_maximum_step_and_uic_in_the_engine_card() {
                 assert_eq!(start.unwrap_or(0.0), start_time, "{directive}");
                 assert_eq!(*max_step, max_timestep, "{directive}");
                 assert_eq!(*parsed_uic, uic, "{directive}");
+                assert_eq!(
+                    parsed.options.transient_startup_ramp.is_some(),
+                    uic,
+                    "{directive}"
+                );
             }
         }
     }
