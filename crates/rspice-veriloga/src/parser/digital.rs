@@ -1685,7 +1685,9 @@ impl Parser<'_> {
             }
             TokenKind::Repeat => self.parse_digital_repeat(),
             TokenKind::Forever => self.parse_digital_forever(),
-            TokenKind::At | TokenKind::Hash => self.parse_digital_timing_statement(),
+            TokenKind::At | TokenKind::Hash | TokenKind::DoubleHash => {
+                self.parse_digital_timing_statement()
+            }
             TokenKind::Semicolon => {
                 self.advance();
                 Ok(DigitalStatement::Null(start))
@@ -2357,7 +2359,11 @@ impl Parser<'_> {
     /// `@(...) [statement]` or `#delay [statement]`
     fn parse_digital_timing_statement(&mut self) -> Result<DigitalStatement, ParseError> {
         let start = self.current_span();
-        let control = self.parse_timing_control()?;
+        let control = if self.check(TokenKind::DoubleHash) {
+            self.default_cycle_control()?
+        } else {
+            self.parse_timing_control()?
+        };
         // A bare `@(posedge clk);` suspends and does nothing, which is a legal
         // and useful statement; the null statement is retained as `None` so a
         // later pass does not have to distinguish it from `begin end`.
@@ -2408,6 +2414,7 @@ impl Parser<'_> {
         // instance, because an attribute requires a name after `(*`.
         if self.match_token(TokenKind::Star) {
             return Ok(TimingControl::Event(EventControl {
+                cycle: false,
                 repeat: None,
                 sensitivity: Sensitivity::Implicit,
                 span: start.extend(self.previous_span()),
@@ -2421,6 +2428,7 @@ impl Parser<'_> {
             let name = self.parse_reference_name("event name")?;
             let span = term_start.extend(self.previous_span());
             return Ok(TimingControl::Event(EventControl {
+                cycle: false,
                 repeat: None,
                 sensitivity: Sensitivity::Explicit(vec![EventTerm {
                     edge: None,
@@ -2435,6 +2443,7 @@ impl Parser<'_> {
             self.advance();
             self.advance();
             return Ok(TimingControl::Event(EventControl {
+                cycle: false,
                 repeat: None,
                 sensitivity: Sensitivity::Implicit,
                 span: start.extend(self.previous_span()),
@@ -2469,6 +2478,7 @@ impl Parser<'_> {
         self.expect(TokenKind::RParen)?;
 
         Ok(TimingControl::Event(EventControl {
+            cycle: false,
             repeat: None,
             sensitivity: Sensitivity::Explicit(terms),
             span: start.extend(self.previous_span()),
@@ -2612,7 +2622,9 @@ impl Parser<'_> {
             false
         };
         // Intra-assignment timing control (IEEE 1364-2005 section 9.2.2).
-        let timing = if self.check(TokenKind::At)
+        let timing = if nonblocking && self.check(TokenKind::DoubleHash) {
+            Some(self.hierarchical_cycle_control(&target)?)
+        } else if self.check(TokenKind::At)
             || self.check(TokenKind::Hash)
             || self.check(TokenKind::Repeat)
         {
@@ -2629,7 +2641,7 @@ impl Parser<'_> {
             && crate::ast::is_reference_symbol(name)
             && let Some(path) = self.hierarchical_names.get_mut(name)
         {
-            path.synchronous_drive = true;
+            path.usage = HierarchicalUse::Drive;
         }
         let assign = DigitalAssign {
             read_modify_write: false,

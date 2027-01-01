@@ -935,6 +935,7 @@ fn instantiate(
                 let mut statements = statements;
                 statements.push(DigitalStatement::Timing(DigitalTiming {
                     control: TimingControl::Event(EventControl {
+                        cycle: false,
                         repeat: None,
                         sensitivity: Sensitivity::Explicit(vec![EventTerm {
                             edge: None,

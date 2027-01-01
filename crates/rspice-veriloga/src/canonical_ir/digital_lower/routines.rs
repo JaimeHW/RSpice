@@ -956,6 +956,7 @@ impl ProcessLowerer<'_> {
         self.builder.seal_block(waiting);
         self.builder.seal_block(done);
         let control = crate::ast::TimingControl::Event(crate::ast::EventControl {
+            cycle: false,
             repeat: None,
             sensitivity: crate::ast::Sensitivity::Explicit(vec![crate::ast::EventTerm {
                 edge: None,

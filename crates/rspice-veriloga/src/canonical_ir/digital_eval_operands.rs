@@ -546,10 +546,29 @@ pub(crate) fn capture_wait<O: DigitalOperands + ?Sized, E: DigitalEnvironment + 
     Ok(Some(match wait {
         DigitalWait::Startup if !environment.stage_static_initializers() => return Ok(None),
         DigitalWait::Startup => DigitalWaitRequest::Startup,
-        DigitalWait::Repeat { count, event } => {
-            let count_value = super::super::digital_value::DigitalEventCount::new(
+        DigitalWait::Repeat {
+            count,
+            event,
+            cycle,
+        } => {
+            let mut count_value = super::super::digital_value::DigitalEventCount::new(
                 ops.four_state(*count)?.into_owned(),
             );
+            use super::super::cfg::DigitalRepeatMode;
+            // A procedural ##0 waits only if this slot has no sample yet.
+            // An off-edge drive starts counting at the next clocking event.
+            if (*cycle == DigitalRepeatMode::ClockingDrive
+                || (*cycle == DigitalRepeatMode::CycleDelay && count_value.is_zero()))
+                && let DigitalWait::Event(terms) = event.as_ref()
+                && let [term] = terms.as_slice()
+                && !environment.clocking_triggered(term.signal)
+                && !count_value.include_next_event()
+            {
+                return Err(DigitalEvalError::InvalidRepeatCount {
+                    value: *count,
+                    detail: "clock cycle count exceeds supported width".into(),
+                });
+            }
             if count_value.is_zero() {
                 return Ok(None);
             }

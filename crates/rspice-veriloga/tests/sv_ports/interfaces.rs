@@ -248,6 +248,7 @@ fn clocking_modports_expose_only_the_named_event_and_signal_directions() {
     };
     for (view, body) in [
         ("bus", "always @(link.cb) link.cb.cmd <= link.cb.ack;"),
+        ("bus", "always @(link.cb) link.cb.cmd <= ##2 link.cb.ack;"),
         ("snoop", "initial $display(\"%h\",link.request);"),
     ] {
         let src = source(view, body);
@@ -264,6 +265,8 @@ fn clocking_modports_expose_only_the_named_event_and_signal_directions() {
         ("bus", "initial link.cb.cmd <= link.cb.cmd;"),
         ("bus", "initial {link.cb.cmd} <= 0;"),
         ("bus", "initial link.cb.ack <= 5;"),
+        ("bus", "initial link.cb.ack <= ##2 5;"),
+        ("snoop", "initial link.cb.cmd <= ##1 5;"),
         ("bus", "initial link.cb.ack = 5;"),
         ("bus", "initial -> link.cb;"),
     ] {

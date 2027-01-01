@@ -375,6 +375,14 @@ impl Resolver {
             self.import_unnamed(owner, target, branch, symbol, reference.source.span)?;
         } else {
             let (target, scope, local) = self.target_scope(owner, &reference)?;
+            if reference.source.usage == HierarchicalUse::CycleDrive
+                && !matches!(local, Some(local::LocalScope::Clocking(_)))
+            {
+                return Err(invalid(
+                    "a cycle-delayed drive requires a clocking output",
+                    reference.source.span,
+                ));
+            }
             if self.frames[target].top_level.is_some() {
                 self.import_top_level(owner, target, &scope, local.is_some(), &reference, symbol)?;
             } else if let Some(local) = local {

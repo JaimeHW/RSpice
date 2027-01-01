@@ -710,7 +710,8 @@ use super::*;
 // Version 301 distinguishes invalid primitive and generate forms from unsupported syntax.
 // Version 302 folds integral $clog2 operands before conversion to numeric storage.
 // Version 303 keys Icarus single-driver real nets separately from width and syntax extensions.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 303;
+// Version 304 preserves the clock and synchronization mode of cycle delays and output drives.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 304;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

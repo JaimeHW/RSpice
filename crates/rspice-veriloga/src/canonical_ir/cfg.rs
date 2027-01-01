@@ -2625,6 +2625,16 @@ pub enum CfgTerminator {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CfgStateSite(pub ExprId, pub CanonicalStateOperator);
 
+/// The zero and off-edge cases differ between a repeated event
+/// subscription, procedural ## and a clocking drive (IEEE 1800 14.11, 14.16).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigitalRepeatMode {
+    #[default]
+    Event,
+    CycleDelay,
+    ClockingDrive,
+}
+
 /// Timing control for a suspended process or an independent captured update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DigitalWait {
@@ -2638,6 +2648,10 @@ pub enum DigitalWait {
     /// Count subsequent occurrences of an event control without resuming early.
     Repeat {
         count: ValueId,
+        /// Procedural ##0 synchronizes to the current or next clocking
+        /// event. A zero intra-assignment repeat always executes now.
+        #[serde(default)]
+        cycle: DigitalRepeatMode,
         event: Box<DigitalWait>,
     },
     /// `#delay`: resume after this many resolved design ticks have elapsed.
@@ -2689,7 +2703,7 @@ impl DigitalWait {
             Self::Startup | Self::Event(_) | Self::Fork { .. } | Self::Disable { .. } => Vec::new(),
             Self::Call { args, .. } => args.clone(),
             Self::Expressions(terms) => terms.iter().map(|term| term.value).collect(),
-            Self::Repeat { count, event } => {
+            Self::Repeat { count, event, .. } => {
                 std::iter::once(*count).chain(event.operands()).collect()
             }
             Self::Delay(delay) => vec![*delay],
@@ -2709,7 +2723,7 @@ impl DigitalWait {
                     *arg = map(*arg);
                 }
             }
-            Self::Repeat { count, event } => {
+            Self::Repeat { count, event, .. } => {
                 *count = map(*count);
                 event.map_operands(map);
             }

@@ -1460,6 +1460,46 @@ endmodule
     }
 
     #[test]
+    fn cycle_waits_and_pending_clocking_drives_resume_at_their_remaining_edge() {
+        let mut host = sv_host(
+            r#"`timescale 1ns/1ns
+            module tb;
+                logic clk;
+                logic [3:0] q,d;
+                default clocking cb @(posedge clk); output #2 q; endclocking
+                initial begin
+                    clk=0; d=4'hb;
+                    #1 cb.q <= ##1 d;
+                    #1 clk=1; d=4'h0;
+                    #1 clk=0;
+                    #2 clk=1;
+                end
+                initial begin ##2; ##0; $display("sample"); end
+                always @(q) $display("drive %h",q);
+            endmodule"#,
+        );
+        host.start().unwrap();
+        host.advance_to(3).unwrap();
+        assert!(host.drain_hdl_output().is_empty());
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut host, &mut restored] {
+            run.advance_to(8).unwrap();
+            let rows = run.drain_hdl_output();
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.tick, r.text.trim_end()))
+                    .collect::<Vec<_>>(),
+                [(5, "sample"), (7, "drive b")]
+            );
+        }
+    }
+
+    #[test]
     fn a_waiting_drive_and_a_skewed_drive_survive_the_same_checkpoint() {
         let source = r#"`timescale 1ns/1ns
             module tb;

@@ -707,6 +707,7 @@ pub struct DigitalHost {
 /// The interpreter's view of a running host: the signal store, plus the
 /// effects a system call reaches. Every store method is the store's own.
 struct HostEnvironment<'a> {
+    properties: Option<&'a properties::Properties>,
     timing: sdf::Runtime<'a>,
     store: &'a mut DigitalSignalStore,
     effects: &'a mut HdlEffects,
@@ -748,6 +749,13 @@ impl DigitalEnvironment for HostEnvironment<'_> {
     }
     fn read_clock(&self) -> Option<rspice_veriloga::canonical_ir::DigitalClock> {
         self.store.read_clock()
+    }
+    fn clocking_triggered(&self, signal: DigitalSignalId) -> bool {
+        let Some(clock) = self.store.read_clock() else {
+            return false;
+        };
+        self.properties
+            .is_some_and(|p| p.clocking_triggered(signal, clock))
     }
     fn driver_query(
         &self,
@@ -2364,6 +2372,7 @@ impl DigitalHost {
                 continue;
             };
             let mut environment = HostEnvironment {
+                properties: self.properties.as_deref(),
                 timing: sdf::Runtime {
                     state: &mut self.annotations,
                     pending: &mut self.pending,
@@ -2584,6 +2593,7 @@ impl DigitalHost {
             }
         }
         let mut environment = HostEnvironment {
+            properties: self.properties.as_deref(),
             fork_frame,
             timing: sdf::Runtime {
                 state: &mut self.annotations,

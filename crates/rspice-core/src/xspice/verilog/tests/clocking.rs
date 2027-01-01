@@ -313,6 +313,14 @@ fn illegal_writes_and_unsupported_sampling_are_diagnosed() {
         "logic [7:0] w; clocking cb @(posedge c); input w; endclocking initial cb.w[2]=1;",
         "logic [7:0] w; clocking cb @(posedge c); input w; endclocking always @(cb) cb.w[3:1]<=0;",
         "event sig; clocking cb @(posedge c); input sig; endclocking",
+        "clocking cb @(posedge c); endclocking initial ##1;",
+        "default clocking missing; initial ##2;",
+        "default clocking @(posedge c); endclocking initial ##(1.5);",
+        "logic q; clocking cb @(posedge c); output q; endclocking initial cb.q<=##(1.5) 1;",
+        "default clocking cb; clocking cb @(posedge c); endclocking",
+        "default clocking cb @(posedge c); endclocking default clocking cb;",
+        "default clocking cb @(posedge c); endclocking initial d=##1 0;",
+        "default clocking cb @(posedge c); endclocking initial d<=##1 0;",
         "clocking cb @(posedge c); input d; endclocking : bad",
     ] {
         let src = format!("module top; logic c,d;\n{body}\nendmodule");
@@ -516,7 +524,7 @@ fn reject_non_drives_and_unsupported_output_forms() {
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q=1;",
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= #1 0;",
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= @(posedge c) 0;",
-        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= ##1 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial q <= ##1 0;",
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial force cb.q=1;",
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial q=cb.q;",
         "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial {cb.q}<=1;",
@@ -581,5 +589,121 @@ module top;
     end
 endmodule"#,
         "8 45 1e a2 b6 a2 b6\na2 b6 zz x3\n",
+    );
+}
+
+#[test]
+fn zero_cycles_sync_to_an_observed_sample_and_positive_counts_are_captured_once() {
+    for declaration in [
+        "default clocking cb @(posedge clk); input #0 d; endclocking",
+        "clocking cb @(posedge clk); input #0 d; endclocking default clocking cb;",
+    ] {
+        sample(
+            &format!(
+                r#"module top;
+    logic clk,d; int n;
+    {declaration}
+    initial begin
+        clk=0; d=0; n=2;
+        #2 clk=1; d<=1;
+        #1 clk=0; n=5;
+        #2 clk=1; d<=0;
+        #1 clk=0;
+        #2 clk=1; d<=1;
+        #1 clk=0;
+        #2 clk=1; d<=0;
+        #1 $finish;
+    end
+    initial begin
+        #1; ##0;
+        $display("%0d %b",$time,cb.d);
+        ##0 $display("same %0d %b",$time,cb.d);
+        ##(n) $display("later %0d %b",$time,cb.d);
+        ##1 $display("last %0d %b",$time,cb.d);
+    end
+endmodule"#
+            ),
+            "2 1\nsame 2 1\nlater 8 1\nlast 11 0\n",
+        );
+    }
+}
+
+#[test]
+fn default_clocking_can_be_unnamed_and_event_only() {
+    sample(
+        r#"module top;
+    logic clk;
+    initial begin
+        clk=1; repeat (4) #1 clk=~clk;
+        #1 $finish;
+    end
+    initial ##2 $display("%0d",$time);
+    default clocking @(negedge clk); endclocking
+endmodule"#,
+        "3\n",
+    );
+}
+
+#[test]
+fn cycle_drives_capture_values_without_blocking_and_apply_output_skew_after_the_edge() {
+    sample(
+        r#"module top;
+    logic clk;
+    logic [7:0] q,d;
+    clocking cb @(posedge clk); output #1 q; endclocking
+    always @(q) $display("q %0d %h",$time,q);
+    initial begin
+        clk=0; d=8'ha4;
+        #1 cb.q <= ##(1'b1) d; d=8'h5c;
+        cb.q <= ##0 d;
+        $display("sent %0d",$time);
+        #1 clk=1;
+        #2 clk=0;
+        #1 clk=1;
+        #2 clk=0;
+        #1 clk=1;
+        #2 $finish;
+    end
+    initial begin @(cb); cb.q <= ##2 8'h8e; end
+endmodule"#,
+        "sent 1\nq 3 5c\nq 6 a4\nq 9 8e\n",
+    );
+}
+
+#[test]
+fn a_cycle_drive_follows_its_own_modport_clock_and_sampled_count() {
+    sample(
+        r#"interface bus(input wire clk);
+    logic [7:0] data;
+    clocking cb @(posedge clk); output data; endclocking
+    modport producer(clocking cb);
+endinterface
+module producer(bus.producer p);
+    initial begin
+        int count;
+        logic [7:0] value;
+        count=1; value=8'hac;
+        #1 p.cb.data <= ##count value;
+        count=8; value=8'h00;
+        @(p.cb);
+        p.cb.data <= ##0 8'h18;
+    end
+endmodule
+module top;
+    logic clk,other;
+    default clocking @(negedge other); endclocking
+    bus link(clk);
+    producer u(link);
+    initial begin
+        clk=0; other=1;
+        #3 clk=1;
+        #1 $display("%h",link.data);
+        #1 clk=0;
+        #1 clk=1;
+        #1 $display("%h",link.data);
+        $finish;
+    end
+endmodule"#,
+        "18\nac\n",
     );
 }

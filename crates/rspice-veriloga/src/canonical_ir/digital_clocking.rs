@@ -55,9 +55,6 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
     }
     let mut storage = std::collections::HashSet::new();
     for block in &plan.clocking {
-        if block.inputs.is_empty() && block.outputs.is_empty() {
-            return Err("clocking block has no signals");
-        }
         for id in block
             .read_only()
             .chain(block.outputs.iter().map(|o| o.storage))

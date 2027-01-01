@@ -126,6 +126,7 @@ struct Watched {
 
 #[derive(Debug, Default)]
 struct Index {
+    events: BTreeMap<DigitalSignalId, usize>,
     outputs: BTreeMap<DigitalSignalId, usize>,
     drives: Vec<(usize, DigitalClockingOutput)>,
     watched: BTreeMap<DigitalSignalId, Watched>,
@@ -328,6 +329,7 @@ impl Properties {
             );
         }
         for (n, block) in plan.clocking.iter().enumerate() {
+            index.events.insert(block.event, n);
             index.watched.entry(block.clock).or_default().blocks.push(n);
             for output in &block.outputs {
                 index.outputs.insert(output.storage, index.drives.len());
@@ -743,6 +745,14 @@ impl Properties {
             }
         }
         Ok(wrote)
+    }
+
+    pub(super) fn clocking_triggered(&self, id: DigitalSignalId, clock: DigitalClock) -> bool {
+        // A detected edge may still be queued for Observed. Do not release
+        // a ##0 waiter until its sample and named event are both visible.
+        self.index.events.get(&id).is_some_and(|&index| {
+            self.image.clocking[index] == Some(clock.into()) && !self.clocked.contains(&index)
+        })
     }
 
     pub(super) fn output_index(&self, id: DigitalSignalId) -> Option<usize> {

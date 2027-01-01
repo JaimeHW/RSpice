@@ -141,6 +141,12 @@ pub trait DigitalEnvironment {
     /// A host must set this before starting or resuming a process.
     fn read_clock(&self) -> Option<DigitalClock>;
 
+    /// Has the named clocking block published its sample in this time slot?
+    /// Used for procedural ##0 and synchronous cycle drives (IEEE 1800-2017 14.11, 14.16).
+    fn clocking_triggered(&self, _signal: DigitalSignalId) -> bool {
+        false
+    }
+
     /// The signal's value right now, at its declared width.
     ///
     /// Called once per [`CfgValueKind::DigitalSignalRead`] node, at the moment

@@ -116,20 +116,12 @@ impl Parser<'_> {
         if let Some(symbol) = self.reference_symbols.get(&span) {
             return Ok(symbol.clone());
         }
-        let symbol = loop {
-            let candidate: SmolStr = format!("$rspice_reference_{}", self.next_reference_id).into();
-            self.next_reference_id += 1;
-            if !self.authored_identifiers.contains(&candidate)
-                && self.reserved_names.insert(candidate.clone())
-            {
-                break candidate;
-            }
-        };
+        let symbol = self.fresh_reference();
         self.reference_symbols.insert(span, symbol.clone());
         self.hierarchical_names.insert(
             symbol.clone(),
             HierarchicalName {
-                synchronous_drive: false,
+                usage: HierarchicalUse::Reference,
                 absolute,
                 segments,
                 branch,
@@ -137,6 +129,18 @@ impl Parser<'_> {
             },
         );
         Ok(symbol)
+    }
+
+    pub(super) fn fresh_reference(&mut self) -> SmolStr {
+        loop {
+            let candidate: SmolStr = format!("$rspice_reference_{}", self.next_reference_id).into();
+            self.next_reference_id += 1;
+            if !self.authored_identifiers.contains(&candidate)
+                && self.reserved_names.insert(candidate.clone())
+            {
+                return candidate;
+            }
+        }
     }
 
     fn parse_hierarchical_branch_terminal(
@@ -149,7 +153,7 @@ impl Parser<'_> {
             .get(&name)
             .cloned()
             .unwrap_or_else(|| HierarchicalName {
-                synchronous_drive: false,
+                usage: HierarchicalUse::Reference,
                 absolute: false,
                 segments: vec![HierarchicalSegment {
                     name,

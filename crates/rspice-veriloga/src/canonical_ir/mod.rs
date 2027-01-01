@@ -67,7 +67,7 @@ pub use artifact::{CanonicalConnectionContext, CanonicalIrArtifact};
 pub use cfg::{
     CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction, CfgIntegerBitwiseOp, CfgLaplaceTransfer,
     CfgStateSite, CfgTerminator, CfgUnaryOp, CfgValidationError, CfgValue, CfgValueKind,
-    CfgValueType, CfgVariable, CfgZiPolynomial, DigitalWait, SsaBuilder,
+    CfgValueType, CfgVariable, CfgZiPolynomial, DigitalRepeatMode, DigitalWait, SsaBuilder,
 };
 pub use cfg_complex::{COMPLEX_STEP, ComplexStep};
 pub use cfg_eval::{

@@ -219,12 +219,20 @@ impl Resolver {
                     .find(|s| s.name == terminal)
                     .ok_or_else(|| invalid(format!("unknown clocking signal `{written}`"), span))?;
                 if matches!(var.skew, ClockingSkew::Output { .. })
-                    && !reference.source.synchronous_drive
+                    && reference.source.usage == HierarchicalUse::Reference
                 {
                     return Err(invalid(
                         format!(
-                            "a clocking output requires an untimed whole-signal drive with <=: `{written}`"
+                            "a clocking output requires a whole-signal synchronous drive with <=: `{written}`"
                         ),
+                        span,
+                    ));
+                }
+                if matches!(var.skew, ClockingSkew::Input { .. })
+                    && reference.source.usage != HierarchicalUse::Reference
+                {
+                    return Err(invalid(
+                        format!("clocking input `{written}` is read-only"),
                         span,
                     ));
                 }

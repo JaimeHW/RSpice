@@ -91,6 +91,7 @@ pub struct Parser<'a> {
     /// See [`SourceFile::ignored_directives`].
     ignored_directives: Vec<(SmolStr, Span)>,
     binds: Vec<BindDirective>,
+    default_clocking: Option<clocking::DefaultClocking>,
     clockvars: std::collections::HashMap<(SmolStr, SmolStr), clocking::Clockvar>,
     /// The `` `unconnected_drive `` in force; see [`Module::unconnected_drive`].
     unconnected_drive: Option<bool>,
@@ -162,6 +163,7 @@ impl<'a> Parser<'a> {
             library_order: None,
             ignored_directives: Vec::new(),
             binds: Vec::new(),
+            default_clocking: None,
             clockvars: Default::default(),
             unconnected_drive: None,
             delay_select: Default::default(),
@@ -1071,6 +1073,7 @@ impl<'a> Parser<'a> {
         self.pattern_cast = false;
         self.named_cast = false;
         self.clockvars.clear();
+        self.default_clocking = None;
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
         let mut module = Module::new(name, start);
@@ -1135,7 +1138,14 @@ impl<'a> Parser<'a> {
                 self.time_declaration(&mut declarations, true)?;
                 continue;
             }
-            if (ordinary || interface) && self.sv_word("clocking") {
+            if (ordinary || interface)
+                && (self.sv_word("clocking")
+                    || self.check(TokenKind::Default)
+                        && self.language == SourceLanguage::SystemVerilog
+                        && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                            t.kind == TokenKind::SvReserved && t.text.as_deref() == Some("clocking")
+                        }))
+            {
                 self.parse_clocking(&mut module)?;
                 continue;
             }
@@ -1203,6 +1213,7 @@ impl<'a> Parser<'a> {
                         })
             });
         }
+        self.default_clocking = None;
         self.clockvars.clear();
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
         Self::check_interface_names(&mut module)?;

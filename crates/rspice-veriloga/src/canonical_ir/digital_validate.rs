@@ -717,6 +717,16 @@ impl CanonicalDigitalPlan {
                 ));
             }
         }
+        enum WaitSite {
+            Process,
+            Update(Option<super::DigitalSignalId>),
+        }
+        let clock_events: HashSet<_> = self.clocking.iter().map(|b| b.event).collect();
+        let clock_outputs: BTreeMap<_, _> = self
+            .clocking
+            .iter()
+            .flat_map(|b| b.outputs.iter().map(move |o| (o.storage, b.event)))
+            .collect();
         let mut event_signals = HashSet::new();
         for probe in &self.analog_probes {
             use super::digital::{DigitalAnalogProbeTarget, DigitalAnalogQuantity};
@@ -1011,8 +1021,34 @@ impl CanonicalDigitalPlan {
                 {
                     check_terms(&sensitivity.terms)?;
                 }
-                let check_wait = |wait: &DigitalWait| -> IrValidationResult {
-                    let wait = if let DigitalWait::Repeat { count, event } = wait {
+                let check_wait = |wait: &DigitalWait, site: WaitSite| -> IrValidationResult {
+                    let wait = if let DigitalWait::Repeat {
+                        count,
+                        event,
+                        cycle,
+                    } = wait
+                    {
+                        use super::DigitalRepeatMode;
+                        if *cycle != DigitalRepeatMode::Event {
+                            let valid = |signal| match (cycle, site) {
+                                (DigitalRepeatMode::CycleDelay, WaitSite::Process) => {
+                                    clock_events.contains(&signal)
+                                }
+                                (
+                                    DigitalRepeatMode::ClockingDrive,
+                                    WaitSite::Update(Some(target)),
+                                ) => clock_outputs.get(&target) == Some(&signal),
+                                _ => false,
+                            };
+                            if !matches!(event.as_ref(), DigitalWait::Event(terms)
+                                if terms.len()==1 && terms[0].edge.is_none() && terms[0].bits.is_none()
+                                && valid(terms[0].signal))
+                            {
+                                return Err(error(
+                                    "a cycle delay requires its own clocking block event",
+                                ));
+                            }
+                        }
                         if !matches!(
                             function.value(*count).value_type,
                             CfgValueType::FourState { .. }
@@ -1092,7 +1128,7 @@ impl CanonicalDigitalPlan {
                                 return Err(error("invalid or repeated process startup boundary"));
                             }
                         }
-                        CfgTerminator::Wait { wait, .. } => check_wait(wait)?,
+                        CfgTerminator::Wait { wait, .. } => check_wait(wait, WaitSite::Process)?,
                         CfgTerminator::Branch { condition, .. }
                             if !matches!(
                                 function.value(*condition).value_type,
@@ -1434,7 +1470,7 @@ impl CanonicalDigitalPlan {
                                     ));
                                 }
                                 if let Some(wait) = wait {
-                                    check_wait(wait)?;
+                                    check_wait(wait, WaitSite::Update(None))?;
                                 }
                             }
                         }
@@ -1627,7 +1663,7 @@ impl CanonicalDigitalPlan {
                                     ));
                                 }
                                 if let Some(wait) = wait {
-                                    check_wait(wait)?;
+                                    check_wait(wait, WaitSite::Update(None))?;
                                 }
                             }
                         }
@@ -1653,7 +1689,9 @@ impl CanonicalDigitalPlan {
                                 wait: Some(wait), ..
                             } = kind
                             {
-                                check_wait(wait)?;
+                                let output = (target.select == DigitalWriteSelect::Whole)
+                                    .then_some(target.signal);
+                                check_wait(wait, WaitSite::Update(output))?;
                             }
                             if let CfgValueKind::DigitalNonblockingWrite { region, .. } = kind
                                 && *region != DigitalSchedulingRegion::NonBlockingAssign

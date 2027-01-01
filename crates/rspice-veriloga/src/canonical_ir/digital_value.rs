@@ -256,6 +256,31 @@ impl DigitalEventCount {
     pub fn is_zero(&self) -> bool {
         self.0.aval().iter().all(|word| *word == 0)
     }
+    /// Include the synchronization edge for an off-clock drive without
+    /// wrapping a one-bit or wider-than-machine-word count.
+    pub(crate) fn include_next_event(&mut self) -> bool {
+        let width = self.0.width();
+        // Unused high bits are zero. Most counts need only this first word
+        // check, even on a wide vector.
+        let overflow = self.0.aval().split_last().is_none_or(|(top, others)| {
+            top.count_ones() == width - (others.len() as u32 * PLANE_WORD_BITS)
+                && others.iter().all(|word| *word == u32::MAX)
+        });
+        if overflow {
+            if width >= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                return false;
+            }
+            self.0 = self.0.extended(width + 1, false);
+        }
+        for word in self.0.plane_words_mut().0 {
+            let (next, carry) = word.overflowing_add(1);
+            *word = next;
+            if !carry {
+                break;
+            }
+        }
+        true
+    }
     /// Consume one occurrence; true means the subscription is complete.
     pub fn consume(&mut self) -> bool {
         if self.is_zero() {
@@ -1947,6 +1972,23 @@ pub fn known_clog2(value: &FourStateValue) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycle_synchronization_carries_without_truncating_event_counts() {
+        for width in [0, 1, 2, 31, 32, 33, 63, 64, 65, 128, 137] {
+            let mut count = DigitalEventCount::new(FourStateValue::splat(width, FourStateBit::One));
+            assert!(count.include_next_event());
+            assert_eq!(
+                count.remaining().spelling(),
+                format!("1{}", "0".repeat(width as usize))
+            );
+            assert_eq!(count.consume(), width == 0);
+            assert_eq!(
+                count.remaining().spelling(),
+                format!("0{}", "1".repeat(width as usize))
+            );
+        }
+    }
 
     #[test]
     fn clog2_is_the_ceiling_logarithm_and_zero_for_zero_and_one() {

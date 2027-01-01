@@ -61,6 +61,7 @@ pub(crate) fn note_abort(aborted: bool) {
 enum Call {
     WriteForkSlot(u32, DigitalScalar, Result<(), DigitalEvalError>),
     ReadClock(Option<DigitalClock>),
+    ClockingTriggered(DigitalSignalId, bool),
     StageStaticInitializers(bool),
     ReadSignal(DigitalSignalId, Option<FourStateValue>),
     WriteSignal(DigitalSignalId, FourStateValue),
@@ -129,6 +130,11 @@ impl<E: DigitalEnvironment + ?Sized> DigitalEnvironment for Recording<'_, E> {
     fn read_clock(&self) -> Option<DigitalClock> {
         let answer = self.inner.read_clock();
         self.note(Call::ReadClock(answer));
+        answer
+    }
+    fn clocking_triggered(&self, signal: DigitalSignalId) -> bool {
+        let answer = self.inner.clocking_triggered(signal);
+        self.note(Call::ClockingTriggered(signal, answer));
         answer
     }
     fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {
@@ -281,6 +287,12 @@ impl DigitalEnvironment for Replay {
         match self.take("read_clock") {
             Call::ReadClock(answer) => *answer,
             _ => self.diverged("read_clock"),
+        }
+    }
+    fn clocking_triggered(&self, signal: DigitalSignalId) -> bool {
+        match self.take("clocking_triggered") {
+            Call::ClockingTriggered(asked, answer) if *asked == signal => *answer,
+            _ => self.diverged(("clocking_triggered", signal)),
         }
     }
     fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {

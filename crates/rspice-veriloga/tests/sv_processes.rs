@@ -603,6 +603,24 @@ fn clocking_skews_follow_instance_parameters_and_linked_precision() {
 }
 
 #[test]
+fn a_cycle_drive_cannot_be_retargeted_to_a_different_clock() {
+    let mut plan = top("clocking a @(posedge clk); output q; endclocking
+        clocking b @(negedge clk); output d; endclocking
+        initial begin ##1; b.d<=##1 0; end
+        default clocking a;")
+    .unwrap();
+    let (first, rest) = plan.clocking.split_first_mut().unwrap();
+    std::mem::swap(&mut first.event, &mut rest[0].event);
+    let errors = plan.validate().unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("its own clocking block event")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn outputs_claim_their_real_targets_and_report_conflicts_before_sealing() {
     conflict("clocking cb @(posedge clk); output q; endclocking always_ff @(posedge clk) q<=d;");
     for body in [

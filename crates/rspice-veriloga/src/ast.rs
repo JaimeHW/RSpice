@@ -1149,12 +1149,20 @@ pub(crate) const BITS_TYPE: &str = "$rspice bits type";
 mod array_query;
 pub(crate) use array_query::{ArrayQuery, RangeSelection};
 
+/// Clocking variables can be recognized only after occurrence binding.
+/// Preserve whether the author wrote a whole synchronous drive or a
+/// cycle-delayed one, even in a generated interface reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HierarchicalUse {
+    Reference,
+    Drive,
+    CycleDrive,
+}
+
 /// An authored path. Scope selectors are distinct from terminal vector/array selectors.
 #[derive(Debug, Clone)]
 pub struct HierarchicalName {
-    /// Whole target of an untimed nonblocking assignment. The occurrence
-    /// resolver uses this only when the terminal denotes a clocking output.
-    pub synchronous_drive: bool,
+    pub usage: HierarchicalUse,
     pub absolute: bool,
     pub segments: Vec<HierarchicalSegment>,
     pub branch: Option<Box<HierarchicalBranch>>,
@@ -4632,7 +4640,9 @@ pub struct DelayControl {
 /// A digital event control: the sensitivity list of a suspension point.
 #[derive(Debug, Clone)]
 pub struct EventControl {
-    /// Intra-assignment repeat count, sampled once before waiting.
+    /// True for a clocking cycle control rather than a repeated signal event.
+    pub cycle: bool,
+    /// Intra-assignment repeat or procedural cycle count, sampled once before waiting.
     pub repeat: Option<Expression>,
     pub sensitivity: Sensitivity,
     pub span: Span,

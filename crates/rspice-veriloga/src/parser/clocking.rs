@@ -2,6 +2,12 @@
 use super::*;
 
 #[derive(Debug)]
+pub(super) enum DefaultClocking {
+    Forward(Identifier),
+    Declared(Identifier),
+}
+
+#[derive(Debug)]
 pub(super) struct Clockvar {
     pub(super) storage: SmolStr,
     pub(super) output: bool,
@@ -80,15 +86,20 @@ impl Parser<'_> {
             )
         {
             return Err(self.unsupported_current(
-                "drive a whole clocking output with <= and no intra-assignment control",
+                "drive a whole clocking output with <= and an optional cycle delay",
             ));
         }
+        let timing = if self.check(TokenKind::DoubleHash) {
+            Some(self.cycle_control(block)?)
+        } else {
+            None
+        };
         let value = self.parse_expression()?;
         self.expect(TokenKind::Semicolon)?;
         Ok(Some(DigitalStatement::NonblockingAssign(DigitalAssign {
             read_modify_write: false,
             target,
-            timing: None,
+            timing,
             value,
             span: start.extend(self.previous_span()),
         })))
@@ -102,9 +113,152 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn default_cycle_control(&mut self) -> Result<TimingControl, ParseError> {
+        // Default clocking is a property of the entire module or interface.
+        // Look ahead only on its first use before the declaration.
+        if self.default_clocking.is_none() {
+            let offset = self.tokens[self.pos..]
+                .windows(3)
+                .take_while(|seq| {
+                    seq[0].kind != TokenKind::Endmodule
+                        && !(seq[0].kind == TokenKind::SvReserved
+                            && seq[0].text.as_deref() == Some("endinterface"))
+                })
+                .position(|seq| {
+                    seq[0].kind == TokenKind::Default
+                        && seq[1].kind == TokenKind::SvReserved
+                        && seq[1].text.as_deref() == Some("clocking")
+                });
+            let Some(offset) = offset else {
+                return Err(self.unsupported_current("## requires a default clocking block"));
+            };
+            let saved = self.pos;
+            self.pos += offset + 2;
+            let name = if self.check(TokenKind::At) {
+                Identifier {
+                    name: self.clocking_storage_name(),
+                    span: self.previous_span(),
+                }
+            } else {
+                self.clock_name("clocking block name")?
+            };
+            self.pos = saved;
+            self.default_clocking = Some(DefaultClocking::Forward(name));
+        }
+        let (DefaultClocking::Forward(name) | DefaultClocking::Declared(name)) =
+            self.default_clocking.as_ref().expect("default clocking");
+        self.cycle_control(name.clone())
+    }
+
+    // Keep the count as an expression. A cycle delay samples it once, at
+    // the suspension point or when capturing a synchronous output drive.
+    fn cycle_control(&mut self, block: Identifier) -> Result<TimingControl, ParseError> {
+        let start = self.current_span();
+        self.expect(TokenKind::DoubleHash)?;
+        let count = match self.current().kind {
+            TokenKind::IntegerLiteral => self.parse_primary_atom()?,
+            TokenKind::Identifier | TokenKind::EscapedIdentifier => {
+                Expression::Identifier(self.clock_name("clock cycle count")?)
+            }
+            TokenKind::LParen => {
+                self.advance();
+                let value = self.parse_expression()?;
+                self.expect(TokenKind::RParen)?;
+                value
+            }
+            _ => {
+                return Err(ParseError::expected(
+                    "a clock cycle count",
+                    self.current().describe(),
+                    self.current_span(),
+                ));
+            }
+        };
+        let span = start.extend(self.previous_span());
+        Ok(TimingControl::Event(EventControl {
+            repeat: Some(count),
+            cycle: true,
+            sensitivity: Sensitivity::Explicit(vec![EventTerm {
+                edge: None,
+                // The implicit sensitivity refers to the default declaration,
+                // which may follow a procedural cycle delay in source order.
+                span: block.span,
+                signal: Expression::Identifier(block),
+            }]),
+            span,
+        }))
+    }
+
+    // The event is the clocking prefix of the written name. Resolve the
+    // same instance and modport independently for the wait and the drive.
+    pub(super) fn hierarchical_cycle_control(
+        &mut self,
+        target: &DigitalLValue,
+    ) -> Result<TimingControl, ParseError> {
+        if let DigitalLValue::Identifier { name, .. } = target
+            && let Some(path) = self.hierarchical_names.get_mut(name)
+            && path.branch.is_none()
+            && path.segments.len() >= 3
+        {
+            let mut event = path.clone();
+            path.usage = HierarchicalUse::CycleDrive;
+            event.segments.pop();
+            let alias = self.fresh_reference();
+            let span = event.span;
+            self.hierarchical_names.insert(alias.clone(), event);
+            self.cycle_control(Identifier { name: alias, span })
+        } else {
+            Err(self.unsupported_current("a cycle-delayed drive requires a clocking output"))
+        }
+    }
+
+    fn clocking_storage_name(&mut self) -> SmolStr {
+        loop {
+            let candidate: SmolStr = format!("$rspice_clockvar_{}", self.next_reference_id).into();
+            self.next_reference_id += 1;
+            if !self.authored_identifiers.contains(&candidate)
+                && self.reserved_names.insert(candidate.clone())
+            {
+                return candidate;
+            }
+        }
+    }
+
     pub(super) fn parse_clocking(&mut self, module: &mut Module) -> Result<(), ParseError> {
+        let default = self.match_token(TokenKind::Default);
         self.advance();
-        let name = self.clock_name("clocking block name")?;
+        let unnamed = default && self.check(TokenKind::At);
+        let name = if unnamed {
+            Identifier {
+                name: match &self.default_clocking {
+                    Some(DefaultClocking::Forward(name)) => name.name.clone(),
+                    _ => self.clocking_storage_name(),
+                },
+                span: self.previous_span(),
+            }
+        } else {
+            self.clock_name("clocking block name")?
+        };
+        if default {
+            if matches!(self.default_clocking, Some(DefaultClocking::Declared(_))) {
+                return Err(ParseError::expected(
+                    "one default clocking block",
+                    name.name.to_string(),
+                    name.span,
+                ));
+            }
+            self.default_clocking = Some(DefaultClocking::Declared(name.clone()));
+            if self.match_token(TokenKind::Semicolon) {
+                if !module.clocking.iter().any(|b| b.name.name == name.name) {
+                    return Err(ParseError::expected(
+                        "a declared default clocking block",
+                        name.name.to_string(),
+                        name.span,
+                    ));
+                }
+                return Ok(());
+            }
+        }
         self.expect(TokenKind::At)?;
         self.expect(TokenKind::LParen)?;
         let edge = if self.match_token(TokenKind::Posedge) {
@@ -164,16 +318,7 @@ impl Parser<'_> {
                 } else {
                     field.clone()
                 };
-                let symbol = loop {
-                    let candidate: SmolStr =
-                        format!("$rspice_clockvar_{}", self.next_reference_id).into();
-                    self.next_reference_id += 1;
-                    if !self.authored_identifiers.contains(&candidate)
-                        && self.reserved_names.insert(candidate.clone())
-                    {
-                        break candidate;
-                    }
-                };
+                let symbol = self.clocking_storage_name();
                 if self
                     .clockvars
                     .insert(
@@ -204,9 +349,6 @@ impl Parser<'_> {
                 }
             }
             self.expect(TokenKind::Semicolon)?;
-        }
-        if signals.is_empty() {
-            return Err(self.unsupported_current("clocking block needs an input or output"));
         }
         self.advance();
         if self.match_token(TokenKind::Colon) {

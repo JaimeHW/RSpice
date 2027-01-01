@@ -5143,6 +5143,9 @@ impl ProcessLowerer<'_> {
         captured: &[ValueId],
         nonblocking: bool,
     ) -> BlockId {
+        if event.cycle && self.is_real_expression(count) {
+            self.error("a clock cycle count must be integral", count.span());
+        }
         let count = self.repeat_count(block, count);
         let condition = self.truth_value(block, count);
         let waiting = self.builder.create_block();
@@ -5173,6 +5176,11 @@ impl ProcessLowerer<'_> {
         // The RHS was already sampled, so both paths use the same captured value.
         let event_wait = self.assignment_event_wait(waiting, event, assign, nonblocking);
         let wait = DigitalWait::Repeat {
+            cycle: if event.cycle {
+                super::cfg::DigitalRepeatMode::ClockingDrive
+            } else {
+                super::cfg::DigitalRepeatMode::Event
+            },
             count: waiting_count,
             event: Box::new(event_wait),
         };
@@ -6298,7 +6306,21 @@ impl ProcessLowerer<'_> {
         carried: &mut [ValueId],
     ) -> BlockId {
         let wait = match control {
-            TimingControl::Event(event) => self.event_wait(block, event, guarded),
+            TimingControl::Event(event) => {
+                let terms = self.event_wait(block, event, guarded);
+                if let Some(count) = &event.repeat {
+                    if self.is_real_expression(count) {
+                        self.error("a clock cycle count must be integral", count.span());
+                    }
+                    DigitalWait::Repeat {
+                        cycle: super::cfg::DigitalRepeatMode::CycleDelay,
+                        count: self.repeat_count(block, count),
+                        event: Box::new(terms),
+                    }
+                } else {
+                    terms
+                }
+            }
             TimingControl::Delay(delay) => {
                 let value = self.delay(block, &delay.value);
                 DigitalWait::Delay(value)
