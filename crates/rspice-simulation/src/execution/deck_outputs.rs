@@ -11,6 +11,9 @@ use rspice_results::noise_spectrum::{RetainedNoiseReference, retained_noise_refe
 /// A frequency analysis keeps a signal as its magnitude, `|V(out)|`, and its phase,
 /// `phase(V(out))`. `V(out)`, `VM(out)` and `VDB(out)` name the magnitude, and `VP(out)` the
 /// phase.
+///
+/// A stability card is itself the request for a loop gain, so that is plotted, gain and phase,
+/// whatever else the deck names.
 #[derive(Debug, Clone, Default)]
 pub struct DeckOutputs {
     named: SaveSet,
@@ -65,7 +68,7 @@ impl DeckOutputs {
         Self { named, ..outputs }
     }
 
-    /// Whether the deck names no output, so its run plots nothing.
+    /// Whether the deck names no output, so its run plots nothing but a loop gain.
     pub fn is_empty(&self) -> bool {
         self.named.is_empty()
     }
@@ -73,6 +76,9 @@ impl DeckOutputs {
     /// Whether the curve a run keeps as `name` (`V(out)`, `|V(out)|`, `phase(V(out))`) is one
     /// the deck names.
     pub fn plots(&self, name: &str) -> bool {
+        if rspice_results::bode::retained::is_stb_bode_trace(name) {
+            return true;
+        }
         let inside = |open: &str, close: char| name.strip_prefix(open)?.strip_suffix(close);
         if let Some(signal) = inside("|", '|') {
             return names(&self.named, signal) || names(&self.magnitudes, signal);
@@ -128,6 +134,25 @@ mod tests {
             !all.plots("V(b)"),
             ".save all keeps every signal and names none"
         );
+    }
+
+    /// The loop gain of a stability card is plotted without being named, and of
+    /// what its analysis keeps nothing else.
+    #[test]
+    fn a_loop_gain_is_plotted_whatever_the_deck_names() {
+        let body = "* loop\nE1 eo 0 0 ctrl 2\nVprobe eo x DC 0\nR1 x ctrl 1k\nC1 ctrl 0 1n\n\
+                    .stb dec 10 1k 100k probe=vprobe\n";
+        for card in ["", ".probe V(x)\n"] {
+            let deck = outputs(&format!("{body}{card}.end\n"));
+            assert!(
+                deck.plots("Loop Gain") && deck.plots("Loop Phase"),
+                "{card}"
+            );
+            assert!(
+                !deck.plots("Re(Loop Gain)") && !deck.plots("V(ctrl)"),
+                "{card}"
+            );
+        }
     }
 
     /// A frequency analysis keeps a magnitude and a phase of each signal: an
