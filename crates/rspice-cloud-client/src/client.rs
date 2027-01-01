@@ -8,10 +8,10 @@ use http::{
 };
 use reqwest::RequestBuilder;
 use rspice_cloud_contract::{
-    API_VERSION, AnswerPublicationRemovalRequest, Artifact, ArtifactDownload, ArtifactState,
-    ArtifactUpload, BuildInfo, CreateArtifactUploadRequest, CreateLiveSessionRequest,
-    CreateLiveSessionTicketRequest, CreatePublicationRequest, CreatedLiveSession, CurrentPrincipal,
-    Entitlements, JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
+    API_VERSION, Artifact, ArtifactDownload, ArtifactState, ArtifactUpload, BuildInfo,
+    CreateArtifactUploadRequest, CreateLiveSessionRequest, CreateLiveSessionTicketRequest,
+    CreatePublicationRequest, CreatedLiveSession, CurrentPrincipal, Entitlements,
+    JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
     LiveSessionTicketProtocol, Page, ProblemDetails, Project, ProjectVersion, ProjectVersionFiles,
     Publication, RenameProjectRequest, RestoreProjectVersionRequest, SaveProjectAnswer,
     SaveProjectRequest, StorageUse, StoredProjectFilePart, UpdateLiveSessionParticipantRequest,
@@ -883,20 +883,6 @@ impl CloudClient {
         let request = self.request(Method::DELETE, url.clone(), Some(token));
         self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
             .await
-    }
-
-    /// Answers the removal of a page by RSpice.
-    pub async fn answer_publication_removal(
-        &self,
-        token: &BearerToken<'_>,
-        slug: PublicationSlug<'_>,
-        request: &AnswerPublicationRemovalRequest,
-    ) -> Result<CloudResponse<Publication>, CloudError> {
-        let url = self.url(["api", API_VERSION, "publications", slug.as_str(), "answer"])?;
-        let response = self
-            .mutation_json(Method::POST, url, token, request, &[StatusCode::OK])
-            .await?;
-        self.require_publication(response, slug)
     }
 
     fn require_publication(

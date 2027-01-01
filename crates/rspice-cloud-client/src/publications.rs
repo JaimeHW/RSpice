@@ -85,10 +85,6 @@ pub(crate) fn valid_publication(publication: &Publication, mode: EndpointMode) -
             .removal
             .as_ref()
             .map(|removal| removal.removed_at.as_str()),
-        publication
-            .removal
-            .as_ref()
-            .and_then(|removal| removal.answered_at.as_deref()),
     ];
     is_publication_slug(&publication.slug)
         && valid_page_address(&publication.url, &publication.slug, mode)

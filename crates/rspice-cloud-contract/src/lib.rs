@@ -442,8 +442,6 @@ pub struct ArtifactUpload {
 
 /// Characters of [`CreatePublicationRequest::what_changed`].
 pub const MAX_WHAT_CHANGED: usize = 200;
-/// Characters of [`AnswerPublicationRemovalRequest::text`].
-pub const MAX_REMOVAL_ANSWER: usize = 4_000;
 
 /// Characters of a page's address.
 pub const PUBLICATION_SLUG_LENGTH: usize = 12;
@@ -508,13 +506,6 @@ pub struct UpdatePublicationRequest {
     pub visibility: PublicationVisibility,
 }
 
-/// The author's answer to the removal of a page by RSpice.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerPublicationRemovalRequest {
-    pub text: String,
-}
-
 /// A published page, as its author sees it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Publication {
@@ -548,13 +539,12 @@ impl Publication {
     }
 }
 
-/// Why RSpice took a page down, and whether the author answered.
+/// When RSpice took a page down, and why.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PublicationRemoval {
     pub removed_at: String,
     /// It continues the sentence "RSpice removed this page, because ...".
     pub reason: String,
-    pub answered_at: Option<String>,
 }
 
 /// One version of a published page.
