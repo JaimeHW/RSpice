@@ -57,7 +57,8 @@ use std::sync::OnceLock;
 // Version 25 encodes AC readbacks and tangent product helper calls.
 // Version 26 keeps disabled integrators out of the history update path.
 // Version 27 supplies the per-site timer firing set in EvalContext.
-const STORED_IMAGE_FORMAT: u32 = 27;
+// Version 28 prefixes setup entries with integration tolerance operands.
+const STORED_IMAGE_FORMAT: u32 = 28;
 
 /// A compiled native image another process can install.
 ///
