@@ -143,7 +143,12 @@ fn cross_counts_only_the_edge_type_it_is_given() {
     refuses(
         &s,
         "cross(V(a), 2.5, 4, \"falling\")",
-        "crosses 2.5 falling 3 time(s), not 4",
+        "The signal has only 3 falling crossings of 2.5; crossing 4 was asked for.",
+    );
+    refuses(
+        &s,
+        "cross(V(a), 7, 1)",
+        "The signal never crosses 7; crossing 1 was asked for.",
     );
     refuses(&s, "cross(V(a), 2.5, 1, \"band\")", "edge type is one of");
 }
@@ -234,7 +239,7 @@ fn rise_and_fall_take_thresholds_an_edge_number_and_absolute_levels() {
     refuses(
         &s,
         "rise(V(a), 10, 90, 4, 0, 5)",
-        "finds 3 complete rising edge(s)",
+        "finds only 3 complete rising edges from 0.5 to 4.5; edge 4 was asked for",
     );
     refuses(&s, "rise(V(a), 90, 10)", "0 <= first < second <= 100");
     refuses(&s, "rise(V(a), 10)", "two thresholds together");
@@ -326,7 +331,7 @@ fn an_edge_is_a_complete_transition_not_a_runt_or_a_dip() {
     refuses(
         &s,
         "rise(V(d), 10, 90, 2)",
-        "finds 1 complete rising edge(s)",
+        "finds only 1 complete rising edge from",
     );
 }
 
@@ -415,7 +420,11 @@ fn period_and_frequency_average_over_the_cycles_asked_for() {
     close(&s, "period(V(p), 2, 1)", 11.0, 1e-12);
     close(&s, "frequency(V(p), 2)", 1.0 / 11.0, 1e-12);
     close(&s, "freq(V(p))", 1.0 / 12.0, 1e-12);
-    refuses(&s, "period(V(p), 4)", "finds 3 whole cycle(s)");
+    refuses(
+        &s,
+        "period(V(p), 4)",
+        "finds only 3 whole cycles between rising crossings of 2.5; 4 were asked for",
+    );
 }
 
 // -- every cycle ----------------------------------------------------------------
@@ -530,7 +539,7 @@ fn duty_cycle_and_edges_plot_one_value_per_cycle() {
     refuses(
         &s,
         "rise(V(a), 10, 90, 4, 0, 5, \"plot\")",
-        "none from the 4th on",
+        "; the edges from the 4th on were asked for",
     );
 }
 

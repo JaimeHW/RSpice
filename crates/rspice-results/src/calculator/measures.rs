@@ -118,14 +118,6 @@ impl Edge {
             Edge::Either => true,
         }
     }
-
-    pub(super) fn word(self) -> &'static str {
-        match self {
-            Edge::Rising => "rising",
-            Edge::Falling => "falling",
-            Edge::Either => "either",
-        }
-    }
 }
 
 pub(super) fn arity(

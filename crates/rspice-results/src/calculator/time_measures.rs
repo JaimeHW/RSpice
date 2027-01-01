@@ -318,6 +318,16 @@ fn level_or_mid(
     }
 }
 
+/// How many of `thing` a measure found, where it was asked for more: `no
+/// pulse`, `only 1 pulse`, `only 3 pulses`.
+fn too_few(found: usize, thing: &str) -> String {
+    match found {
+        0 => format!("no {thing}"),
+        1 => format!("only 1 {thing}"),
+        _ => format!("only {found} {thing}s"),
+    }
+}
+
 /// The `wanted`th of `found`, or how many there were.
 fn nth_of(found: impl Iterator<Item = f64>, wanted: usize) -> Result<f64, usize> {
     let mut count = 0;
@@ -342,9 +352,14 @@ fn cross(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, Evaluatio
     let wanted = ordinal(name, "ordinal", args, 1)?;
     let edge = edge(name, "edge type", args, 2, Edge::Either)?;
     nth_of(edge_crossings(trace, level, edge), wanted).map_err(|found| {
+        let crossings = if found == 0 && edge == Edge::Either {
+            format!("never crosses {level}")
+        } else {
+            let thing = format!("{}crossing", edge_words(edge));
+            format!("has {} of {level}", too_few(found, &thing))
+        };
         math(format!(
-            "the signal crosses {level} {}{found} time(s), not {wanted}",
-            edge_words(edge),
+            "The signal {crossings}; crossing {wanted} was asked for."
         ))
     })
 }
@@ -575,12 +590,18 @@ fn measured_edge(
         }
     }
     Err(math(format!(
-        "{name} finds {found} complete {} edge(s) from {} to {}, not {}",
-        query.direction.word(),
+        "{name} finds {} from {} to {}; edge {} was asked for",
+        too_few_edges(found, query),
         query.from,
         query.to,
         query.wanted
     )))
+}
+
+/// How many complete edges `query` found, where it asked for more.
+fn too_few_edges(found: usize, query: EdgeQuery<'_, '_>) -> String {
+    let thing = format!("complete {}edge", edge_words(query.direction));
+    too_few(found, &thing)
 }
 
 /// Every complete edge from the nth on, each read by `reading` and standing
@@ -604,8 +625,8 @@ fn edge_trace(
     }
     if at.is_empty() {
         return Err(math(format!(
-            "{name} finds {found} complete {} edge(s) from {} to {}, none from the {} on",
-            query.direction.word(),
+            "{name} finds {} from {} to {}; the edges from the {} on were asked for",
+            too_few_edges(found, query),
             query.from,
             query.to,
             nth(query.wanted)
@@ -704,7 +725,8 @@ fn pulse_width(name: &str, trace: &Series, args: &[Argument]) -> Result<f64, Eva
     }
     Err(match start {
         None => math(format!(
-            "{name} finds {starts} {polarity} pulse(s) through {level}, not {wanted}"
+            "{name} finds {} through {level}; pulse {wanted} was asked for",
+            too_few(starts, &format!("{polarity} pulse"))
         )),
         Some(Crossing { x: at, .. }) => math(format!(
             "the {} {polarity} pulse through {level} starts at {at} and does not end in the window",
@@ -819,7 +841,8 @@ fn counted_periods(
     }
     if let Some(wanted) = cycles {
         return Err(math(format!(
-            "{name} finds {count} whole cycle(s) between rising crossings of {level}, not {wanted}"
+            "{name} finds {} between rising crossings of {level}; {wanted} were asked for",
+            too_few(count, "whole cycle")
         )));
     }
     Ok(count)
