@@ -543,3 +543,43 @@ fn reject_non_drives_and_unsupported_output_forms() {
         assert!(!error.contains("Internal error"), "{body} {error}");
     }
 }
+
+#[test]
+fn clocking_modports_share_the_specialized_samples_and_output_drives() {
+    sample(
+        r#"interface bus #(parameter W=4)(input wire clk);
+    logic [W-1:0] d, q;
+    clocking cb @(posedge clk);
+        default input #1step output #0;
+        input before_d=d;
+        input #0 current=d;
+        output result=q;
+    endclocking
+    modport agent(clocking cb);
+endinterface
+module driver(bus.agent b);
+    always @(b.cb) b.cb.result <= b.cb.current;
+endmodule
+module top;
+    logic clk;
+    bus #(.W(8)) links[1:0](clk);
+    for (genvar i=0; i<2; i=i+1) begin : lane
+        if (i<2) begin : stage
+            driver dut(links[i]);
+        end
+    end
+    initial begin
+        clk=0; links[0].d=8'h45; links[1].d=8'h1e;
+        #3 clk=1; links[0].d<=8'ha2; links[1].d<=8'hb6;
+        #1 clk=0;
+        $display("%0d %h %h %h %h %h %h",
+            $bits(links[0].cb.current), links[0].cb.before_d,links[1].cb.before_d,
+            links[0].cb.current,links[1].cb.current,links[0].q,links[1].q);
+        #2 clk=1; links[0].d<=8'hzz; links[1].d<=8'hx3;
+        #1 $display("%h %h %h %h",links[0].cb.before_d,links[1].cb.before_d,links[0].q,links[1].q);
+        $finish;
+    end
+endmodule"#,
+        "8 45 1e a2 b6 a2 b6\na2 b6 zz x3\n",
+    );
+}

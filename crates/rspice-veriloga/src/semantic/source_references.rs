@@ -814,6 +814,20 @@ impl Resolver {
                 return Err(self.unentered_scope(frame, &scope, key, last, reference));
             }
             if let Some(member) = self.frames[frame].scope_member(&scope, key) {
+                // The parser binds an unqualified clockvar in its own scope.
+                // An unbound local spelling may be shadowed by a block item.
+                if (position != 0 || frame != owner)
+                    && key.index.is_none()
+                    && scope.is_empty()
+                    && let Some(slot) = self.frames[frame]
+                        .source
+                        .clocking
+                        .iter()
+                        .position(|b| b.name.name == member)
+                {
+                    local = Some(local::LocalScope::Clocking(slot));
+                    continue;
+                }
                 if self.frames[frame]
                     .source
                     .digital_routines

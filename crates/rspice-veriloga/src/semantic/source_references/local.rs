@@ -21,9 +21,13 @@ pub(super) enum LocalScope {
     /// A task or function of the occurrence, by its name there: a generate
     /// block's routine by the name expansion qualified it with.
     Routine(SmolStr),
+    Clocking(usize),
     /// The named blocks entered, outermost first, of the process at
     /// `process` in the occurrence's process list.
-    Block { process: usize, path: Vec<SmolStr> },
+    Block {
+        process: usize,
+        path: Vec<SmolStr>,
+    },
 }
 
 /// The prefix generate expansion gave the names of the generate scope
@@ -165,16 +169,19 @@ impl Resolver {
             .collect::<Vec<_>>()
             .join(".");
         let source = &self.frames[target].source;
-        let constants = DigitalConstants::from_module(source);
-        let time_scale = source.time_scale;
-        let close = |expression: &Expression| -> CompileResult<Expression> {
-            let value = super::super::node_vectors::integer(expression, &constants, time_scale)?;
-            Ok(literal(value, span))
-        };
         let close_range = |range: &Option<VectorRange>| -> CompileResult<Option<VectorRange>> {
             range
                 .as_ref()
                 .map(|range| {
+                    let constants = DigitalConstants::from_module(source);
+                    let close = |expression: &Expression| -> CompileResult<Expression> {
+                        let value = super::super::node_vectors::integer(
+                            expression,
+                            &constants,
+                            source.time_scale,
+                        )?;
+                        Ok(literal(value, span))
+                    };
                     Ok(VectorRange {
                         msb: close(&range.msb)?,
                         lsb: close(&range.lsb)?,
@@ -204,6 +211,36 @@ impl Resolver {
         let borrowed;
         let target_item;
         match local {
+            LocalScope::Clocking(slot) => {
+                let block = &source.clocking[*slot];
+                let var = block
+                    .signals
+                    .iter()
+                    .find(|s| s.name == terminal)
+                    .ok_or_else(|| invalid(format!("unknown clocking signal `{written}`"), span))?;
+                if matches!(var.skew, ClockingSkew::Output { .. })
+                    && !reference.source.synchronous_drive
+                {
+                    return Err(invalid(
+                        format!(
+                            "a clocking output requires an untimed whole-signal drive with <=: `{written}`"
+                        ),
+                        span,
+                    ));
+                }
+                // The clockvar is typed from the sampled/driven declaration,
+                // but its occurrence owns separate storage in the clocking block.
+                let name = var.source.name.clone();
+                let storage = var.storage.clone();
+                self.import_digital(owner, target, &name, symbol, span)?;
+                self.frames[owner]
+                    .source
+                    .foreign_digital
+                    .get_mut(symbol)
+                    .expect("borrowed clocking declaration")
+                    .name = storage;
+                return Ok(());
+            }
             LocalScope::Routine(name) => {
                 let routine = source
                     .digital_routines

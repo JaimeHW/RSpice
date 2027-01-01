@@ -129,6 +129,7 @@ impl Parser<'_> {
         self.hierarchical_names.insert(
             symbol.clone(),
             HierarchicalName {
+                synchronous_drive: false,
                 absolute,
                 segments,
                 branch,
@@ -148,6 +149,7 @@ impl Parser<'_> {
             .get(&name)
             .cloned()
             .unwrap_or_else(|| HierarchicalName {
+                synchronous_drive: false,
                 absolute: false,
                 segments: vec![HierarchicalSegment {
                     name,

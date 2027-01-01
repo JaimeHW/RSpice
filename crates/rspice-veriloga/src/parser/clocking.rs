@@ -194,6 +194,7 @@ impl Parser<'_> {
                 storage(module, symbol.clone(), field.span, false);
                 module.synthetic_digital.insert(symbol.clone());
                 signals.push(ClockingSignal {
+                    name: field.name,
                     source,
                     storage: symbol,
                     skew: skew.clone(),

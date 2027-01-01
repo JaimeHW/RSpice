@@ -228,3 +228,59 @@ fn interface_element_connections_require_a_real_constant_index_and_respect_the_v
     let error = compile(&src).unwrap_err().to_string();
     assert!(error.contains("modport input"), "{error}");
 }
+
+#[test]
+fn clocking_modports_expose_only_the_named_event_and_signal_directions() {
+    let channel = "interface channel(input wire clk);
+        logic [7:0] request, response;
+        clocking cb @(posedge clk);
+            output cmd=request;
+            input ack=response;
+        endclocking
+        modport bus(clocking cb), snoop(input request, response);
+    endinterface";
+    let source = |view: &str, body: &str| {
+        format!(
+            "{channel}
+        module stage(channel.{view} link); {body} endmodule
+        module top; logic clk; channel c(clk); stage dut(c); endmodule"
+        )
+    };
+    for (view, body) in [
+        ("bus", "always @(link.cb) link.cb.cmd <= link.cb.ack;"),
+        ("snoop", "initial $display(\"%h\",link.request);"),
+    ] {
+        let src = source(view, body);
+        compile(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+    }
+    for (view, body) in [
+        ("snoop", "always @(link.cb) ;"),
+        ("snoop", "initial link.cb.cmd <= 5;"),
+        ("bus", "initial link.request <= 5;"),
+        ("bus", "initial link.cb.x <= 5;"),
+        ("bus", "initial link.cb.cmd = 5;"),
+        ("bus", "initial link.cb.cmd <= #1 5;"),
+        ("bus", "initial link.cb.cmd[0] <= 1;"),
+        ("bus", "initial link.cb.cmd <= link.cb.cmd;"),
+        ("bus", "initial {link.cb.cmd} <= 0;"),
+        ("bus", "initial link.cb.ack <= 5;"),
+        ("bus", "initial link.cb.ack = 5;"),
+        ("bus", "initial -> link.cb;"),
+    ] {
+        let src = source(view, body);
+        let err = compile(&src).unwrap_err().to_string();
+        assert!(!err.contains("Internal error"), "{src}: {err}");
+    }
+    for item in [
+        "clocking request",
+        "input cb",
+        "clocking missing",
+        "clocking cb, request",
+    ] {
+        let src = format!(
+            "{} module top; logic c; channel bus(c); endmodule",
+            channel.replace("clocking cb),", &format!("{item}),"))
+        );
+        assert!(compile(&src).is_err(), "{src}");
+    }
+}

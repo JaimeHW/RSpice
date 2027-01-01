@@ -1128,7 +1128,7 @@ impl<'a> Parser<'a> {
                 self.time_declaration(&mut declarations, true)?;
                 continue;
             }
-            if ordinary && self.sv_word("clocking") {
+            if (ordinary || interface) && self.sv_word("clocking") {
                 self.parse_clocking(&mut module)?;
                 continue;
             }

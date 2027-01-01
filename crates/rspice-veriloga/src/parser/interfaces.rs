@@ -102,13 +102,14 @@ impl Parser<'_> {
             self.expect(TokenKind::LParen)?;
             let mut direction = None;
             loop {
+                let clocking = self.sv_word("clocking");
                 let explicit = match self.current().kind {
                     TokenKind::Input => Some(PortDirection::Input),
                     TokenKind::Output => Some(PortDirection::Output),
                     TokenKind::Inout => Some(PortDirection::Inout),
                     _ => None,
                 };
-                if explicit.is_some() {
+                if clocking || explicit.is_some() {
                     self.advance();
                     direction = explicit;
                 }
@@ -117,10 +118,14 @@ impl Parser<'_> {
                     TokenKind::Identifier | TokenKind::EscapedIdentifier
                 ) {
                     return Err(self.error(ParseErrorKind::SvRefused(
-                        "modports support input, output and inout signal names".into(),
+                        "expected a modport signal or clocking block name".into(),
                     )));
                 }
-                let Some(dir) = direction else {
+                let kind = if clocking {
+                    ModportMember::Clocking
+                } else if let Some(dir) = direction {
+                    ModportMember::Signal(dir)
+                } else {
                     return Err(ParseError::expected(
                         "a modport direction",
                         self.current().describe(),
@@ -129,7 +134,10 @@ impl Parser<'_> {
                 };
                 let field = self.expect_identifier("modport signal")?;
                 let span = self.previous_span();
-                if members.insert(field.as_str().into(), (dir, span)).is_some() {
+                if members
+                    .insert(field.as_str().into(), (kind, span))
+                    .is_some()
+                {
                     return Err(ParseError::expected("a unique modport signal", field, span));
                 }
                 if !self.match_token(TokenKind::Comma) {
@@ -170,7 +178,22 @@ impl Parser<'_> {
                         module.span,
                     ));
                 }
-                for (field, &(dir, span)) in members {
+                for (field, &(kind, span)) in members {
+                    let clocking = module.clocking.iter().any(|b| b.name.name == *field);
+                    if clocking != (kind == ModportMember::Clocking) {
+                        return Err(ParseError::expected(
+                            if clocking {
+                                "a clocking modport item"
+                            } else {
+                                "an interface clocking block"
+                            },
+                            field.to_string(),
+                            span,
+                        ));
+                    }
+                    let ModportMember::Signal(dir) = kind else {
+                        continue;
+                    };
                     let variable = module
                         .digital_variables
                         .iter()

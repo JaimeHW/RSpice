@@ -1150,6 +1150,9 @@ pub(crate) use array_query::{ArrayQuery, RangeSelection};
 /// An authored path. Scope selectors are distinct from terminal vector/array selectors.
 #[derive(Debug, Clone)]
 pub struct HierarchicalName {
+    /// Whole target of an untimed nonblocking assignment. The occurrence
+    /// resolver uses this only when the terminal denotes a clocking output.
+    pub synchronous_drive: bool,
     pub absolute: bool,
     pub segments: Vec<HierarchicalSegment>,
     pub branch: Option<Box<HierarchicalBranch>>,
@@ -3128,8 +3131,13 @@ pub enum NamedPortSyntax {
 }
 
 pub(crate) type ModportInputs = std::collections::BTreeMap<SmolStr, SmolStr>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModportMember {
+    Clocking,
+    Signal(PortDirection),
+}
 pub(crate) type Modports =
-    std::collections::BTreeMap<SmolStr, std::collections::BTreeMap<SmolStr, (PortDirection, Span)>>;
+    std::collections::BTreeMap<SmolStr, std::collections::BTreeMap<SmolStr, (ModportMember, Span)>>;
 
 /// A reference to an interface instance. `position` counts all the authored
 /// ports, including ordinary terminals. A generic port has no named type.
@@ -4669,6 +4677,7 @@ pub(crate) struct ClockingBlock {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ClockingSignal {
+    pub name: SmolStr,
     pub source: Identifier,
     pub storage: SmolStr,
     pub skew: ClockingSkew,

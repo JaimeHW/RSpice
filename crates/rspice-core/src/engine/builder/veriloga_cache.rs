@@ -699,7 +699,8 @@ use super::*;
 // Version 290 resolves indexed interfaces through generated modport bindings.
 // Version 291 keeps unknown fixed selectors outside storage in Icarus mode.
 // Version 292 recognizes binary NAND and NOR under Icarus extensions.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 292;
+// Version 293 binds clocking events and signals through interface modports.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 293;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

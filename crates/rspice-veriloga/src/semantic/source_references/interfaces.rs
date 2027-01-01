@@ -55,7 +55,7 @@ impl Resolver {
         let Some(view) = &binding.modport else {
             return Ok(());
         };
-        let [port, member] = path.segments.as_slice() else {
+        let [port, member, tail @ ..] = path.segments.as_slice() else {
             return Err(error(
                 "only direct signal members are supported through modports",
                 path.span,
@@ -72,7 +72,19 @@ impl Resolver {
                 member.span,
             ));
         };
-        if direction == PortDirection::Input {
+        if direction == ModportMember::Clocking {
+            if tail.len() > 1 || member.index.is_some() {
+                return Err(invalid(
+                    "expected a clocking event or clocking signal",
+                    path.span,
+                ));
+            }
+            return Ok(());
+        }
+        if !tail.is_empty() {
+            return Err(invalid("expected a direct modport signal", path.span));
+        }
+        if direction == ModportMember::Signal(PortDirection::Input) {
             let inputs = self.frames[owner]
                 .source
                 .modport_inputs

@@ -2625,6 +2625,14 @@ impl Parser<'_> {
         let value = self.parse_expression()?;
         self.expect(TokenKind::Semicolon)?;
         self.remember_pattern_target(&target, &value);
+        if nonblocking
+            && timing.is_none()
+            && let DigitalLValue::Identifier { name, .. } = &target
+            && crate::ast::is_reference_symbol(name)
+            && let Some(path) = self.hierarchical_names.get_mut(name)
+        {
+            path.synchronous_drive = true;
+        }
         let assign = DigitalAssign {
             read_modify_write: false,
             target,
