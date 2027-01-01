@@ -590,10 +590,10 @@ impl ResolvedExecutionDependencies {
                 )
             })
         })?;
-        if numeric_values > PeriodicStateArtifact::MAX_NUMERIC_VALUES {
+        let limit = handed_on_values();
+        if numeric_values > limit {
             return Err(ExecutionArtifactError::Transport(format!(
-                "dependency transfer contains {numeric_values} numerical values, exceeding the {}-value limit",
-                PeriodicStateArtifact::MAX_NUMERIC_VALUES
+                "dependency transfer contains {numeric_values} numerical values, exceeding the {limit}-value limit"
             )));
         }
         let metadata: ResolvedExecutionDependenciesTransferMetadata = serde_json::from_str(encoded)

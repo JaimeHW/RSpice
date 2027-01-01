@@ -1609,12 +1609,24 @@ impl rspice_results::waveform::ColumnSource for CountedColumn {
     }
 }
 
+/// How long a transient a dependent analysis can read follows the machine: a run of 9 million
+/// points, past what a browser's transfer takes, is handed on.
+#[test]
+fn a_long_transient_is_handed_on_where_the_machine_holds_it() {
+    assert!(trajectory_fits(18_000_000).is_ok());
+    let refused = trajectory_fits(usize::MAX).expect_err("no machine holds it");
+    assert!(
+        refused.to_string().contains("Shorten the transient"),
+        "{refused}"
+    );
+}
+
 /// A stored transient longer than the artifact may carry is refused by its
 /// length: none of its samples is read to find that out.
 #[test]
 fn a_stored_trajectory_past_the_payload_limit_is_refused_before_it_is_read() {
     use rspice_results::waveform::{StoredWindow, WaveformValues, WindowLead};
-    let rows = PeriodicStateArtifact::MAX_NUMERIC_VALUES as u64;
+    let rows = handed_on_values() as u64;
     let window = StoredWindow {
         first: 0,
         rows,
@@ -1646,7 +1658,7 @@ fn a_stored_trajectory_past_the_payload_limit_is_refused_before_it_is_read() {
     let refused = TransientTrajectoryArtifact::from_result(&result, &["out".to_owned()], false)
         .expect_err("twice the limit is refused");
     assert!(
-        refused.to_string().contains("numeric payload limit"),
+        refused.to_string().contains("can be handed on"),
         "{refused}"
     );
     for column in [time_column, out_column] {

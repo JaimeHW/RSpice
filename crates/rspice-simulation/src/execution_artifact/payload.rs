@@ -117,6 +117,27 @@ mod f64_bits_map {
     }
 }
 
+/// The most values one analysis hands on to the analyses that read it: what a browser's worker
+/// takes in one transfer, or what the results of a run may hold on this machine.
+fn handed_on_values() -> usize {
+    if cfg!(target_arch = "wasm32") {
+        16_777_216
+    } else {
+        use crate::execution::run_memory::{deck_limits, machine_memory};
+        deck_limits(machine_memory()).max_result_values
+    }
+}
+
+fn trajectory_fits(values: usize) -> Result<(), ExecutionArtifactError> {
+    let limit = handed_on_values();
+    if values <= limit {
+        return Ok(());
+    }
+    Err(ExecutionArtifactError::InvalidPayload(format!(
+        "the transient holds {values} values for the analyses that read it, and at most {limit} can be handed on. Shorten the transient, or raise its maximum step"
+    )))
+}
+
 impl TransientTrajectoryArtifact {
     /// Project a fresh local solve through the same payload checks used for
     /// authenticated task handoffs. This does not create a task identity.
@@ -144,7 +165,7 @@ impl TransientTrajectoryArtifact {
             ));
         }
         // The artifact carries every sample of its trajectory to the dependent analysis, so one
-        // past the numeric payload limit is refused by its length, before any sample is read.
+        // too long to hand on is refused by its length, before any sample is read.
         let sampled = waveforms
             .iter()
             .filter(|(name, _)| {
@@ -155,12 +176,7 @@ impl TransientTrajectoryArtifact {
             .fold(time.len(), |total, (_, waveform)| {
                 total.saturating_add(waveform.y_values.len())
             });
-        if sampled > PeriodicStateArtifact::MAX_NUMERIC_VALUES {
-            return Err(ExecutionArtifactError::InvalidPayload(
-                "Transient trajectory and convergence evidence exceed the numeric payload limit"
-                    .to_owned(),
-            ));
-        }
+        trajectory_fits(sampled)?;
         let mut artifact_waveforms = BTreeMap::new();
         for (name, waveform) in waveforms {
             if !required_waveforms
@@ -345,12 +361,7 @@ impl TransientTrajectoryArtifact {
                     .map(|spectrum| spectrum.numeric_value_count())
                     .sum(),
             );
-        if numeric_values > PeriodicStateArtifact::MAX_NUMERIC_VALUES {
-            return Err(ExecutionArtifactError::InvalidPayload(
-                "Transient trajectory and convergence evidence exceed the numeric payload limit"
-                    .to_owned(),
-            ));
-        }
+        trajectory_fits(numeric_values)?;
         if let Some(quality) = &self.convergence {
             quality
                 .validate()
@@ -802,8 +813,6 @@ pub(crate) fn pss_floquet_contract_is_authenticated(
 }
 
 impl PeriodicStateArtifact {
-    const MAX_NUMERIC_VALUES: usize = 16_777_216;
-
     pub fn operating_point(&self) -> &rspice_core::engine::PssOperatingPoint {
         &self.operating_point
     }
@@ -976,10 +985,10 @@ impl PeriodicStateArtifact {
                     "periodic-state numeric payload size overflows this platform".to_owned(),
                 )
             })?;
-        if value_count > Self::MAX_NUMERIC_VALUES {
+        let limit = handed_on_values();
+        if value_count > limit {
             return Err(ExecutionArtifactError::InvalidPayload(format!(
-                "periodic-state payload contains {value_count} numerical values, exceeding the authenticated transport limit {}",
-                Self::MAX_NUMERIC_VALUES
+                "the periodic solution holds {value_count} values for the analyses that read it, and at most {limit} can be handed on. Lower its points per period or its harmonics"
             )));
         }
         Ok(())
@@ -1237,8 +1246,6 @@ pub struct HbStateArtifact {
 }
 
 impl HbStateArtifact {
-    const MAX_NUMERIC_VALUES: usize = 16_777_216;
-
     pub(crate) fn environment(&self) -> Option<&PeriodicOperatingEnvironment> {
         self.environment.as_ref()
     }
@@ -1327,10 +1334,10 @@ impl HbStateArtifact {
                     )
                 })?;
         }
-        if numeric_values > Self::MAX_NUMERIC_VALUES {
+        let limit = handed_on_values();
+        if numeric_values > limit {
             return Err(ExecutionArtifactError::InvalidPayload(format!(
-                "HB-state payload contains {numeric_values} numerical values, exceeding the authenticated transport limit {}",
-                Self::MAX_NUMERIC_VALUES
+                "the harmonic-balance solution holds {numeric_values} values for the analyses that read it, and at most {limit} can be handed on. Lower its harmonics"
             )));
         }
         Ok(())
@@ -2015,12 +2022,11 @@ fn take_transfer_buffer(
     buffers: &mut [Option<Vec<f64>>],
     reference: TransferBufferRef,
 ) -> Result<Vec<f64>, ExecutionArtifactError> {
-    if reference.len > PeriodicStateArtifact::MAX_NUMERIC_VALUES {
+    let limit = handed_on_values();
+    if reference.len > limit {
         return Err(ExecutionArtifactError::Transport(format!(
-            "dependency transfer buffer {} declares {} values, exceeding the {}-value limit",
-            reference.buffer,
-            reference.len,
-            PeriodicStateArtifact::MAX_NUMERIC_VALUES
+            "dependency transfer buffer {} declares {} values, exceeding the {limit}-value limit",
+            reference.buffer, reference.len
         )));
     }
     let slot = buffers.get_mut(reference.buffer).ok_or_else(|| {
