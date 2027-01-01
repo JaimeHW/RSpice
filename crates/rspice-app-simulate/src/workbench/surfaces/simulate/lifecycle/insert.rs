@@ -36,16 +36,16 @@ pub(crate) fn try_insert_analysis_instance(
     } else {
         AnalysisDependencyRepairContext::default()
     };
+    let mut draft = AnalysisDraft::for_kind(kind);
+    if !draft.design_name_fields_mut().is_empty() {
+        cx.model.design_names().spell(&mut draft);
+    }
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => {
             let position = plan.instances().len();
-            plan.insert_with_prerequisites_with_context(
-                AnalysisDraft::for_kind(kind),
-                position,
-                &repair_context,
-            )
-            .map_err(|error| error_sentence(plan, &error))
+            plan.insert_with_prerequisites_with_context(draft, position, &repair_context)
+                .map_err(|error| error_sentence(plan, &error))
         }
         Err(error) => Err(error),
     };

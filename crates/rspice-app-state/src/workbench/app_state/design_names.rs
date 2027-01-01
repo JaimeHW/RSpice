@@ -13,6 +13,7 @@ use std::sync::{Arc, Weak};
 use crate::state::ViewType;
 use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::component_edit;
+use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::design_names::{DesignNameKind, listed_names};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
@@ -294,6 +295,37 @@ impl DesignNames {
             DesignNameKind::Instance => &self.parts,
             DesignNameKind::Resistor => &self.resistors,
             DesignNameKind::Probe => &self.probes,
+        }
+    }
+
+    /// The name `value` that a new analysis opens on, a whole one, as the
+    /// design spells it; `None` where the design has no such name. An output
+    /// called OUT there is the design's VOUT where that is what it has, and
+    /// the other way round.
+    fn spelled(&self, kind: DesignNameKind, value: &str) -> Option<&str> {
+        const OUTPUTS: [[&str; 2]; 2] = [["out", "vout"], ["V(out)", "V(vout)"]];
+        let held = |name: &str| {
+            let mut offered = self.offered(kind).iter();
+            offered
+                .find(|held| held.eq_ignore_ascii_case(name))
+                .map(String::as_str)
+        };
+        held(value).or_else(|| {
+            let outputs = OUTPUTS
+                .iter()
+                .find(|names| names.iter().any(|name| name.eq_ignore_ascii_case(value)))?;
+            outputs.iter().find_map(|name| held(name))
+        })
+    }
+
+    /// Write each name `draft`, a new analysis, opens on as the design spells
+    /// it. One the design does not have stays as it is, for its field to say
+    /// so.
+    pub fn spell(&self, draft: &mut AnalysisDraft) {
+        for field in draft.design_name_fields_mut() {
+            if let Some(spelled) = self.spelled(field.kind, field.value.trim()) {
+                *field.value = spelled.to_owned();
+            }
         }
     }
 

@@ -411,6 +411,35 @@ fn an_outputs_row_menu_shows_its_signal_on_the_drawing() {
     assert_eq!(highlight.selected_net_name.as_deref(), Some("out"));
 }
 
+/// A new analysis reads the output the design has, in the design's letters,
+/// whatever the analysis itself calls it.
+#[test]
+fn a_new_analysis_names_the_output_as_the_design_does() {
+    use rspice_app_simulate::workbench::surfaces::simulate::lifecycle::insert_analysis_instance;
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut engineer = Engineer::new_project("named");
+    let e = &mut engineer;
+    divider(e);
+    let mut added = |kind| {
+        let app = &mut e.replay.app;
+        let id = insert_analysis_instance(&mut crate::workbench::features::cx(app), kind)
+            .expect("the analysis is added");
+        let plan = app.state.model.sim_setup.stable_analysis_plan();
+        let plan = plan.expect("a plan");
+        plan.instance(id).expect("the analysis").draft().clone()
+    };
+
+    let AnalysisDraft::Fourier(fourier) = added(AnalysisKind::Fourier) else {
+        panic!("a Fourier analysis is added");
+    };
+    assert_eq!(fourier.output_node, "out");
+    let AnalysisDraft::Sensitivity(sensitivity) = added(AnalysisKind::Sensitivity) else {
+        panic!("a sensitivity analysis is added");
+    };
+    assert_eq!(sensitivity.output_expr, "V(out)");
+}
+
 /// Rows paste onto a page whose table has none: by the key right after the
 /// page was chosen in the list beside it, and by the menu of the empty page.
 /// A paste into the field of the bar stays that field's.
