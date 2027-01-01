@@ -21,7 +21,7 @@ use crate::picture::{self, Look};
 use crate::results::listed;
 
 /// The largest picture, in points.
-pub const AREA: [f32; 2] = [440.0, 280.0];
+pub const LARGEST: [f32; 2] = [428.0, 268.0];
 /// A picture is sharp on a screen of up to so many pixels in a point.
 pub const PIXELS_PER_POINT: f32 = 2.0;
 /// The most points a grid step takes: a circuit of three parts is not drawn
@@ -149,13 +149,42 @@ impl Preview {
         Some(preview)
     }
 
-    /// The pixels of the picture. `None` for a text and for a damaged picture.
-    pub fn pixels(&self) -> Option<ColorImage> {
-        match &self.shows {
-            Shows::Sheet { picture, .. } => decode_owner_logo(picture).ok(),
-            Shows::Text { .. } => None,
+    /// The pixels of the picture, and then of the same at a half and at a
+    /// quarter of its size: one that is shrunk while it is drawn loses lines.
+    /// Nothing for a text and for a damaged picture.
+    pub fn pixels(&self) -> Vec<ColorImage> {
+        let Shows::Sheet { picture, .. } = &self.shows else {
+            return Vec::new();
+        };
+        let Ok(whole) = decode_owner_logo(picture) else {
+            return Vec::new();
+        };
+        let half = halved(&whole);
+        let quarter = halved(&half);
+        vec![whole, half, quarter]
+    }
+}
+
+/// `picture` at half its size, each pixel the mean of four.
+fn halved(picture: &ColorImage) -> ColorImage {
+    let [width, height] = picture.size.map(|side| (side / 2).max(1));
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0_u16; 4];
+            for (down, across) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let row = (2 * y + down).min(picture.size[1] - 1);
+                let column = (2 * x + across).min(picture.size[0] - 1);
+                let pixel = picture.pixels[row * picture.size[0] + column];
+                for (sum, part) in sum.iter_mut().zip(pixel.to_array()) {
+                    *sum += u16::from(part);
+                }
+            }
+            let [red, green, blue, alpha] = sum.map(|sum| ((sum + 2) / 4) as u8);
+            pixels.push(Color32::from_rgba_premultiplied(red, green, blue, alpha));
         }
     }
+    ColorImage::new([width, height], pixels)
 }
 
 /// The first sheet with something on it, and how many sheets the project has.
@@ -214,10 +243,14 @@ fn draw(sheet: &Drawing) -> Result<Vec<u8>, String> {
     let pixels = f64::from(PIXELS_PER_POINT);
     // Half of the widest line, and the letters that are wider than most.
     let rim = 3.0 * pixels;
-    let room = AREA.map(|side| f64::from(side) * pixels - 2.0 * rim);
+    let room = LARGEST.map(|side| f64::from(side) * pixels - 2.0 * rim);
     let scale = picture::scale_to_fit(sheet, room, WIDEST_STEP * pixels);
     let [_, _, width, height] = sheet.bounds;
-    let size = [width, height].map(|side| (f64::from(side) * scale + 2.0 * rim).ceil() as u32);
+    // A quarter of the size has whole pixels too.
+    let size = [width, height].map(|side| {
+        let pixels = (f64::from(side) * scale + 2.0 * rim).ceil() as u32;
+        pixels.next_multiple_of(4)
+    });
     picture::draw(sheet, size, scale, &LOOK)
 }
 
@@ -341,8 +374,10 @@ mod tests {
         assert_eq!(of(&project).unwrap().to_bytes().unwrap(), bytes);
         let read = Preview::read(&bytes).unwrap();
         assert_eq!(read, preview);
-        let [width, height] = read.pixels().unwrap().size;
-        assert!(width > 200 && width <= 880, "{width}");
-        assert!(height > 100 && height <= 560, "{height}");
+        let sizes: Vec<_> = read.pixels().iter().map(|picture| picture.size).collect();
+        let [width, height] = sizes[0];
+        assert!(width > 200 && width <= 856, "{width}");
+        assert!(height > 100 && height <= 536, "{height}");
+        assert_eq!(sizes[1..], [2, 4].map(|part| [width / part, height / part]));
     }
 }
