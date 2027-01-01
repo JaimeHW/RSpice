@@ -118,6 +118,72 @@ fn the_page_lists_the_tests_analyses_variables_and_outputs() {
     );
 }
 
+/// Each of the three heads has its Add in sight, and a click on it asks for
+/// that section's command.
+#[test]
+fn each_head_adds_to_its_section() {
+    use crate::workbench::framework::feature::Execute;
+
+    let mut harness = seeded();
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let frame = |harness: &mut FeatureHarness<SimulateFeature>, events| {
+        ctx.run_headless(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(320.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| show(&mut harness.cx(), ui),
+        )
+    };
+    frame(&mut harness, Vec::new());
+    for (section, command) in [
+        (Section::Analyses, SimulateCommand::AddAnalysis),
+        (
+            Section::Variables,
+            SimulateCommand::Page(SimulationPage::Variables),
+        ),
+        (
+            Section::Outputs,
+            SimulateCommand::Page(SimulationPage::Outputs),
+        ),
+    ] {
+        let bounds = frame(&mut harness, Vec::new())
+            .platform_output
+            .accesskit_update
+            .expect("an accessibility tree")
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(section.add_label()))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("{section:?} has its Add"));
+        let at = Pos2::new(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut harness,
+            vec![egui::Event::PointerMoved(at), press(true), press(false)],
+        );
+        assert_eq!(
+            harness.wb.outbox.take::<Execute>().map(|Execute(key)| key),
+            Some(command.key()),
+            "{section:?}"
+        );
+    }
+}
+
 #[test]
 fn a_value_typed_on_the_page_is_the_variables_pages_value_as_one_step_of_undo() {
     let mut harness = seeded();

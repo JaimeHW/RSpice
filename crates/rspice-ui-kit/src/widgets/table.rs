@@ -1339,6 +1339,9 @@ pub struct TableResponse {
     pub head_menu: Option<(usize, egui::Pos2)>,
     /// How the open column head was closed this frame, if it was.
     pub head_edited: Option<EditOutcome>,
+    /// Where the row of column heads stands, on a table that has one: a page
+    /// puts the control of the section it heads there.
+    pub head_rect: Option<Rect>,
 }
 
 /// What a table is drawn as, and announced as.
@@ -2875,6 +2878,12 @@ impl<'a> DataTable<'a> {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (head_block, head_response) =
             ui.allocate_exact_size(vec2(available, bands_h + head_h), Sense::hover());
+        response.head_rect = (head_h > 0.0).then(|| {
+            Rect::from_x_y_ranges(
+                head_block.x_range(),
+                head_block.bottom() - head_h..=head_block.bottom(),
+            )
+        });
         let pinned_block = (pinned_h > 0.0).then(|| {
             ui.allocate_exact_size(vec2(available, pinned_h), Sense::hover())
                 .0

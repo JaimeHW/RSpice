@@ -22,11 +22,12 @@ use crate::state::{DesignVariableQuantity, SimulationPage};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
-    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
-    TableResponse, TableState, fitted_standard_width, reading_runs,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey,
+    SORT_MARK_ROOM, TABLE_EDGE_INSET, TableResponse, TableState, fitted_standard_width,
+    reading_runs,
 };
 use crate::workbench::app_state::Model;
-use crate::workbench::design_system::panel_bleed;
+use crate::workbench::design_system::{WorkbenchIcon, icon_button, panel_bleed};
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -76,6 +77,28 @@ enum Section {
     Analyses,
     Variables,
     Outputs,
+}
+
+impl Section {
+    const ALL: [Self; 3] = [Self::Analyses, Self::Variables, Self::Outputs];
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Analyses => "Analyses",
+            Self::Variables => "Variables",
+            Self::Outputs => "Outputs",
+        }
+    }
+
+    /// What its command that adds a row is called.
+    fn add_label(self) -> &'static str {
+        use crate::workbench::framework::feature::CommandSet;
+        match self {
+            Self::Analyses => SimulateCommand::AddAnalysis.spec().label,
+            Self::Variables => "Add variable\u{2026}",
+            Self::Outputs => "Add output\u{2026}",
+        }
+    }
 }
 
 /// A row of the page, by what it names.
@@ -136,6 +159,7 @@ enum Act {
     Delete(SetupRow),
     Menu(SetupRow, Pos2),
     SectionMenu(Section, Pos2),
+    Add(Section),
 }
 
 /// Open Design's Setup page beside the drawing.
@@ -172,14 +196,11 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
     // The first column fits the widest name of the three tables, so their
     // second columns start on one line.
     let edge = TABLE_EDGE_INSET - CELL_PAD;
-    let first = [
-        ("Analyses", &analysis_cells),
-        ("Variables", &variable_cells),
-        ("Outputs", &output_cells),
-    ]
-    .into_iter()
-    .map(|(head, rows)| fitted_standard_width(ui, head, rows.iter().map(|cells| &cells[0])))
-    .fold(0.0_f32, f32::max)
+    let first = [&analysis_cells, &variable_cells, &output_cells]
+        .into_iter()
+        .map(|rows| fitted_standard_width(ui, "", rows.iter().map(|cells| &cells[0])))
+        .fold(0.0_f32, f32::max)
+        .max(heads_width(ui) + LineHeights::standard(&Tokens::get(ui.ctx())).head)
         + edge;
 
     let mut acts = Vec::new();
@@ -187,12 +208,46 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
     variables_table(ui, cx, &variables, &variable_cells, first, &mut acts);
     outputs_table(ui, cx, &outputs, &output_cells, first, &mut acts);
     row_menu(ui, cx, &analyses, &variables, &outputs, &mut acts);
-    section_menu(ui, cx, &acts);
+    section_menu(ui, cx, &mut acts);
     if !acts.is_empty() {
         ui.ctx().request_repaint();
     }
     for act in acts {
         apply(cx, act, &variables);
+    }
+}
+
+/// The width the widest of the three titles takes in a head, after which
+/// each head's Add button stands, so the three are in one line.
+fn heads_width(ui: &Ui) -> f32 {
+    Section::ALL
+        .into_iter()
+        .map(|section| fitted_standard_width(ui, section.title(), std::iter::empty()))
+        .fold(0.0_f32, f32::max)
+        - SORT_MARK_ROOM
+}
+
+/// The Add button in the head of `section`, behind its title.
+fn add_button(ui: &mut Ui, head: egui::Rect, section: Section, acts: &mut Vec<Act>) {
+    let left = head.left() + TABLE_EDGE_INSET - CELL_PAD + heads_width(ui);
+    let side = head.height();
+    let place = egui::Rect::from_min_size(Pos2::new(left, head.top()), egui::Vec2::splat(side));
+    let label = section.add_label();
+    // Beside the flow of the page, which stands under the table by now.
+    let mut over = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((SECTION_MENU, section.title()))
+            .max_rect(place),
+    );
+    let response = icon_button(
+        &mut over,
+        WorkbenchIcon::Add,
+        label,
+        false,
+        egui::Vec2::splat(side),
+    );
+    if response.on_hover_text(label).clicked() {
+        acts.push(Act::Add(section));
     }
 }
 
@@ -234,8 +289,18 @@ fn row_key(row: SetupRow) -> RowKey {
 
 /// What a table reported, as the page's acts on the rows `rows` names: a
 /// click selects, a menu asks for its row, Delete deletes the selected row,
-/// and a press on the head asks for the menu of `section`.
-fn common_acts(response: &TableResponse, section: Section, rows: &[SetupRow], acts: &mut Vec<Act>) {
+/// and a press on the head asks for the menu of `section`, its Add button
+/// for a new row.
+fn common_acts(
+    ui: &mut Ui,
+    response: &TableResponse,
+    section: Section,
+    rows: &[SetupRow],
+    acts: &mut Vec<Act>,
+) {
+    if let Some(head) = response.head_rect {
+        add_button(ui, head, section, acts);
+    }
     if let Some((_, at)) = response.head_menu {
         acts.push(Act::SectionMenu(section, at));
     }
@@ -282,7 +347,7 @@ fn analyses_table(
     acts: &mut Vec<Act>,
 ) {
     // The settings read from the left, under a head on the same edge.
-    let columns = columns("Analyses", first, "Settings", Align::Left);
+    let columns = columns(Section::Analyses.title(), first, "Settings", Align::Left);
     let named = rows
         .iter()
         .map(|row| SetupRow::Analysis(row.id))
@@ -320,7 +385,7 @@ fn analyses_table(
             // closes them.
             acts.push(Act::ToggleOpen(rows[range.start + index].id));
         }
-        common_acts(&response, Section::Analyses, part_rows, acts);
+        common_acts(ui, &response, Section::Analyses, part_rows, acts);
         if response.delete
             && let Some(row) = table_row(&cx.state.setup_panel, part_rows, after)
         {
@@ -413,7 +478,7 @@ fn variables_table(
     first: f32,
     acts: &mut Vec<Act>,
 ) {
-    let columns = columns("Variables", first, "Value", Align::Right);
+    let columns = columns(Section::Variables.title(), first, "Value", Align::Right);
     let named = rows
         .iter()
         .map(|row| SetupRow::Variable(row.id))
@@ -456,7 +521,7 @@ fn variables_table(
     {
         acts.push(Act::OpenValue(row.id));
     }
-    common_acts(&response, Section::Variables, &named, acts);
+    common_acts(ui, &response, Section::Variables, &named, acts);
     if response.delete
         && panel.value.is_none()
         && let Some(row) = panel
@@ -570,7 +635,7 @@ fn outputs_table(
     first: f32,
     acts: &mut Vec<Act>,
 ) {
-    let columns = columns("Outputs", first, "Value", Align::Right);
+    let columns = columns(Section::Outputs.title(), first, "Value", Align::Right);
     let named = rows
         .iter()
         .map(|row| SetupRow::Output(row.id))
@@ -590,7 +655,7 @@ fn outputs_table(
     {
         acts.push(Act::Plot(row.id, on));
     }
-    common_acts(&response, Section::Outputs, &named, acts);
+    common_acts(ui, &response, Section::Outputs, &named, acts);
     if response.delete
         && let Some(row) = panel
             .outputs
@@ -665,8 +730,17 @@ fn menu_item(ui: &mut Ui, label: &str, key: &str, enabled: bool) -> bool {
     taken
 }
 
+/// The entry that adds a row to `section`, first in the menu of its rows.
+fn add_item(ui: &mut Ui, section: Section, choice: &mut Option<Choice>) {
+    if menu_item(ui, section.add_label(), "", true) {
+        *choice = Some(Choice::Add(section));
+    }
+    ui.separator();
+}
+
 /// What a row menu's entry asks.
 enum Choice {
+    Add(Section),
     EditAnalysis(AnalysisInstanceId),
     Duplicate(AnalysisInstanceId),
     Enable(AnalysisInstanceId, bool),
@@ -732,6 +806,7 @@ fn row_menu(
                 .iter()
                 .find(|row| row.id == id)
                 .is_some_and(|row| row.enabled);
+            add_item(ui, Section::Analyses, &mut choice);
             if menu_item(ui, "Edit on the Analyses page", "", true) {
                 choice = Some(Choice::EditAnalysis(id));
             }
@@ -757,6 +832,7 @@ fn row_menu(
                 .find(|row| row.id == id)
                 .map(|row| row.name.clone())
                 .unwrap_or_default();
+            add_item(ui, Section::Variables, &mut choice);
             if menu_item(ui, "Edit on the Variables page", "", true) {
                 choice = Some(Choice::EditVariable(name));
             }
@@ -766,6 +842,7 @@ fn row_menu(
             }
         }
         SetupRow::Output(id) => {
+            add_item(ui, Section::Outputs, &mut choice);
             let reason = match &traces {
                 Some(Ok(_)) => None,
                 Some(Err(reason)) => Some(reason.as_str()),
@@ -802,6 +879,7 @@ fn row_menu(
         cx.state.setup_panel.menu = None;
     }
     match choice {
+        Some(Choice::Add(section)) => acts.push(Act::Add(section)),
         Some(Choice::EditAnalysis(id)) => {
             SimulateFeature::select_analysis_instance(cx, Some(id));
             cx.execute(ids::SIMULATION_ANALYSES);
@@ -831,9 +909,8 @@ fn row_menu(
     }
 }
 
-/// The menu a section's head asked for: its Add, which opens the Simulate
-/// page's own way of adding one, the analysis list over the drawing.
-fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &[Act]) {
+/// The menu a section's head asked for: its Add.
+fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &mut Vec<Act>) {
     let id = egui::Id::new(SECTION_MENU);
     let asked = acts.iter().find_map(|act| match act {
         Act::SectionMenu(section, at) => Some((*section, *at)),
@@ -849,14 +926,6 @@ fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &[Act]) {
         cx.state.setup_panel.section_menu = None;
         return;
     }
-    let label = match section {
-        Section::Analyses => {
-            use crate::workbench::framework::feature::CommandSet;
-            SimulateCommand::AddAnalysis.spec().label
-        }
-        Section::Variables => "Add variable\u{2026}",
-        Section::Outputs => "Add output\u{2026}",
-    };
     let mut add = false;
     crate::ui::widgets::menu_popup_at(
         id,
@@ -867,16 +936,22 @@ fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &[Act]) {
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-    .show(|ui| add = menu_item(ui, label, "", true));
+    .show(|ui| add = menu_item(ui, section.add_label(), "", true));
     if add || !egui::Popup::is_id_open(ui.ctx(), id) {
         cx.state.setup_panel.section_menu = None;
     }
     if add {
-        match section {
-            Section::Analyses => cx.execute(SimulateCommand::AddAnalysis.key()),
-            Section::Variables => page_variables::add_on_the_page(cx),
-            Section::Outputs => page_outputs::add_on_the_page(cx),
-        }
+        acts.push(Act::Add(section));
+    }
+}
+
+/// Open the Simulate page's own way of adding a row to `section`: the
+/// analysis list over the drawing, or the page with its new row open.
+fn add_to(cx: &mut Cx<'_, SimulateFeature>, section: Section) {
+    match section {
+        Section::Analyses => cx.execute(SimulateCommand::AddAnalysis.key()),
+        Section::Variables => page_variables::add_on_the_page(cx),
+        Section::Outputs => page_outputs::add_on_the_page(cx),
     }
 }
 
@@ -919,6 +994,7 @@ fn plot_in_dock(cx: &mut Cx<'_, SimulateFeature>, analysis_index: usize, wavefor
 fn apply(cx: &mut Cx<'_, SimulateFeature>, act: Act, variables: &[VariableRow]) {
     match act {
         Act::Select(row) => cx.state.setup_panel.selected = row,
+        Act::Add(section) => add_to(cx, section),
         Act::ToggleOpen(id) => {
             let panel = &mut cx.state.setup_panel;
             panel.open_analysis = (panel.open_analysis != Some(id)).then_some(id);
