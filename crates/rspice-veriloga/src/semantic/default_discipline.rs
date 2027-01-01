@@ -102,7 +102,7 @@ pub(super) fn bind_qualified(module: &Module, analyzed: &mut AnalyzedModule) {
         }
     }
     if !by_name.is_empty() {
-        analyzed.qualified_disciplines = Some(Box::new(by_name));
+        analyzed.qualified_disciplines = Some(by_name);
     }
 }
 

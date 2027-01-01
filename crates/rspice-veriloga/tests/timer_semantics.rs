@@ -627,8 +627,7 @@ fn canonical_timers_reject_lost_or_swapped_tolerance_metadata() {
     std::sync::Arc::make_mut(flags).swap(0, 1);
     let error = fixture
         .try_device("X", &[1, 0])
-        .err()
-        .expect("swapped timer controls");
+        .expect_err("swapped timer controls");
     assert!(
         error.to_string().contains("timer tolerance metadata"),
         "{error}"
@@ -636,8 +635,7 @@ fn canonical_timers_reject_lost_or_swapped_tolerance_metadata() {
     fixture.model.timer_explicit_tolerances = None;
     let error = fixture
         .try_device("X", &[1, 0])
-        .err()
-        .expect("lost timer controls");
+        .expect_err("lost timer controls");
     assert!(
         error
             .to_string()

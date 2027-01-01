@@ -491,8 +491,7 @@ fn invalid_default_discipline_qualifiers_fail_at_the_directive() {
         let source = format!("`default_discipline {operand}\nmodule m; endmodule\n");
         let msg = rspice_veriloga::VerilogACompiler::default()
             .compile_canonical_ir_module(&source, Some("m"))
-            .err()
-            .expect("invalid default")
+            .expect_err("invalid default")
             .to_string();
         assert!(msg.contains(expected), "{operand}: {msg}");
     }

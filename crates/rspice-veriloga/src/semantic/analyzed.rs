@@ -104,7 +104,7 @@ pub struct SemanticWarningSite {
 impl AnalyzedModule {
     pub(crate) fn default_for(&self, name: &str) -> Option<&SmolStr> {
         self.qualified_disciplines
-            .as_deref()
+            .as_ref()
             .and_then(|m| m.get(name))
             .or(self.default_discipline.as_ref())
     }
@@ -150,7 +150,7 @@ pub struct AnalyzedModule {
     /// `None` is both "no directive was written" and section 10.2's reset
     /// form, which have the same effect.
     pub default_discipline: Option<SmolStr>,
-    pub(crate) qualified_disciplines: Option<Box<HashMap<SmolStr, SmolStr>>>,
+    pub(crate) qualified_disciplines: Option<HashMap<SmolStr, SmolStr>>,
     /// Number of semantic noise processes allocated in this module. Process
     /// IDs are dense from zero and are remapped per instance during hierarchy
     /// elaboration so repeated children never alias one another.

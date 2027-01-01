@@ -367,7 +367,7 @@ fn event_controls_reject_only_the_restricted_filter_operands() {
         let source = format!(
             "module checked(p); inout p; electrical p; integer n; {process} @({event}) n=1; endmodule"
         );
-        let error = compiler.compile_runtime(&source, None).err().expect(event);
+        let error = compiler.compile_runtime(&source, None).expect_err(event);
         assert!(error.to_string().contains(name), "{event}: {error}");
     }
     DeviceFixture::compile(

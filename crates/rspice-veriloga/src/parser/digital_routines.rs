@@ -391,7 +391,7 @@ impl Parser<'_> {
                 start.extend(self.previous_span()),
             ));
         }
-        if !ansi && !arguments.is_empty() && !(variables.is_empty() && digital_variables.is_empty())
+        if !(ansi || arguments.is_empty() || (variables.is_empty() && digital_variables.is_empty()))
         {
             type_arguments(
                 &mut arguments,

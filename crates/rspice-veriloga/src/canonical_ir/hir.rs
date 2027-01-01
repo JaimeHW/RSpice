@@ -1563,7 +1563,7 @@ impl HirModel {
                     discipline: port.discipline.clone(),
                     qualified_discipline: module
                         .qualified_disciplines
-                        .as_deref()
+                        .as_ref()
                         .and_then(|m| m.get(&port.name))
                         .cloned(),
                     nature_potential: port.nature_potential.clone(),

@@ -634,7 +634,9 @@ fn a_run_says_once_that_a_nested_ddt_left_the_trapezoid() {
 #[test]
 fn explicit_integration_bounds_control_steps_and_reduce_solution_error() {
     use rspice_core::numerics::integration::IntegrationMethod;
-    let cases: [(&str, &str, fn(f64) -> f64); 5] = [
+    /// A name, its operator call left open for a tolerance, and the exact result.
+    type Case = (&'static str, &'static str, fn(f64) -> f64);
+    let cases: [Case; 5] = [
         ("rate", "ddt($abstime*$abstime", |t| 2. * t),
         ("area", "idt($abstime,0,0", |t| 0.5 * t * t),
         ("phase", "idtmod($abstime,0.875,1,0", |t| {
