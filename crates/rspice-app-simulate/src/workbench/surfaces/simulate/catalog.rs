@@ -148,7 +148,7 @@ pub(super) fn analysis_catalog_window(
                 .ends_on_rule()
                 .reveal_selection(reveal)
                 .max_height(ui.available_height())
-                .show(ui, |index| catalog_cells(filtered[index]));
+                .show(ui, |index| catalog_cells(filtered[index], &query));
             if let Some(row) = state.selected_row() {
                 active = row;
             }
@@ -181,16 +181,20 @@ fn refusal_slot() -> egui::Id {
 }
 
 /// One kind's row: its name, marked when its engine is a preview; its card;
-/// what it gives.
-fn catalog_cells(kind: AnalysisKind) -> Vec<Cell> {
-    let name = Cell::text(kind.label());
+/// what it gives; each with what the search `query` found in it in semibold.
+fn catalog_cells(kind: AnalysisKind, query: &str) -> Vec<Cell> {
+    let name = Cell::text(kind.label()).found(query);
     let name = if is_preview(kind) {
         name.state(PREVIEW, None).hint(PREVIEW_HOVER)
     } else {
         name
     };
     let card = kind.card().map_or_else(Cell::empty, Cell::code);
-    vec![name, card, Cell::faint(kind.detail())]
+    vec![
+        name,
+        card.found(query),
+        Cell::faint(kind.detail()).found(query),
+    ]
 }
 
 /// Each group's head over the first of its kinds in `filtered`, which runs

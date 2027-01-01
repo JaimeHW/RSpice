@@ -1687,7 +1687,7 @@ impl DataTable<'_> {
                 let mut job = egui::text::LayoutJob::default();
                 for run in facts {
                     let ink = match run {
-                        TextRun::Value(_) => value_ink,
+                        TextRun::Value(_) | TextRun::Found(_) => value_ink,
                         TextRun::Muted(_) | TextRun::Struck(_) => t.color.text_dim,
                     };
                     job.append(run.text(), 0.0, egui::TextFormat::simple(font.clone(), ink));

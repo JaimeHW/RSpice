@@ -605,6 +605,8 @@ pub enum TextRun {
     /// A value set aside for the one beside it, in the muted text and
     /// struck through: a shared value a test sets its own value in place of.
     Struck(String),
+    /// What a search found in the words, as a value is set but in semibold.
+    Found(String),
 }
 
 impl TextRun {
@@ -612,7 +614,7 @@ impl TextRun {
     #[must_use]
     pub fn text(&self) -> &str {
         match self {
-            Self::Value(text) | Self::Muted(text) | Self::Struck(text) => text,
+            Self::Value(text) | Self::Muted(text) | Self::Struck(text) | Self::Found(text) => text,
         }
     }
 }
@@ -891,6 +893,34 @@ impl Cell {
     /// from the values other rows leave at their defaults.
     pub fn strong(mut self) -> Self {
         self.strong = true;
+        self
+    }
+
+    /// The same words with each place that reads `searched`, in any case, in
+    /// semibold, so the reader sees why a search lists the row.
+    pub fn found(mut self, searched: &str) -> Self {
+        let searched = searched.trim().to_ascii_lowercase();
+        if searched.is_empty() {
+            return self;
+        }
+        let words = self.text.to_ascii_lowercase();
+        let mut runs = Vec::new();
+        let mut from = 0;
+        while let Some(at) = words[from..].find(&searched).map(|at| from + at) {
+            let to = at + searched.len();
+            if at > from {
+                runs.push(TextRun::Value(self.text[from..at].to_owned()));
+            }
+            runs.push(TextRun::Found(self.text[at..to].to_owned()));
+            from = to;
+        }
+        if runs.is_empty() {
+            return self;
+        }
+        if from < self.text.len() {
+            runs.push(TextRun::Value(self.text[from..].to_owned()));
+        }
+        self.runs = runs;
         self
     }
 
@@ -3941,6 +3971,22 @@ fn paint_wrapped(
     Some(Painted { landed, elided })
 }
 
+/// `font`'s face in semibold.
+fn semibold(font: &egui::FontId) -> egui::FontId {
+    let mono = [
+        theme::FontWeight::Regular,
+        theme::FontWeight::Medium,
+        theme::FontWeight::SemiBold,
+    ]
+    .into_iter()
+    .any(|weight| theme::mono(font.size, weight).family == font.family);
+    if mono {
+        theme::mono(font.size, theme::FontWeight::SemiBold)
+    } else {
+        theme::sans(font.size, theme::FontWeight::SemiBold)
+    }
+}
+
 /// A cell's runs one after another in `font`, its values in the first colour
 /// and the words around them in the second.
 fn runs_layout(
@@ -3957,6 +4003,7 @@ fn runs_layout(
                 strikethrough: egui::Stroke::new(1.0, muted),
                 ..egui::TextFormat::simple(font.clone(), muted)
             },
+            TextRun::Found(_) => egui::TextFormat::simple(semibold(font), color),
         };
         job.append(run.text(), 0.0, format);
     }
