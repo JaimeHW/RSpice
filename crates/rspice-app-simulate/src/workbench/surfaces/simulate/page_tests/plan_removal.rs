@@ -78,10 +78,7 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
     assert_eq!(
         stated,
         vec![
-            (
-                "Retained runs holding its results".to_owned(),
-                "1".to_owned()
-            ),
+            ("Runs that hold its results".to_owned(), "1".to_owned()),
             ("Analyses bound to it".to_owned(), "none".to_owned()),
             ("Outputs chosen for it".to_owned(), "none".to_owned()),
             ("Specifications that read it".to_owned(), "none".to_owned()),
@@ -293,7 +290,7 @@ fn a_selection_of_analyses_is_removed_in_one_question_and_one_step() {
             review.consequences[0].fact.as_str(),
             review.consequences[0].value.as_str()
         ),
-        ("Retained runs holding their results", "1")
+        ("Runs that hold their results", "1")
     );
     review.confirmed = true;
     assert_eq!(listed(&harness), before, "removed once it is answered");

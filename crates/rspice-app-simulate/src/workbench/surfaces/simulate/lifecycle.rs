@@ -514,7 +514,7 @@ pub(crate) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisI
     // Rows in the order the review states them; each paragraph is carried by
     // the row it explains, and the dialog puts the warnings before the asides.
     let mut retained = PlanRemovalConsequence::stated(
-        format!("Retained runs holding {its} results"),
+        format!("Runs that hold {its} results"),
         counted(retained_runs),
     );
     if retained_runs > 0 {
