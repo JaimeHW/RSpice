@@ -35,6 +35,48 @@ fn workspace_title_row_uses_visible_pane_not_offscreen_content_extent() {
     );
 }
 
+/// A typed row lets go of the keyboard on Escape as on Enter; only Enter
+/// leaves what was typed in it.
+#[test]
+fn a_typed_row_gives_back_its_text_on_escape_and_keeps_it_on_enter() {
+    for (ending, left) in [(egui::Key::Escape, "1k"), (egui::Key::Enter, "1k2")] {
+        let ctx = egui::Context::default();
+        crate::Theme::default().apply(&ctx);
+        let mut value = "1k".to_owned();
+        let mut field = egui::Id::NULL;
+        let mut let_go = false;
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            Vec::new(),
+            vec![key(egui::Key::End), egui::Event::Text("2".to_owned())],
+            vec![key(ending)],
+        ];
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_headless(input, |ui| {
+                let response = property_row_input(ui, "Stop", &mut value, false);
+                field = response.id;
+                let_go = response.lost_focus();
+            });
+            if value == "1k" && !let_go {
+                ctx.memory_mut(|memory| memory.request_focus(field));
+            }
+        }
+        assert!(let_go, "{ending:?} takes the keyboard from the field");
+        assert_eq!(value, left, "{ending:?}");
+    }
+}
+
 fn painted_text_rect(shape: &Shape, wanted: &str) -> Option<Rect> {
     match shape {
         Shape::Text(text) if text.galley.text() == wanted => {

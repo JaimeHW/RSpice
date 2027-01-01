@@ -2227,6 +2227,10 @@ pub(crate) fn text_pad(row_height: f32, line: &egui::Galley) -> f32 {
 ///
 /// `invalid` outlines the input in the error tone — the typed text has not
 /// been applied to the design.
+///
+/// Escape puts back what the field held when it was given the keyboard, here
+/// and in every row below that is typed in, so a caller that keeps the text
+/// once the field lets go keeps nothing of what was given up.
 pub fn property_row_input(ui: &mut Ui, label: &str, value: &mut String, invalid: bool) -> Response {
     property_row_input_with_hint(ui, label, value, "", invalid)
 }
@@ -2243,10 +2247,11 @@ pub fn property_row_input_with_hint(
     hint: &str,
     invalid: bool,
 ) -> Response {
+    let before = value.clone();
     let stand_in = hint_shows(value, hint).then_some(StandIn::Form);
     let field = FieldText::new(ui, value, invalid);
     let mut layout = field.layouter();
-    property_row_text_edit_in(
+    let mut response = property_row_text_edit_in(
         ui,
         label,
         hinted_edit(value, hint),
@@ -2255,7 +2260,9 @@ pub fn property_row_input_with_hint(
         None,
         stand_in,
         None,
-    )
+    );
+    give_back_on_escape(ui, &mut response, value, before);
+    response
 }
 
 /// [`property_row_input`] for a number: the field is [`FORM_NUMBER_W`] wide,
@@ -2266,9 +2273,10 @@ pub fn property_row_number_input(
     value: &mut String,
     invalid: bool,
 ) -> Response {
+    let before = value.clone();
     let field = FieldText::new(ui, value, invalid);
     let mut layout = field.layouter();
-    property_row_text_edit_in(
+    let mut response = property_row_text_edit_in(
         ui,
         label,
         hinted_edit(value, ""),
@@ -2277,7 +2285,9 @@ pub fn property_row_number_input(
         None,
         None,
         Some(FORM_NUMBER_W),
-    )
+    );
+    give_back_on_escape(ui, &mut response, value, before);
+    response
 }
 
 /// [`property_row_input_with_hint`] where what stands in for an empty value
@@ -2292,10 +2302,11 @@ pub fn property_row_input_with_default(
     default: &str,
     invalid: bool,
 ) -> Response {
+    let before = value.clone();
     let stand_in = hint_shows(value, default).then_some(StandIn::Default);
     let field = FieldText::new(ui, value, invalid);
     let mut layout = field.layouter();
-    property_row_text_edit_in(
+    let mut response = property_row_text_edit_in(
         ui,
         label,
         hinted_edit(value, default),
@@ -2304,7 +2315,9 @@ pub fn property_row_input_with_default(
         None,
         stand_in,
         None,
-    )
+    );
+    give_back_on_escape(ui, &mut response, value, before);
+    response
 }
 
 /// What an empty field shows in its value's place.
@@ -2326,10 +2339,11 @@ pub fn property_row_input_with_hint_labelled(
     invalid: bool,
     label_width: f32,
 ) -> Response {
+    let before = value.clone();
     let stand_in = hint_shows(value, hint).then_some(StandIn::Form);
     let field = FieldText::new(ui, value, invalid);
     let mut layout = field.layouter();
-    property_row_text_edit_in(
+    let mut response = property_row_text_edit_in(
         ui,
         label,
         hinted_edit(value, hint),
@@ -2338,7 +2352,58 @@ pub fn property_row_input_with_hint_labelled(
         Some(label_width),
         stand_in,
         None,
-    )
+    );
+    give_back_on_escape(ui, &mut response, value, before);
+    response
+}
+
+/// Whether Escape was pressed this frame, read off the frame's raw events:
+/// where Escape names a command, as Design's Cancel, the shortcut takes it
+/// from the frame's keys before a field drawn in a dock reads them.
+#[must_use]
+pub fn escape_pressed(ui: &Ui) -> bool {
+    ui.input(|input| {
+        input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
+/// Put back in `value` what its field held when it was given the keyboard,
+/// where Escape took the keyboard away: egui ends the typing on Escape as on
+/// Enter, and whoever keeps a text on leaving its field would keep the one
+/// given up. `before` is what the field held before it was shown this frame.
+fn give_back_on_escape(ui: &Ui, response: &mut Response, value: &mut String, before: String) {
+    let opened = response.id.with("opened-with");
+    if response.has_focus() {
+        let taken = response.gained_focus();
+        ui.data_mut(|data| {
+            if taken {
+                data.insert_temp(opened, before);
+            } else {
+                data.get_temp_mut_or_insert_with(opened, || before);
+            }
+        });
+    } else if response.lost_focus() {
+        let held = ui.data_mut(|data| {
+            let held = data.get_temp::<String>(opened);
+            data.remove::<String>(opened);
+            held
+        });
+        if let Some(held) = held.filter(|held| held != value)
+            && escape_pressed(ui)
+        {
+            *value = held;
+            response.mark_changed();
+        }
+    }
 }
 
 /// Whether a field holding `value` shows `hint` in its place.
@@ -2738,6 +2803,7 @@ fn input_action_row(
     label_width: Option<f32>,
 ) -> (Response, Response) {
     let action_label = action.label;
+    let before = value.clone();
     let t = Tokens::get(ui.ctx());
     let (slot, _) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
@@ -2847,10 +2913,11 @@ fn input_action_row(
         .inner;
     ui.visuals_mut().weak_text_color = restored;
     slot.close(ui);
-    let edit_response = match elided {
+    let mut edit_response = match elided {
         Some(full) => edit_response.on_hover_text(full),
         None => edit_response,
     };
+    give_back_on_escape(ui, &mut edit_response, value, before);
     ui.ctx().accesskit_node_builder(edit_response.id, |node| {
         node.set_label(label);
         node.set_description(if invalid {
@@ -3031,12 +3098,13 @@ pub fn property_row_pair_input(
         } else {
             ui.visuals().override_text_color.unwrap_or(t.color.text)
         };
+        let before = value.clone();
         let edit = egui::TextEdit::singleline(value)
             .font(theme::field_mono())
             .text_color(text_color)
             .desired_width(rect.width())
             .margin(field_margin(ui, rect, 7));
-        let response = ui
+        let mut response = ui
             .scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -3044,6 +3112,7 @@ pub fn property_row_pair_input(
                 |ui| ui.add(edit),
             )
             .inner;
+        give_back_on_escape(ui, &mut response, value, before);
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(format!("{label} {name}"));
             if invalid {

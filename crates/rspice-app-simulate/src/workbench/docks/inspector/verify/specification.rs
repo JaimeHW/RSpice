@@ -25,8 +25,8 @@ use rspice_results::verification::{CellStatus, Row, RowStatus, Sheet};
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::{
-    Problem, property_row, property_row_combo, property_row_input_with_hint, property_row_problem,
-    property_row_wrapped, section_header,
+    Problem, escape_pressed, property_row, property_row_combo, property_row_input_with_hint,
+    property_row_problem, property_row_wrapped, section_header,
 };
 
 use crate::io::file_exchange::{self, FileKind};
@@ -108,9 +108,12 @@ fn specification(
     let draft = &mut held.draft;
 
     section_header(ui, "Specification", None);
-    let mut committed: Option<&str> = None;
+    let escaped = escape_pressed(ui);
+    let (mut committed, mut given_up) = (None::<&str>, false);
     let mut commit = |property: &'static str, done: bool| {
-        if done && committed.is_none() {
+        if done && escaped {
+            given_up = true;
+        } else if done && committed.is_none() {
             committed = Some(property);
         }
     };
@@ -186,7 +189,11 @@ fn specification(
         let _ = crate::ui::widgets::problem_line(ui, Problem::Failure, problem);
     }
 
-    if let (Some(property), None) = (committed, &invalid) {
+    if given_up {
+        // The next frame reads the specification again.
+        cx.state.verification.specification_draft = None;
+        ui.ctx().request_repaint();
+    } else if let (Some(property), None) = (committed, &invalid) {
         commit_draft(cx, definition, property);
     }
 
@@ -240,7 +247,7 @@ fn commit_draft(
 }
 
 /// One typed property. Returns whether the field let go of the keyboard,
-/// which is when its words are committed.
+/// which is when its words are committed, or given up with Escape.
 fn text(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> bool {
     property_row_input_with_hint(ui, label, value, hint, false).lost_focus()
 }

@@ -409,24 +409,6 @@ pub(super) fn end_form(ui: &Ui) -> Option<OpenField> {
     })
 }
 
-/// Whether Escape was pressed this frame, read off the frame's raw events:
-/// where Escape names a command, as Design's Cancel, the shortcut takes it
-/// from the frame's keys before a field drawn in a dock reads them.
-pub(crate) fn escape_pressed(ui: &Ui) -> bool {
-    ui.input(|input| {
-        input.raw.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    key: egui::Key::Escape,
-                    pressed: true,
-                    ..
-                }
-            )
-        })
-    })
-}
-
 /// Where a field stands, as the notice sends the reader to it, and why
 /// its text was refused.
 struct Refused {

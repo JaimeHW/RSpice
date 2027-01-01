@@ -34,8 +34,8 @@ use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::simulate::commands::SimulateCommand;
 use crate::workbench::surfaces::simulate::page_kit::{Tone, note_line};
 use crate::workbench::surfaces::simulate::{
-    ListRow, delete_analyses, drafts, duplicate_analyses, inline_form, kept_plan_rows,
-    page_outputs, page_variables, set_analyses_enabled, workflows::commit_plan_change,
+    ListRow, delete_analyses, duplicate_analyses, inline_form, kept_plan_rows, page_outputs,
+    page_variables, set_analyses_enabled, workflows::commit_plan_change,
 };
 
 const ANALYSES: &str = "workbench.design.setup.analyses";
@@ -489,7 +489,9 @@ fn variables_table(
     let selected = cx.state.setup_panel.selected;
     let panel = &mut cx.state.setup_panel;
     select_in(&mut panel.variables, &keys, selected);
-    if (panel.value.is_some() || panel.refused.is_some()) && drafts::escape_pressed(ui) {
+    if (panel.value.is_some() || panel.refused.is_some())
+        && rspice_ui_kit::panels::escape_pressed(ui)
+    {
         // Escape puts the value back, though Cancel took the key first: the
         // one still being typed, or the one the test refused at Enter.
         panel.value = None;

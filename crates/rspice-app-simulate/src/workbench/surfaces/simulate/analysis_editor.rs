@@ -9,7 +9,7 @@ use crate::workbench::state::{DraftEdit, OpenDraft, OpenField, Workspace};
 use rspice_app_workbench::workbench::state::schematic_pick::PickRequest;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::field_refusal::FieldRefusal;
-use rspice_ui_kit::panels::{panel_body, section_header};
+use rspice_ui_kit::panels::{escape_pressed, panel_body, section_header};
 
 #[derive(Clone)]
 pub(super) struct SelectedAnalysis {
@@ -558,7 +558,7 @@ pub(super) fn analysis_editor(
     // Escape puts back what the test holds in the field being typed in and in
     // one refused and left, and lets go of both. A list open under the field
     // has the key first.
-    let given_up = drafts::escape_pressed(ui)
+    let given_up = escape_pressed(ui)
         && !rspice_ui_kit::widgets::menu_was_open(ui.ctx())
         && cx
             .state
@@ -819,8 +819,8 @@ fn plan_refusals(model: &Model, selected: &SelectedAnalysis) -> Vec<FieldRefusal
 }
 
 /// The Name row: the analysis's name, typed in place. What is typed is held
-/// while the field has the keyboard and committed when it lets go; an empty
-/// name gives the analysis back its kind's.
+/// while the field has the keyboard and committed when it lets go, or given
+/// up with Escape; an empty name gives the analysis back its kind's.
 fn name_row(ui: &mut Ui, selected: &SelectedAnalysis, refused: Option<&str>) -> Option<String> {
     let key = egui::Id::new("analysis-editor-name").with(selected.id);
     let mut text = ui
@@ -857,7 +857,10 @@ fn name_row(ui: &mut Ui, selected: &SelectedAnalysis, refused: Option<&str>) -> 
         return None;
     }
     ui.data_mut(|data| data.remove::<String>(key));
-    response.lost_focus().then_some(text)
+    response.lost_focus().then(|| match escape_pressed(ui) {
+        true => selected.name.clone(),
+        false => text,
+    })
 }
 
 /// The control that opens the autonomous PSS a dependent can use, under its
@@ -1168,7 +1171,7 @@ pub(crate) fn inline_form(
         return;
     };
     let kind = committed.kind();
-    if drafts::escape_pressed(ui)
+    if escape_pressed(ui)
         && cx
             .state
             .open_draft

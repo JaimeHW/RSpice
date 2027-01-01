@@ -6,6 +6,7 @@ use super::*;
 use crate::state::{DesignVariable, SavedOutput, SavedOutputCompatibility};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
+use crate::workbench::surfaces::simulate::drafts;
 use crate::workbench::surfaces::simulate::fixtures::plan_id;
 use rspice_ui_kit::raster::HeadlessContext as _;
 

@@ -10,7 +10,7 @@ use crate::ui::widgets::{Problem, problem_line, select};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::drafts::FrequencySweepDraft;
 use rspice_ui_kit::panels::{
-    panel_body, property_row_control, property_row_input_with_hint, section_header,
+    escape_pressed, panel_body, property_row_control, property_row_input_with_hint, section_header,
 };
 
 /// A field several analyses can hold in common.
@@ -387,7 +387,7 @@ fn field_label(field: SharedField, spacing: Option<usize>) -> &'static str {
 /// analyses differ. What is typed is held while the field has the keyboard
 /// and answered when it lets go, unless nothing new was typed. Text the
 /// analyses refused stays in the field, outlined, with the reason under it,
-/// until it is changed.
+/// until it is changed. Escape gives up either, and shows the value again.
 fn text_row(
     ui: &mut Ui,
     ids: &[AnalysisInstanceId],
@@ -425,6 +425,10 @@ fn text_row(
         return None;
     }
     ui.data_mut(|data| data.remove::<String>(key));
+    if response.lost_focus() && escape_pressed(ui) {
+        ui.data_mut(|data| data.remove::<(String, String)>(key.with(REFUSED)));
+        return None;
+    }
     let typed = text.trim();
     let answered = response.lost_focus() && !typed.is_empty() && typed != common;
     answered.then(|| typed.to_owned())
@@ -586,6 +590,52 @@ mod tests {
             before,
             "and the next takes the stop back from every one"
         );
+    }
+
+    /// What is typed in a shared field is answered when Enter ends the
+    /// typing, and given up when Escape does.
+    #[test]
+    fn a_shared_field_answers_what_enter_ends_and_drops_what_escape_does() {
+        use egui::{Event, Key};
+        use rspice_ui_kit::raster::HeadlessContext as _;
+        let mut harness = SimulateTestHost::harness();
+        let ids = three_bands(&mut harness.model);
+        let stop = value(&harness.model, &ids, SharedField::Stop);
+        let typed_and_ended_by = |ending: Key| {
+            let ctx = egui::Context::default();
+            crate::ui::Theme::default().apply(&ctx);
+            let key = |key| Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let frames = [
+                Vec::new(),
+                vec![key(Key::Tab)],
+                vec![Event::Text("1G".to_owned())],
+                vec![key(ending)],
+                Vec::new(),
+            ];
+            let mut answers = Vec::new();
+            for events in frames {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run_headless(input, |ui| {
+                    answers.extend(text_row(ui, &ids, SharedField::Stop, "Stop", &stop));
+                });
+            }
+            answers
+        };
+        assert_eq!(typed_and_ended_by(Key::Enter), ["1G"]);
+        assert!(typed_and_ended_by(Key::Escape).is_empty());
     }
 
     /// Text one analysis refuses is written to none of them, and the
