@@ -49,6 +49,18 @@ impl SimulationProgress {
                 source: source.clone(),
                 progress: fraction as f32,
             }),
+            // Only an analysis that starts from a share reports one of its
+            // own; what another's inner solves report is no share of it.
+            SimulationStatus::AcAnalysis { solved: Some(_) } => {
+                Some(SimulationStatus::AcAnalysis {
+                    solved: Some(fraction as f32),
+                })
+            }
+            SimulationStatus::NoiseAnalysis { solved: Some(_) } => {
+                Some(SimulationStatus::NoiseAnalysis {
+                    solved: Some(fraction as f32),
+                })
+            }
             _ => None,
         };
         if let Some(status) = updated {

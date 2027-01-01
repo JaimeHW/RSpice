@@ -29,6 +29,9 @@ impl AbortSignal for StudyAbort<'_> {
     fn observe_progress(&self, fraction: f64) {
         self.parent.observe_progress(fraction);
     }
+    fn observe_phase(&self, phase: rspice_core::EnginePhase) {
+        self.parent.observe_phase(phase);
+    }
 }
 
 #[cfg(test)]

@@ -400,8 +400,6 @@ pub(super) fn rows_left_out_words(left_out: &RowsLeftOut) -> String {
 /// reached: "Flattening", "Preparing 1,048,576 devices", "DC operating point", "Transient
 /// t = 5.2 ns of 10 ns · 52%". `None` once the task has ended, and before it has begun.
 pub(super) fn phase_words(status: &SimulationStatus) -> Option<String> {
-    let percent =
-        |fraction: f32| crate::simulation::status::simulation_progress_percent(f64::from(fraction));
     Some(match status {
         SimulationStatus::Idle
         | SimulationStatus::Completed { .. }
@@ -422,24 +420,46 @@ pub(super) fn phase_words(status: &SimulationStatus) -> Option<String> {
                 "CORNER" => "Corners".to_owned(),
                 source => format!("DC sweep of {source}"),
             };
-            format!("{sweep} · {}%", percent(*progress))
+            format!("{sweep} · {}%", share_done(*progress))
         }
         SimulationStatus::Transient { time, stop_time } => match status.progress() {
             Some(fraction) => format!(
                 "Transient t = {} of {} · {}%",
                 seconds(*time),
                 seconds(*stop_time),
-                percent(fraction)
+                share_done(fraction)
             ),
             None => "Transient".to_owned(),
         },
-        SimulationStatus::AcAnalysis { .. } => "AC analysis".to_owned(),
-        SimulationStatus::NoiseAnalysis { .. } => "Noise analysis".to_owned(),
+        SimulationStatus::AcAnalysis { solved } => with_share("AC analysis", *solved),
+        SimulationStatus::NoiseAnalysis { solved } => with_share("Noise analysis", *solved),
+        SimulationStatus::MonteCarlo { trials: 0, .. } => "Monte Carlo".to_owned(),
+        SimulationStatus::MonteCarlo { done, trials } => with_share(
+            &format!(
+                "Monte Carlo, trial {} of {}",
+                grouped((done + 1).min(*trials) as u64),
+                grouped(*trials as u64)
+            ),
+            status.progress(),
+        ),
         SimulationStatus::PoleZero => "Pole-zero analysis".to_owned(),
         SimulationStatus::Sensitivity => "Sensitivity analysis".to_owned(),
         SimulationStatus::PostProcessing => "Post-processing".to_owned(),
         SimulationStatus::Finishing => "Gathering results".to_owned(),
     })
+}
+
+/// A share done in whole percent, as the status bar rounds it.
+fn share_done(share: f32) -> u8 {
+    crate::simulation::status::simulation_progress_percent(f64::from(share))
+}
+
+/// `words`, with the share done of what they name where there is one.
+fn with_share(words: &str, share: Option<f32>) -> String {
+    match share {
+        Some(share) => format!("{words} \u{b7} {}%", share_done(share)),
+        None => words.to_owned(),
+    }
 }
 
 /// A count with its thousands grouped: `5,512`.
@@ -466,6 +486,23 @@ mod tests {
             phase_words(&SimulationStatus::Preparing { devices: 1_048_576 }).as_deref(),
             Some("Preparing 1,048,576 devices")
         );
+        assert_eq!(
+            phase_words(&SimulationStatus::MonteCarlo {
+                done: 1_249,
+                trials: 5_000
+            })
+            .as_deref(),
+            Some("Monte Carlo, trial 1,250 of 5,000 \u{b7} 25%")
+        );
+        for (solved, words) in [
+            (Some(0.42), "AC analysis \u{b7} 42%"),
+            (None, "AC analysis"),
+        ] {
+            assert_eq!(
+                phase_words(&SimulationStatus::AcAnalysis { solved }).as_deref(),
+                Some(words)
+            );
+        }
         assert_eq!(
             phase_words(&SimulationStatus::Transient {
                 time: 5.2e-9,

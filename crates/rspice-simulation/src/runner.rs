@@ -1168,6 +1168,7 @@ impl RunnerSignal {
             EnginePhase::OperatingPoint => SimulationStatus::DcOperatingPoint,
             EnginePhase::Analysis => self.analysis_status.clone(),
             EnginePhase::Finishing => SimulationStatus::Finishing,
+            EnginePhase::Trials { done, trials } => SimulationStatus::MonteCarlo { done, trials },
         }
     }
 }
@@ -1218,14 +1219,8 @@ fn initial_status_for_request(request: &SimulationRequest) -> SimulationStatus {
                 time: 0.0,
                 stop_time: tran.stop_time,
             },
-            AnalysisConfig::Ac(ac) => SimulationStatus::AcAnalysis {
-                freq: ac.start_freq,
-                stop_freq: ac.stop_freq,
-            },
-            AnalysisConfig::Noise(noise) => SimulationStatus::NoiseAnalysis {
-                freq: noise.start_freq,
-                stop_freq: noise.stop_freq,
-            },
+            AnalysisConfig::Ac(_) => SimulationStatus::AcAnalysis { solved: Some(0.0) },
+            AnalysisConfig::Noise(_) => SimulationStatus::NoiseAnalysis { solved: Some(0.0) },
             AnalysisConfig::PoleZero(_) => SimulationStatus::PoleZero,
             AnalysisConfig::Sensitivity(_) => SimulationStatus::Sensitivity,
         },
@@ -1243,117 +1238,53 @@ fn initial_status_for_spec(
             source: source_name.clone(),
             progress: 0.0,
         },
-        AnalysisSpec::Transient { stop_time, .. } => SimulationStatus::Transient {
+        AnalysisSpec::Transient { stop_time, .. }
+        | AnalysisSpec::Envelope { stop_time, .. }
+        | AnalysisSpec::TransientNoise { stop_time, .. } => SimulationStatus::Transient {
             time: 0.0,
             stop_time: *stop_time,
         },
-        AnalysisSpec::Ac {
-            start_freq,
-            stop_freq,
-            ..
-        }
-        | AnalysisSpec::Disto {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
-        AnalysisSpec::AcData { frequencies, .. } => SimulationStatus::AcAnalysis {
-            freq: frequencies.first().copied().unwrap_or(0.0),
-            stop_freq: frequencies.last().copied().unwrap_or(0.0),
-        },
-        AnalysisSpec::Noise {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::NoiseAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
+        // The engine reports the share of these it has solved.
+        AnalysisSpec::Ac { .. }
+        | AnalysisSpec::AcData { .. }
+        | AnalysisSpec::Disto { .. }
+        | AnalysisSpec::Stb { .. }
+        | AnalysisSpec::Hbstb { .. }
+        | AnalysisSpec::Pstb { .. }
+        | AnalysisSpec::SParameter { .. } => SimulationStatus::AcAnalysis { solved: Some(0.0) },
+        AnalysisSpec::Noise { .. } => SimulationStatus::NoiseAnalysis { solved: Some(0.0) },
         AnalysisSpec::Pss {
             fundamental_freq,
-            method,
-            num_harmonics,
+            method: rspice_simulation_contract::analysis_spec::PssMethod::Shooting,
             ..
-        } => match method {
-            rspice_simulation_contract::analysis_spec::PssMethod::Shooting => {
-                SimulationStatus::Transient {
-                    time: 0.0,
-                    stop_time: positive_period(*fundamental_freq),
-                }
-            }
-            rspice_simulation_contract::analysis_spec::PssMethod::HarmonicBalance => {
-                SimulationStatus::AcAnalysis {
-                    freq: *fundamental_freq,
-                    stop_freq: *fundamental_freq * (*num_harmonics).max(1) as f64,
-                }
-            }
+        } => SimulationStatus::Transient {
+            time: 0.0,
+            stop_time: positive_period(*fundamental_freq),
         },
-        // The spectrum reads a state that already converged, so its progress
-        // is a frequency sweep over the retained harmonics, not a solve. The
-        // fundamental is not known until the artifact is opened; report the
-        // harmonic index range instead of inventing a frequency.
-        AnalysisSpec::PssSpectrum { num_harmonics } => SimulationStatus::AcAnalysis {
-            freq: 1.0,
-            stop_freq: (*num_harmonics).max(1) as f64,
-        },
-        AnalysisSpec::HarmonicBalance { tones, .. } => SimulationStatus::AcAnalysis {
-            freq: tones.first().map(|tone| tone.frequency).unwrap_or(1.0),
-            stop_freq: tones
-                .iter()
-                .map(|tone| tone.frequency * tone.harmonics.max(1) as f64)
-                .fold(1.0, f64::max),
-        },
-        AnalysisSpec::Tf { .. } => SimulationStatus::DcOperatingPoint,
+        AnalysisSpec::Pss {
+            method: rspice_simulation_contract::analysis_spec::PssMethod::HarmonicBalance,
+            ..
+        }
+        | AnalysisSpec::PssSpectrum { .. }
+        | AnalysisSpec::HarmonicBalance { .. }
+        | AnalysisSpec::Pac
+        | AnalysisSpec::Hbac
+        | AnalysisSpec::Pxf
+        | AnalysisSpec::Fourier { .. }
+        | AnalysisSpec::Fft { .. }
+        | AnalysisSpec::Qpss { .. }
+        | AnalysisSpec::Hbsp { .. }
+        | AnalysisSpec::Psp { .. }
+        | AnalysisSpec::Qpac { .. }
+        | AnalysisSpec::Qpsp { .. }
+        | AnalysisSpec::Qpxf { .. }
+        | AnalysisSpec::AcMismatch { .. } => SimulationStatus::AcAnalysis { solved: None },
+        AnalysisSpec::Pnoise | AnalysisSpec::Hbnoise { .. } | AnalysisSpec::Qpnoise { .. } => {
+            SimulationStatus::NoiseAnalysis { solved: None }
+        }
         AnalysisSpec::Sensitivity { .. } => SimulationStatus::Sensitivity,
         AnalysisSpec::PoleZero { .. } => SimulationStatus::PoleZero,
-        AnalysisSpec::Pac | AnalysisSpec::Hbac => {
-            let pac = options.pac.as_ref().cloned().unwrap_or_default();
-            SimulationStatus::AcAnalysis {
-                freq: pac.start_freq,
-                stop_freq: pac.stop_freq,
-            }
-        }
-        AnalysisSpec::Pnoise => {
-            let pnoise = options.pnoise.as_ref().cloned().unwrap_or_default();
-            SimulationStatus::NoiseAnalysis {
-                freq: pnoise.start_freq,
-                stop_freq: pnoise.stop_freq,
-            }
-        }
-        AnalysisSpec::Pxf => {
-            let pxf = options.pxf.as_ref().cloned().unwrap_or_default();
-            SimulationStatus::AcAnalysis {
-                freq: pxf.start_freq,
-                stop_freq: pxf.stop_freq,
-            }
-        }
-        AnalysisSpec::Stb {
-            start_freq,
-            stop_freq,
-            ..
-        }
-        | AnalysisSpec::Hbstb {
-            start_freq,
-            stop_freq,
-            ..
-        }
-        | AnalysisSpec::Pstb {
-            start_freq,
-            stop_freq,
-            ..
-        }
-        | AnalysisSpec::SParameter {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
-        AnalysisSpec::MonteCarlo { .. } => SimulationStatus::PostProcessing,
+        AnalysisSpec::MonteCarlo { .. } => SimulationStatus::MonteCarlo { done: 0, trials: 0 },
         AnalysisSpec::Parametric => SimulationStatus::DcSweep {
             source: if options.temp.is_some() {
                 "TEMP".to_string()
@@ -1363,136 +1294,11 @@ fn initial_status_for_spec(
             progress: 0.0,
         },
         AnalysisSpec::Optimization { .. } => SimulationStatus::PostProcessing,
-        AnalysisSpec::Envelope { stop_time, .. } => SimulationStatus::Transient {
-            time: 0.0,
-            stop_time: *stop_time,
-        },
-        AnalysisSpec::Fourier {
-            fundamental_freq,
-            num_harmonics,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: *fundamental_freq,
-            stop_freq: *fundamental_freq * (*num_harmonics).max(1) as f64,
-        },
-        // The spectrum the transient already computed is selected, not solved.
-        // Its band is stated in bins, because the bin width depends on the
-        // record the engine actually retained and is only known once the
-        // artifact is open.
-        AnalysisSpec::Fft { request } => SimulationStatus::AcAnalysis {
-            freq: 0.0,
-            stop_freq: (request.points / 2) as f64,
-        },
-        AnalysisSpec::Qpss { tones, .. } => SimulationStatus::AcAnalysis {
-            freq: tones.first().map_or(0.0, |tone| tone.frequency),
-            stop_freq: tones.iter().map(|tone| tone.frequency).fold(0.0, f64::max),
-        },
-        AnalysisSpec::Hbsp {
-            start_freq,
-            stop_freq,
-            ..
+        // A mismatch solves one nominal operating point, then two more per
+        // statistical variable.
+        AnalysisSpec::Tf { .. } | AnalysisSpec::DcMismatch { .. } => {
+            SimulationStatus::DcOperatingPoint
         }
-        | AnalysisSpec::Psp {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
-        AnalysisSpec::Qpac {
-            start_freq,
-            stop_freq,
-            controls,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: controls
-                .explicit_offsets
-                .as_ref()
-                .and_then(|v| v.first().copied())
-                .unwrap_or(*start_freq),
-            stop_freq: controls
-                .explicit_offsets
-                .as_ref()
-                .and_then(|v| v.last().copied())
-                .unwrap_or(*stop_freq),
-        },
-        AnalysisSpec::Qpsp {
-            start_freq,
-            stop_freq,
-            controls,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: controls
-                .explicit_offsets
-                .as_ref()
-                .and_then(|v| v.first().copied())
-                .unwrap_or(*start_freq),
-            stop_freq: controls
-                .explicit_offsets
-                .as_ref()
-                .and_then(|v| v.last().copied())
-                .unwrap_or(*stop_freq),
-        },
-        AnalysisSpec::Qpxf {
-            start_freq,
-            stop_freq,
-            controls,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: controls
-                .explicit_frequencies
-                .as_ref()
-                .and_then(|v| v.first().copied())
-                .unwrap_or(*start_freq),
-            stop_freq: controls
-                .explicit_frequencies
-                .as_ref()
-                .and_then(|v| v.last().copied())
-                .unwrap_or(*stop_freq),
-        },
-        AnalysisSpec::Hbnoise {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::NoiseAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
-        AnalysisSpec::Qpnoise {
-            start_freq,
-            stop_freq,
-            controls,
-            ..
-        } => SimulationStatus::NoiseAnalysis {
-            freq: controls
-                .explicit_frequencies
-                .as_ref()
-                .and_then(|v| v.first().copied())
-                .unwrap_or(*start_freq),
-            stop_freq: controls
-                .explicit_frequencies
-                .as_ref()
-                .and_then(|v| v.last().copied())
-                .unwrap_or(*stop_freq),
-        },
-        AnalysisSpec::TransientNoise { stop_time, .. } => SimulationStatus::Transient {
-            time: 0.0,
-            stop_time: *stop_time,
-        },
-        // What it solves: one nominal operating point, then two more per
-        // statistical variable. `PostProcessing` described a kind that never
-        // reached a solver.
-        AnalysisSpec::DcMismatch { .. } => SimulationStatus::DcOperatingPoint,
-        // An operating point and an AC sweep per displaced design.
-        AnalysisSpec::AcMismatch {
-            start_freq,
-            stop_freq,
-            ..
-        } => SimulationStatus::AcAnalysis {
-            freq: *start_freq,
-            stop_freq: *stop_freq,
-        },
     }
 }
 
@@ -2425,10 +2231,7 @@ mod tests {
         )));
         assert_eq!(
             initial_status_for_request(&noise),
-            SimulationStatus::NoiseAnalysis {
-                freq: 12.0,
-                stop_freq: 34.0
-            }
+            SimulationStatus::NoiseAnalysis { solved: Some(0.0) }
         );
 
         let pole_zero = SimulationRequest::Config(Box::new(AnalysisConfig::PoleZero(
@@ -2459,7 +2262,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_status_uses_spec_execution_options_for_rf_analyses() {
+    fn an_analysis_that_reports_no_share_of_itself_starts_and_stays_without_one() {
         let tf = SimulationRequest::Spec {
             spec: Box::new(AnalysisSpec::Tf {
                 sweep: None,
@@ -2491,11 +2294,30 @@ mod tests {
         };
         assert_eq!(
             initial_status_for_request(&pnoise),
-            SimulationStatus::NoiseAnalysis {
-                freq: 3.0,
-                stop_freq: 30.0
-            }
+            SimulationStatus::NoiseAnalysis { solved: None }
         );
+        let observed = |request: &SimulationRequest| {
+            let mut progress = SimulationProgress::new();
+            progress.update_status(initial_status_for_request(request));
+            progress.observe_engine_fraction(0.5);
+            progress.status.progress()
+        };
+        assert_eq!(observed(&pnoise), None);
+        let ac = SimulationRequest::Spec {
+            spec: Box::new(AnalysisSpec::Ac {
+                start_freq: 1e3,
+                stop_freq: 1e9,
+                points_per_unit: 10,
+                sweep: rspice_simulation_contract::config::FrequencySweep::Decade,
+            }),
+            options: Box::new(SpecExecutionOptions::default()),
+        };
+        assert_eq!(
+            initial_status_for_request(&ac).progress(),
+            Some(0.0),
+            "nothing is solved at the start"
+        );
+        assert_eq!(observed(&ac), Some(0.5));
     }
 
     #[test]

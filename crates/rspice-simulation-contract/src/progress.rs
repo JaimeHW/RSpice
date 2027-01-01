@@ -32,11 +32,17 @@ pub enum SimulationStatus {
     /// Transient analysis in progress
     Transient { time: f64, stop_time: f64 },
 
-    /// AC analysis in progress
-    AcAnalysis { freq: f64, stop_freq: f64 },
+    /// A small-signal analysis over frequency in progress: the share of it
+    /// solved, 0 to 1, or `None` for one the engine reports no share of.
+    AcAnalysis { solved: Option<f32> },
 
-    /// Noise analysis in progress
-    NoiseAnalysis { freq: f64, stop_freq: f64 },
+    /// Noise analysis in progress, its share solved as for
+    /// [`Self::AcAnalysis`].
+    NoiseAnalysis { solved: Option<f32> },
+
+    /// A Monte Carlo study solved in one go, `done` of its `trials` trials
+    /// solved; no trials until it has read how many it draws.
+    MonteCarlo { done: usize, trials: usize },
 
     /// Pole-zero analysis
     PoleZero,
@@ -72,6 +78,7 @@ impl SimulationStatus {
             SimulationStatus::Transient { .. } => "Transient Analysis",
             SimulationStatus::AcAnalysis { .. } => "AC Analysis",
             SimulationStatus::NoiseAnalysis { .. } => "Noise Analysis",
+            SimulationStatus::MonteCarlo { .. } => "Monte Carlo",
             SimulationStatus::PoleZero => "Pole-Zero Analysis",
             SimulationStatus::Sensitivity => "Sensitivity Analysis",
             SimulationStatus::PostProcessing => "Post-Processing",
@@ -92,22 +99,10 @@ impl SimulationStatus {
                     None
                 }
             }
-            SimulationStatus::AcAnalysis { freq, stop_freq } => {
-                if *stop_freq > 0.0 && *freq > 0.0 {
-                    // Log scale progress
-                    let log_progress = freq.log10() / stop_freq.log10();
-                    Some(log_progress as f32)
-                } else {
-                    None
-                }
-            }
-            SimulationStatus::NoiseAnalysis { freq, stop_freq } => {
-                if *stop_freq > 0.0 && *freq > 0.0 {
-                    let log_progress = freq.log10() / stop_freq.log10();
-                    Some(log_progress as f32)
-                } else {
-                    None
-                }
+            SimulationStatus::AcAnalysis { solved }
+            | SimulationStatus::NoiseAnalysis { solved } => *solved,
+            SimulationStatus::MonteCarlo { done, trials } => {
+                (*trials > 0).then(|| (*done as f64 / *trials as f64) as f32)
             }
             // The analysis has run to its end; what is left is gathering its results.
             SimulationStatus::Finishing | SimulationStatus::Completed { .. } => Some(1.0),
@@ -126,8 +121,9 @@ pub enum WorkerProgressStatus {
     DcOperatingPoint,
     DcSweep { source: String, progress: f32 },
     Transient { time: f64, stop_time: f64 },
-    AcAnalysis { freq: f64, stop_freq: f64 },
-    NoiseAnalysis { freq: f64, stop_freq: f64 },
+    AcAnalysis { solved: Option<f32> },
+    NoiseAnalysis { solved: Option<f32> },
+    MonteCarlo { done: usize, trials: usize },
     PoleZero,
     Sensitivity,
     PostProcessing,
@@ -153,13 +149,11 @@ impl From<&SimulationStatus> for WorkerProgressStatus {
                 time: *time,
                 stop_time: *stop_time,
             },
-            SimulationStatus::AcAnalysis { freq, stop_freq } => Self::AcAnalysis {
-                freq: *freq,
-                stop_freq: *stop_freq,
-            },
-            SimulationStatus::NoiseAnalysis { freq, stop_freq } => Self::NoiseAnalysis {
-                freq: *freq,
-                stop_freq: *stop_freq,
+            SimulationStatus::AcAnalysis { solved } => Self::AcAnalysis { solved: *solved },
+            SimulationStatus::NoiseAnalysis { solved } => Self::NoiseAnalysis { solved: *solved },
+            SimulationStatus::MonteCarlo { done, trials } => Self::MonteCarlo {
+                done: *done,
+                trials: *trials,
             },
             SimulationStatus::PoleZero => Self::PoleZero,
             SimulationStatus::Sensitivity => Self::Sensitivity,
@@ -186,12 +180,9 @@ impl From<WorkerProgressStatus> for SimulationStatus {
             WorkerProgressStatus::Transient { time, stop_time } => {
                 Self::Transient { time, stop_time }
             }
-            WorkerProgressStatus::AcAnalysis { freq, stop_freq } => {
-                Self::AcAnalysis { freq, stop_freq }
-            }
-            WorkerProgressStatus::NoiseAnalysis { freq, stop_freq } => {
-                Self::NoiseAnalysis { freq, stop_freq }
-            }
+            WorkerProgressStatus::AcAnalysis { solved } => Self::AcAnalysis { solved },
+            WorkerProgressStatus::NoiseAnalysis { solved } => Self::NoiseAnalysis { solved },
+            WorkerProgressStatus::MonteCarlo { done, trials } => Self::MonteCarlo { done, trials },
             WorkerProgressStatus::PoleZero => Self::PoleZero,
             WorkerProgressStatus::Sensitivity => Self::Sensitivity,
             WorkerProgressStatus::PostProcessing => Self::PostProcessing,
