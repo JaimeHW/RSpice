@@ -2971,6 +2971,22 @@ pub(super) fn record_drawn_axes(
         .note_drawn_plots(viewer, [(0, DrawnPlot::of(response))]);
 }
 
+/// Record that `viewer`'s sheet drew no plot, so that nothing beside it
+/// speaks for one it drew before.
+pub(super) fn record_no_axes(results: &mut ResultsState, viewer: ResultViewer) {
+    let session = &mut results.session;
+    session.drawn_axes.remove(&viewer);
+    session.drawn_units.remove(&viewer);
+    session.note_drawn_plots(viewer, []);
+}
+
+/// Whether the active sheet has axes whose intervals can be shown and set. A
+/// sheet that says why it draws no plot has none.
+pub(crate) fn active_sheet_has_axes(state: ResultsReads<'_>) -> bool {
+    let session = &state.results.session;
+    viewer_uses_wave_stack(session.viewer) || session.drawn_axes.contains_key(&session.viewer)
+}
+
 /// The interval the active sheet's axis is showing, pinned or fitted.
 pub fn active_axis_range(
     state: ResultsReads<'_>,

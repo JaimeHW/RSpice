@@ -475,6 +475,9 @@ fn active_result_pane(
         }
         return;
     }
+    if !crate::workbench::documents::result_document::active_sheet_has_axes(state.results_reads()) {
+        return;
+    }
     // Explicit limits, each with its own fit. Comparing two runs on identical
     // axes, or holding a decade while a parameter sweeps, cannot be done by
     // dragging; the fields show the viewport, so no row restates it.

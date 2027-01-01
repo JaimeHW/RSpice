@@ -212,6 +212,8 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
                 .plot_view_mut(ResultViewer::Eye, 0)
                 .apply(&response.view);
         }
+    } else {
+        super::record_no_axes(state.results, ResultViewer::Eye);
     }
 }
 

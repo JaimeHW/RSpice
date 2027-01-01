@@ -425,6 +425,8 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     }
     if let Some(plot) = drawn.plot.as_ref() {
         super::record_drawn_axes(context.results, ResultViewer::Sweep, plot);
+    } else {
+        super::record_no_axes(context.results, ResultViewer::Sweep);
     }
     if let Some(plan) = &plan {
         select_point(context, &plan.table, drawn.selection);
