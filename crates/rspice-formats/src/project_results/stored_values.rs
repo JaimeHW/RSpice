@@ -13,6 +13,7 @@
 //! everywhere: it is in no segment, and holds as much as the event history beside it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
 use rspice_results::store_reader::{ColumnReference, SegmentDigest as Digest, writing_references};
 use rspice_results::waveform::{SampleChanges, SharedWaveformValues};
@@ -466,10 +467,23 @@ impl super::ProjectSimulationResultsData {
     }
 
     /// The runs whose results cannot be read, each with why: a kept segment gone from every
-    /// folder, or one a folder holds damaged. Every other run reads its samples.
-    pub fn runs_without_results(&self) -> Vec<(String, String)> {
+    /// folder, or one a folder holds damaged. Every other run reads its samples. A run that
+    /// misses nothing but files of `elsewhere`, which are known to be on another computer, is
+    /// left out.
+    pub fn runs_without_results(&self, elsewhere: &HashSet<String>) -> Vec<(String, String)> {
+        let is_elsewhere = |run: &super::ProjectSimulationRun| {
+            let mut missing = (run.stored_segments().into_iter())
+                .filter(|segment| segment.source.is_none())
+                .peekable();
+            missing.peek().is_some()
+                && missing.all(|segment| {
+                    let name = rspice_results::store_reader::kept_segment_name(&segment.digest);
+                    elsewhere.contains(&name)
+                })
+        };
         self.runs
             .iter()
+            .filter(|run| elsewhere.is_empty() || !is_elsewhere(run))
             .filter_map(|run| {
                 unread_reason(&run.analyses).map(|reason| (run.label.clone(), reason))
             })

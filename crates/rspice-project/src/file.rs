@@ -456,6 +456,21 @@ impl ProjectFile {
         })
     }
 
+    /// Say which results the project names and does not have, but for the files
+    /// of `elsewhere`, which are known to be on another computer.
+    pub fn warn_of_missing_results(&mut self, elsewhere: &HashSet<String>) {
+        let results = &self.simulation_results;
+        let warnings: Vec<String> = left_out_runs_warning(&results.runs.left_out)
+            .into_iter()
+            .chain(
+                rspice_formats::project_results::runs_without_results_warning(
+                    &results.runs_without_results(elsewhere),
+                ),
+            )
+            .collect();
+        self.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
+    }
+
     fn leave_out_own_refused_runs(&mut self) -> Vec<RefusedRun> {
         Self::leave_out_refused_runs(
             &mut self.simulation_results,
@@ -1718,16 +1733,7 @@ pub(crate) fn finish_decoding(
     project.validate()?;
     load_repairs.extend(project.validate_schematic_instance_masters());
     project.leave_out_own_refused_runs();
-    let mut warnings = Vec::new();
-    warnings.extend(left_out_runs_warning(
-        &project.simulation_results.runs.left_out,
-    ));
-    warnings.extend(
-        rspice_formats::project_results::runs_without_results_warning(
-            &project.simulation_results.runs_without_results(),
-        ),
-    );
-    project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
+    project.warn_of_missing_results(&HashSet::new());
     load_repairs.extend(project.clear_reference_runs_that_cannot_stand());
     project.load_repairs = load_repairs;
     match source_path {

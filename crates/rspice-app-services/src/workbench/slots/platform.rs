@@ -104,6 +104,10 @@ pub struct PlatformState {
     /// The first checks of kept segments a project open or a save left to run beside them.
     #[cfg(not(target_arch = "wasm32"))]
     pub segment_checks: Vec<crate::io::result_segments::SegmentCheck>,
+    /// The files with results that projects here name and that only another
+    /// computer has. A project that misses nothing else says nothing of it.
+    /// Transient.
+    pub results_elsewhere: std::collections::HashSet<String>,
     /// A pack of the project with its results being written, or one being opened.
     #[cfg(not(target_arch = "wasm32"))]
     pub project_pack: Option<crate::io::project_pack::ProjectPackJob>,
@@ -162,6 +166,7 @@ impl Default for PlatformState {
             results_writes: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             segment_checks: Vec::new(),
+            results_elsewhere: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             project_pack: None,
         }
