@@ -1,99 +1,74 @@
 # rspice-formats
 
-Portable engineering-data codecs for the RSpice application: bounded decoders
-for waveform, digital and tabular result files, encoders for retained
-results, the native RSpice result and dataset bundles, and the
-versioned result history a project file persists. Codecs over retained
-results or the engine, and those with large third-party dependencies (Arrow and
-Parquet, HDF5, FST), sit behind their own features, so a consumer links
-only the codecs it uses. Without optional features, and with only
-`native-bundle`, the crate reaches no simulator package;
-`tools/ci/check_app_crate_dependencies.py` checks those two builds,
-allows the crate only `rspice-vocabulary`, `rspice-results` and
-`rspice-model-library` among the application crates, and refuses egui,
-eframe, winit, wgpu and rfd in its closure.
+Read and write engineering data for the application and CLI. Use this crate
+for file encodings, [rspice-results](../rspice-results) for waveform
+calculations and [rspice-output](../rspice-output) to publish files.
 
-## What's in here
+## Import a waveform
 
-| Module | Contents |
-| :--- | :--- |
-| `waveform_io` | `WaveformDataset` and `WaveformWriter` for CSV, TSV and Touchstone text; the bounded Touchstone v1/v2 reader. With `result-waveform`, `waveform_io::result` projects selected retained waveforms into export datasets |
-| `delimited`, `csv_sheet` | Strict CSV/TSV waveform decoding with canonical engineering units; bounded CSV text sheets that keep physical source-line identities |
-| `psf` | PSF ASCII declarations and finite numeric columns |
-| `spice_raw` | Waveform interpretation over `rspice-core`'s bounded SPICE RAW reader |
-| `matlab` | A MAT-file Level 5 writer built to MathWorks' published layout, and a bounded Level 5 reader. MATLAB 7.3 files are HDF5 and are read by `hdf5` |
-| `numpy` | NPY encoding of real and complex arrays, NPZ archives, and bounded NPY decoding |
-| `hdf5` | HDF5 and MATLAB 7.3 decoding; with `result-hdf5`, HDF5 export through the writer `rspice-core` shares with the CLI |
-| `columnar` | Arrow IPC and Parquet decoding of numeric results |
-| `fst`, `digital`, `vcd` | Bounded FST framing and event decoding; VCD and FST import into retained event evidence with a sampled projection; VCD encoding of retained digital and real events through the projection and writer the CLI also uses |
-| `numeric` | Decoded numeric columns, nullable samples, and exact integer-to-`f64` conversion bounded by `MAX_EXACT_F64_INTEGER` |
-| `table` | CSV field escaping, typed-result CSV to TSV conversion, and the merger of labelled CSV tables |
-| `result_csv` | CSV and exact text encoders over selected retained records: typed results, spectra, histograms, eye measurements, specifications, optimization, correlation, network matrices, and noise and operating-point reports |
-| `result_import` | `identify_result_import_format`: identification by extension and file signature, refusing an extension the signature contradicts |
-| `native_bundle`, `zip` | The native result and dataset bundles; deterministic stored ZIP32 encoding |
-| `monte_carlo_checkpoint` | Bounded portable Monte Carlo checkpoint files |
-| `project_results` | `ProjectSimulationResults`: the retained run history, provenance and executed decks a project file persists, versioned by the private `PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION`, with a separate validator for each earlier schema so an older file is checked against the fields it actually sealed |
+Select a decoder for the expected format and bound the source size before
+reading it. Some readers also accept limits on decoded samples or expanded
+archive contents. For example, read a one-port network and export its
+samples as CSV without enabling any features.
 
-## Boundaries
+```rust
+use rspice_formats::{WaveformFormat, WaveformWriter, read_touchstone_bytes_with_limit};
 
-- Retained result values and their validation belong to
-  [`rspice-results`](../rspice-results).
-- The project file that embeds `project_results` belongs to
-  [`rspice-project`](../rspice-project).
-- The engine's RAW reader and HDF5 writer belong to
-  [`rspice-core`](../rspice-core); this crate interprets and projects through
-  them.
-- Filenames, view selection and publication belong to
-  [`rspice-app`](../rspice-app).
+let data = b"# Hz S RI R 50\n1000000 0.1 0\n2000000 0.2 0\n";
+let network = read_touchstone_bytes_with_limit("load.s1p", data, 1000).unwrap();
+let csv = WaveformWriter::new(WaveformFormat::Csv)
+    .write_text(&network)
+    .unwrap();
+assert!(csv.starts_with("frequency,S11_RE,S11_IM\n"));
+```
 
-## Entry points
+The [Touchstone reader](src/waveform_io/touchstone_reader.rs) accepts v1
+and v2 S-parameters up to 64 ports and rejects mixed-mode data. CSV and TSV
+export require identical sample coordinates. Export traces sampled on
+different grids separately.
 
-- `result_import::identify_result_import_format(source_name, bytes)`, then the
-  matching decoder: `delimited::decode_delimited_waveforms`,
-  `psf::decode_psf_ascii`, `spice_raw::decode_spice_raw`, `hdf5::decode_hdf5`,
-  `columnar::decode_parquet`, `digital::decode_vcd` or
-  `native_bundle::decode_native_bundle`. Every decoder takes explicit limits.
-- `read_touchstone_bytes`, and
-  `WaveformWriter::new(format).write_text(&dataset)`.
-- `native_bundle::encode_native_bundle(kind, &dataset, max_bytes)`.
-- `project_results::ProjectSimulationResults` for retained history.
+## Choose features
 
-## File contracts
+The default build also reads delimited tables, PSF ASCII, HSPICE waveforms
+and measurement tables, MATLAB v4 and v5, and NumPy NPY and NPZ files.
+Enable the following [Cargo features](Cargo.toml) as needed.
 
-| Element | Contract |
-| :--- | :--- |
-| Native bundle container | A ZIP holding `manifest.json` and `dataset.json`, written stored and deterministic. Reading refuses duplicate, directory, absolute and parent-relative members and bounds member count and expanded size by `NativeBundleReadLimits` |
-| Native bundle kinds | `NativeBundleKind::Result`: `.rspiceresult`, `application/vnd.rspice.result+zip`, manifest schema `rspice-result-bundle/1`. `NativeBundleKind::Dataset`: `.rspicedata`, `application/vnd.rspice.dataset+zip`, `rspice-dataset-bundle/1` |
-| Native bundle manifest | `schema`, `dataset_member` (always `dataset.json`) and `dataset_sha256`, the hex SHA-256 of the exact `dataset.json` bytes |
-| Native bundle dataset | `rspice-waveform-dataset/1`; `/2` when the coordinate carries a unit; `/3` when any sample is unavailable. One analysis domain, a named coordinate and real or complex signals of the coordinate's length |
-| Monte Carlo checkpoint | JSON with `format` `rspice.monte-carlo-checkpoint`, `version` 1 and the checkpoint evidence; unknown fields are refused and input is bounded by `monte_carlo_checkpoint::size_limit` |
+| Task | Features |
+| --- | --- |
+| Read SPICE RAW or QSPICE QRAW | `spice-raw` |
+| Read HDF5 or MATLAB v7.3 | `hdf5` |
+| Read Arrow IPC or Parquet | `columnar` |
+| Import VCD events or export retained events | `result-digital` for import, `result-vcd` for export |
+| Import FST events into retained results | `result-digital` and `fst` |
+| Identify an import by extension and signature with [`identify_result_import_format`](src/result_import.rs) | `result-waveform` and `fst` |
+| Export retained results | `result-csv` for reports, `result-waveform` for waveforms, `result-hdf5` for HDF5 |
+| Save or restore [project history](src/project_results.rs) with [rspice-project](../rspice-project) | `project-results` |
 
-## Feature flags
+## Native bundles
 
-| Flag | Effect |
-| :--- | :--- |
-| `project-results` | Builds `project_results`, pulling in `rspice-results`, `rspice-core`, `rspice-design-model`, `rspice-model-library` and `rspice-vocabulary`. Enabled by `rspice-project`, `rspice-hardcopy`, `rspice-cli` and `rspice-app` |
-| `result-validation-observation` | Implies `project-results` and exposes `project_results::RESULT_VALIDATIONS`, a per-thread count of result validations. Enabled by `rspice-app`'s dev-dependency |
-| `result-csv` | Builds `result_csv` |
-| `result-digital` | Builds `digital` |
-| `result-vcd` | Builds `vcd` |
-| `result-waveform` | Builds the retained-waveform projections in `waveform_io`, `matlab`, `numpy` and `native_bundle`; with `fst` also builds `result_import` |
-| `result-hdf5` | Implies `hdf5` and `result-waveform`, and adds HDF5 export through `rspice-core` |
-| `native-bundle` | Builds `native_bundle` |
-| `monte-carlo-checkpoint` | Builds `monte_carlo_checkpoint` |
-| `columnar` | Builds `columnar` (Arrow and Parquet) |
-| `fst` | Adds FST decoding to `fst` and `digital` |
-| `hdf5` | Builds `hdf5` decoding |
-| `spice-raw` | Builds `spice_raw` |
+Enable `native-bundle` to exchange waveform data as `.rspiceresult` or
+`.rspicedata`. Both ZIP formats contain `manifest.json` and `dataset.json`.
+The manifest identifies the bundle kind and records the SHA-256 digest of
+each dataset. A family can contain additional datasets in sweep or trial
+order.
 
-## Testing
+- [`encode_native_bundle(kind, &dataset, max_bytes)`](src/native_bundle/writer.rs)
+  selects the dataset schema. Version 1 stores real or complex signals on a
+  shared coordinate. Version 2 adds a coordinate unit, version 3 supports
+  missing samples and version 4 preserves a `.STEP` point or Monte Carlo
+  trial identity.
+- [`read_native_bundle(bytes, kind, limits)`](src/native_bundle/reader.rs)
+  returns the first dataset, its member identity, any further family members
+  and the names of unread archive entries. `decode_native_bundle` returns
+  only the first dataset. Supply `NativeBundleReadLimits` to bound archive
+  expansion and numeric data.
 
-```bash
-cargo test -p rspice-formats --all-features
+## Tests
 
-# CI also tests the codec features one at a time, which catches a codec that
-# compiles only alongside another flag
-cargo test -p rspice-formats --no-default-features --features result-digital,fst --lib
+```sh
+cargo test --locked -p rspice-formats
+cargo test --locked -p rspice-formats --features result-digital,fst --lib
+cargo test --locked -p rspice-formats --all-features
 ```
 
 Licensed under the [RSpice License](../../LICENSE).

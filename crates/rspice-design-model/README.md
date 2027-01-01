@@ -1,48 +1,50 @@
 # rspice-design-model
 
-The durable design-management model and the Library/Cell/View, port, bus and symbol-pin vocabulary the rest
-of the design stack shares. It is data and rules over data, with no rendering
-and no engine, and it depends on no other RSpice crate, so the design,
-project, hardcopy, simulation and application crates share one definition
-without depending on each other.
-
-## What's in here
-
-| Module | Contents |
-| :--- | :--- |
-| `primitives` | Leaf value types: `ContentDigest`, `ConfigurationSetId`, `Point`, `SchematicPageSize`, `SchematicPageOrientation` |
-| `cell_view` | `CellViewRef`, the Library/Cell/View document identity, the name-segment rule, and the default `user` library, `top` cell and `schematic` view names |
-| `port` | `PortSpec` and `PortDirection`, the interface-port identity symbols and port lists read |
-| `bus` | `BusDeclaration`, `BusSlice`, the bounded bus-name parser, `declared_vector` and `declared_width` |
-| `symbol_geometry` | `SymbolShape`, symbol text size, alignment and placement, and `symbol_text_bounds` |
-| `symbol_pin` | `SymbolElectricalType`, `SymbolPinSide` and `SymbolPinStyle`, shared by authored and model-bound symbols |
-| `design_management` | `DesignManagementCatalog`: schematic sheet catalogs and cross-sheet ports, drawing-sheet formats and lettering metrics, and hierarchy audit receipts. Mutations validate a cloned candidate before committing, and each persisted structure carries its own schema version and explicit `MAX_*` bounds |
-| `sheet_authoring` | `custom_format` and `validate_dimensions`: a custom drawing-sheet format derived from a `StartingFrame`, which decides margins, border and title block |
-
-## Boundaries
-
-- Schematic documents, connectivity, hierarchy resolution and configuration
-  sets belong to [`rspice-design`](../rspice-design).
-- The drawing-sheet editing surfaces belong to
-  [`rspice-app`](../rspice-app); printed and exported sheets are rendered by
-  [`rspice-hardcopy`](../rspice-hardcopy).
-- Several crates re-export these types under their own paths (the `product`
-  module of `rspice-vocabulary` re-exports `ContentDigest`); the definitions
-  are here.
+Shared types and validation rules for cell views, buses, ports, symbols,
+stimuli and drawing sheets. This crate has no dependencies on other RSpice
+crates.
 
 ## Entry points
 
-- `CellViewRef::new(library, cell, view)` for a document identity.
-- `DesignManagementCatalog::validate` and `semantic_digest`;
-  `publish_reviewed_candidate` with the expected revision for a reviewed
-  whole-catalog transaction.
-- `BusDeclaration::parse` for a declared bus name.
-- `custom_format(width_um, height_um, frame)` for a custom sheet.
+- **Cell views.** `cell_view::CellViewRef::default_top()` identifies
+  `user/top/schematic`. When building a reference with `CellViewRef::new`,
+  call `validate_cell_view_name_segment` on each user-supplied name. Each
+  must contain at least one character and use only letters, numbers or
+  underscores.
+- **Buses and ports.** `bus::BusDeclaration::parse("DATA[7:0]")` preserves
+  bit order. Declarations also accept `DATA<7:0>` and require at least two
+  members with indices from 0 through 4095. Use `BusSlice` for a single
+  member or range and `port::PortSpec` for a port's direction and width.
+- **Symbols.** `symbol_geometry` defines shapes, text placement and bounds.
+  `symbol_pin` defines electrical types, sides and pin styles.
+- **Stimuli.** A `stimulus::StimulusId` survives a rename. Duplicating a
+  stimulus gives it a new ID. `TestbenchSource` identifies a source by
+  cell view and component ID for a per-test `StimulusChoice`.
+
+## Drawing sheets
+
+`DesignManagementCatalog` tracks sheets, cross-sheet ports, drawing formats
+and annotations. `publish_reviewed_candidate` checks the expected revision
+and validates the proposed catalog before applying it. Presentation changes
+are saved even when they leave `semantic_digest` unchanged.
+
+`custom_format(width_um, height_um, frame)` takes dimensions in micrometres.
+Each edge must be between 50.8 and 2540 mm, with an aspect ratio of at most
+20:1. `StartingFrame` controls margins, border and title block.
+
+## Boundaries
+
+[`rspice-design`](../rspice-design) owns schematic documents and resolves
+hierarchy. [`rspice-app-sheets`](../rspice-app-sheets) provides the sheet
+editor and [`rspice-hardcopy`](../rspice-hardcopy) renders the sheets.
 
 ## Testing
 
+Dependent tests can enable `work-observation` for edit counters and
+`test-support` for test constructors.
+
 ```bash
-cargo test -p rspice-design-model
+cargo test --locked -p rspice-design-model
 ```
 
 Licensed under the [RSpice License](../../LICENSE).

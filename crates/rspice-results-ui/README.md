@@ -1,75 +1,48 @@
 # rspice-results-ui
 
-The egui result viewers and the display sessions behind them: waveform
-stacks, tables and readouts, the frequency-domain, spectrum, RF, statistical,
-digital and verification viewers, and the result-document forms.
-A session owns derived display caches and viewer preferences only. The host
-selects the retained source, decides whether it is current, and coordinates
-simulation, persistence and navigation; measurements, transforms and
-statistics keep their owners in `rspice-results` and `rspice-core`. The crate
-stands apart so that boundary can be enforced:
-`tools/ci/check_app_crate_dependencies.py` allows it only `rspice-vocabulary`,
-`rspice-results` and `rspice-ui-kit` among the application crates, and
-refuses `rspice-app`, `rspice-project`, `rspice-project-contract`,
-`rspice-simulation`, `rspice-worker`, eframe, winit, wgpu and rfd in its
-closure.
+The egui viewers display simulation results as waveforms, tables, spectra,
+RF charts and statistical plots. The [Results workspace](../rspice-app-results)
+selects the run and dataset, checks whether they are current and saves
+document edits.
 
-## What's in here
+## Viewer state
 
-| Module | Contents |
-| :--- | :--- |
-| `session` | `ResultViewerState`: the device-local viewer state (active viewer, per-document page and pane selection, cursor, marker and plot tools, per-sheet controls); it is not part of any result document |
-| `selection` | Stable selection keys over exact retained result identities |
-| `waves` | `StripModel` and `build_models`: the waveform projection that plots, tables and readouts share; the waveform stack, unit panes, cursor readouts, markers, expression editor and projection cache |
-| `waveform`, `derived` | Display choices and bounded drawing caches over retained waveform samples; derived display columns and window statistics |
-| `chrome`, `strip`, `presentation` | Results tab strips, viewer picker, instrument controls and export menu; the strip header every plot wears; shared plot navigation, readout cards and notes |
-| `table`, `virtual_rows` | The retained samples of one analysis as rows, and viewport-bounded row plans for the evidence tables |
-| `operational`, `manifest` | Operational status over host-classified evidence; dataset manifest tables and provenance readouts |
-| `create_document`, `document_dialogs` | The New result document form; the forms opened over a result document (add pane, compare, family, measurement, properties) |
-| `bode`, `nyquist`, `pole_zero`, `transfer_function` | Frequency-response, Nyquist, pole-zero and transfer-function viewers and inspectors |
-| `fft`, `harmonic_balance`, `phase_noise`, `noise_contrib`, `qpnoise` | The FFT viewer; retained coefficient spectra for HB, Fourier, recorded FFT and QPSS; phase noise; noise contributors and noise figure; QPNOISE integrals and rankings |
-| `smith_chart`, `polar`, `network_matrix` | Smith chart and polar views of retained S-parameter and complex responses; network-matrix cells |
-| `eye_diagram`, `events` | Eye diagrams over `rspice-core` waveform folding and `rspice-results` mask compliance; digital and real event tables and bus controls |
-| `histogram`, `scatter`, `box_violin`, `sensitivity`, `optimization` | Monte Carlo histograms, scatter correlation with trial brushing, and box and violin plots against requirements; sensitivity and mismatch contribution sheets; optimization convergence |
-| `op_inspector`, `soa` | The operating-point sheet; SOA rule projections and stress history |
-
-## Boundaries
-
-- Result data, calculations, and the visualization documents belong to
-  [`rspice-results`](../rspice-results).
-- Binding viewers to the project's run and dataset selection and committing
-  result-document edits belong to [`rspice-app`](../rspice-app), in
-  `workbench/documents/result_document/`.
-- Plot painting primitives, design tokens and `CommandForm` belong to
-  [`rspice-ui-kit`](../rspice-ui-kit).
+[`ResultViewerState`](src/session.rs) keeps the active viewer, selected
+page and pane, cursor tools and other local display choices. Page and pane
+selection use document identities so switching documents preserves the
+reader's place.
 
 ## Entry points
 
-- `session::ResultViewerState`, the viewer state a host keeps per results
-  surface.
-- `waves::build_models` for the `StripModel`s of the displayed runs, with
-  `waves::cache::ModelsCache` to bound rebuilds.
-- Per-viewer state the host keeps, such as `fft::FftState`,
-  `bode::BodePlotState`, `nyquist::NyquistState`,
-  `smith_chart::SmithChartState` and `histogram::HistogramState`.
-- A viewer's `show`, which paints the document well, and its `right_panel`,
-  which paints the inspector: `fft::view`, `nyquist::view`,
-  `smith_chart::view`, `histogram::view`, `eye_diagram::view` and
-  `op_inspector`.
-- `chrome::viewer_tab` for the viewer strip.
-- `create_document::show` with a `CreateDocumentHost`, which returns a create
-  request the host revalidates and commits.
+- For waveform plots, tables and readouts, [`waves::build_models`](src/waves/projection.rs)
+  produces `StripModel` values for the selected runs. Reuse
+  [`ModelsCache`](src/waves/cache.rs) across frames and invalidate it
+  when the source changes. See the
+  [workspace integration](../rspice-app-results/src/workbench/documents/result_document/waves/model_cache.rs).
+- To add a viewer with an inspector, see `show` and `right_panel` in the
+  [Smith chart](src/smith_chart/view.rs) or [FFT viewer](src/fft/view.rs).
+- To create a result document, pass a `CreateResultDocumentDialogState`
+  draft and `CreateDocumentChoices` to [`create_document::show`](src/create_document.rs).
+  It returns a `DialogChoice`. The [host](../rspice-app-results/src/workbench/documents/result_document/create_document.rs)
+  checks that the selected run, analysis and signals still exist before saving.
+
+## Boundaries
+
+Keep source data, calculations and saved visualization documents in
+[rspice-results](../rspice-results). Use [rspice-ui-kit](../rspice-ui-kit)
+for shared plot drawing and controls. Display labels can use the spelling
+from a schematic, but selections and requests must keep the result's
+original signal names.
 
 ## Feature flags
 
-| Flag | Effect |
-| :--- | :--- |
-| `test-support` | Exposes viewer fixtures and cache observations to integration tests outside this crate. `rspice-app` enables it as a dev-dependency |
+`test-support` exposes viewer fixtures and cache counters for integration
+tests and enables the test helpers in `rspice-results`.
 
 ## Testing
 
 ```bash
-cargo test -p rspice-results-ui
+cargo test --locked -p rspice-results-ui
 ```
 
 Licensed under the [RSpice License](../../LICENSE).

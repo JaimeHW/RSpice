@@ -1,17 +1,54 @@
 # Verilog-A follow-up gate
 
-Run these commands from the checkout root with Python 3.10 or newer and the workspace Rust toolchain. The runner builds and executes host binaries. Use an x86-64 or AArch64 native JIT host and leave `CARGO_BUILD_TARGET` unset. The Wasmi tests execute emitted WebAssembly on that host. They run both the automatic plan and forced postfix plan for each key.
+From the repository root, check the registered cases with Python 3.10 or
+newer. This step runs without building the simulator.
 
 ```sh
 python3 tools/ci/veriloga_audit.py --followup inventory
-python3 tools/ci/veriloga_audit.py --followup smoke
-python3 tools/ci/veriloga_audit.py --followup full --followup-out target/followup-report
-python3 tools/ci/veriloga_audit.py --dec16 target/followup-report/dec16-cli.tsv target/followup-report/dec16-vm.tsv target/followup-report/dec16-native.tsv
 ```
 
-* Inventory verifies the 36 original cases, the original December 16 registrations, the 1,241 follow-up keys and the negative harness tests. The reference fingerprints cover the generator sources and every suite, route, name, task, measurement, analysis, unit and tolerance. Only change `reference.json` in a reviewed change to the fixtures or reference contract.
-* Smoke also runs 17 native cases. It builds the existing core integration test binary if needed.
-* Full builds debug workers under separate `target/followup-build` directories. Start with a clean checkout or an empty `CARGO_TARGET_DIR` for clean-build evidence. Each run starts with a fresh model cache per route. The second pass invokes Cargo again and reuses only that run's cache. All worker hashes and observed values must remain identical.
-* Before tagging, run `python3 tools/ci/veriloga_audit.py --followup release` in a clean checkout. This optimizes the test binaries and the CLI. To qualify an already built CLI, add `--followup-cli path/to/rspice`. The `principal` mode checks just the 43 main cases with a release CLI. Both modes check the CLI's target, profile and commit.
+The inventory checks the compiler's capability versions, 36 baseline cases,
+the December 16 registrations, 1,241 follow-up keys and the harness's
+negative tests. [reference.json](reference.json) pins the generators, keys,
+measurements, units and tolerances. Update it only when those inputs change.
 
-The output directory must be new. Omit `--followup-out` to generate a unique path. Worker JSON records the revision, toolchain, command, build features, binary digest and cache state. Sample JSON records actual backends and data. Each key is `suite/route/name`, split at just the first two slashes. The runner checks the raw measurements against analytical references before producing the prior replay TSVs. AC vectors contain real then imaginary components at 1 Hz and 10 Hz. The dynamic suite reports DC followed by the complex 1 Hz response. Coupled and CLI current probes retain the load sign defined by each fixture. The matrix reference uses independent dense elimination in the core test target. There are no expected failures.
+## Run simulations
+
+Use the workspace Rust toolchain on an x86-64 or AArch64 host with native
+JIT support. Leave `CARGO_BUILD_TARGET` unset. The Wasmi tests execute
+WebAssembly on the host with both automatic and forced postfix plans.
+
+| `--followup` mode | What runs |
+| --- | --- |
+| `smoke` | 17 native cases using the core integration test binary |
+| `principal` | 43 main cases using a release CLI |
+| `full` | All cases using debug builds of the CLI, VM, native JIT and Wasmi workers |
+| `release` | All cases using optimized builds. Requires a clean checkout. |
+
+```sh
+python3 tools/ci/veriloga_audit.py --followup smoke
+python3 tools/ci/veriloga_audit.py --followup full --followup-out target/followup-report
+```
+
+Choose a new output directory or omit `--followup-out` for a unique path.
+For `principal` and `release`, supply an existing CLI with
+`--followup-cli /path/to/rspice` or let Cargo build it. The CLI's target,
+profile and commit must match the run.
+
+## Read the results
+
+`full` and `release` run twice. Each worker starts with a fresh model cache
+and reuses it on the second pass. Worker hashes and observations must
+match across passes. Check `*-workers.json` for build details and
+`*-samples.json` for measured values. Keys use `suite/route/name`, where
+the name itself may contain slashes.
+
+Both modes validate the December 16 results. You can also recheck the
+exported tables without rebuilding.
+
+```sh
+python3 tools/ci/veriloga_audit.py --dec16 \
+  target/followup-report/dec16-cli.tsv \
+  target/followup-report/dec16-vm.tsv \
+  target/followup-report/dec16-native.tsv
+```

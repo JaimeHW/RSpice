@@ -1,61 +1,39 @@
 # rspice-matrix
 
-Sparse matrix storage and factorization for RSpice: a frozen CSC topology with
-O(1) stamping handles, a KLU-class real LU, faer-backed complex and fallback
-LU, the dense eigensolve the periodic analyses share, and a dense QR for the
-rational fits. It is a crate of its
-own, depending on no other RSpice crate, because the generated Verilog-A
-models stamp into these same matrices through `rspice-veriloga-runtime`: were
-the types inside `rspice-core`, every generated model would have to be a
-source module of the engine rather than an artifact compiled once. The
-KLU-class kernel is written in Rust and does not link or wrap the SuiteSparse
-KLU C library.
+This crate supplies the sparse matrices and solvers shared by `rspice-core`
+and generated Verilog-A models. It stores entries in compressed sparse
+column (CSC) order. Build the sparsity pattern once, then update the values
+at each Newton iteration or frequency point.
 
-## What's in here
+## Matrices and solvers
 
-- **`sparse`**: `StaticMatrix` (real, frozen pattern), `ComplexMatrix` (the
-  same structure with complex values, for the AC-family analyses),
-  `TripletMatrix` for accumulating stamps, the `CscIndex`/`CscPatternToken`
-  stamp handles, componentwise backward-error certification, explicit dense
-  and extended-precision fallback solves, and `SparseLuSolver`, which keeps the
-  pattern and analysis of the last matrix it solved until the pattern changes.
-- **`klu`**: `KluSolver`, with maximum structural matching, block-triangular form
-  and AMD fill reduction inside each irreducible block, computed once per
-  pattern; Gilbert-Peierls LU with diagonal-preference threshold pivoting
-  confined to each block; allocation-free values-only refactorization on the
-  stored pivots; and triangular solves, transposed and batched included.
-- **`dense_eigen`**: `qualified_dense_eigenspectrum`, a complete dense
-  eigenspectrum with a per-eigenpair residual check. It lives here so faer's
-  generic eigen code compiles in a package the workspace optimizes in its
-  development and test profiles.
-- **`dense_qr`**: `HouseholderQr`, a dense QR factorization by blocks of
-  columns, kept as its reflectors so further columns can be brought to it.
-- **Crate root**: `SolverOptions` and its policy enums
-  (`RealSolverBackend`, `NumericFactorizationPolicy`, the circuit-LU
-  orientation, scaling and robustness selectors), and `SolverError`.
+- `StaticMatrix` and `ComplexMatrix` store real and complex systems with a
+  fixed sparsity pattern. `TripletMatrix` accumulates entries before assembly.
+- `KluSolver` implements circuit LU in Rust. It uses structural matching,
+  block-triangular decomposition and approximate minimum degree ordering
+  within blocks. Numeric refactorization can reuse the pivot sequence.
+  The crate has no dependency on the SuiteSparse KLU C library.
+- `qualified_dense_eigenspectrum` checks residuals for each eigenpair in a
+  dense eigensolve. `HouseholderQr` retains reflectors for rational fitting
+  in blocks of columns.
 
 ## Boundaries
 
-- The Newton loop, damping and convergence aids that drive these solves belong
-  to `rspice-core`, whose `solver` module re-exports the matrix and solver
-  types.
-- Generated Verilog-A stamps reach these matrices through the stampers in
-  `rspice-veriloga-runtime`.
+`rspice-core` controls the Newton loop, damping and convergence tests.
+`rspice-veriloga-runtime` exposes stampers for generated models. Both
+use the same matrix types.
 
 ## Entry points
 
-- `StaticMatrix::from_triplets_with_options`: freeze a topology under an
-  explicit `SolverOptions`. `StaticMatrix::from_triplets` reads
-  `SolverOptions::from_env()` instead (`RSPICE_SOLVER`, `RSPICE_PIVREL`,
-  `RSPICE_PIVTOL`); pass options explicitly so the process environment
-  cannot change numeric policy.
-- `StaticMatrix::get_index` and `stamp_direct`: resolve a stamp location once,
-  then accumulate into it with no search.
-- `StaticMatrix::solve_into`: solve into a caller-owned vector, reusing it and
-  the internal workspaces after warm-up.
-- `ComplexMatrix::from_real_structure`: the complex twin of a real topology.
-- `StaticMatrixSolverCheckpoint`: the retained factor state a transient
-  checkpoint carries, so a resumed run continues on the same factors.
+Use `StaticMatrix::from_triplets_with_options` for explicit solver settings.
+`StaticMatrix::from_triplets` reads `RSPICE_SOLVER`, `RSPICE_PIVREL` and
+`RSPICE_PIVTOL` through `SolverOptions::from_env()`. `SolverOptions::default()`
+is independent of the environment.
+
+Use `get_index` for positions that receive repeated contributions.
+`stamp_direct` adds a value to that position in constant time. An index
+belongs to its matrix pattern. A stamp outside the pattern or with a
+foreign index causes an error at the solve boundary.
 
 ```rust
 use rspice_matrix::{RealSolverBackend, SolverOptions, StaticMatrix};
@@ -85,48 +63,50 @@ matrix.add(1, 1, 3.0);
 
 let mut solution = Vec::new();
 matrix.solve_into(&[1.0, 2.0], &mut solution)?;
+assert!((solution[0] - 5.0 / 11.0).abs() < 1e-12);
+assert!((solution[1] - 9.0 / 11.0).abs() < 1e-12);
 # Ok::<(), rspice_matrix::SolverError>(())
 ```
 
-`SolverOptions::default()` is deterministic and selects
-`RealSolverBackend::Auto`: the KLU-class kernel. Under the default robustness
-policy, a circuit-LU solve that cannot certify its result falls back to
-equilibrated faer, except a Newton iteration's (below). A complex
-factorization is reused until the matrix's values are next written, so a noise
-analysis solving many right-hand sides factors once.
+### Solver selection and reuse
 
-A successful sparse solve satisfies a scale-invariant componentwise
-backward-error bound; a finite but inaccurate candidate is refined or
-rejected. `solve_newton_into` is the one exception: after refinement, and one
-re-pivot when reused pivots show damaging growth, it returns such a candidate
-to the Newton iteration, whose convergence and residual tests judge it, and
-counts it in `newton_certificate_misses`. A Jacobian that the ordinary column
-order cannot factor on pivots near the diagonal, and those after it until their
-pivots settle, are factored in an order whose fill is bounded for any pivots.
-Finiteness is checked again at every solve boundary, including after unchecked
-hot-path stamping, and a `CscIndex` from another topology is refused rather
-than written.
+`RealSolverBackend::Auto` and `Klu` start with circuit LU.
+`ComplexMatrix::from_real_structure` inherits the real matrix's options
+and pattern, with values initially zero. By default, complex solves use
+circuit LU on an equivalent real system. Select `RealSolverBackend::Faer`
+to use faer's real or complex sparse LU directly. Consecutive complex
+solves with unchanged values reuse the numeric factors.
+
+With the default robustness policy, `StaticMatrix::solve_into` checks
+componentwise backward error and can refine a candidate or fall back to
+equilibrated faer LU. `CircuitLuRobustness::BackendFaithful` disables
+that refinement and fallback. `FactorizationRequest::ReuseExisting`
+assumes the existing factors still represent the intended matrix.
+
+`solve_newton_into` can return a finite candidate that still misses the
+backward-error bound after refinement and any necessary pivot retry.
+The Newton loop then checks convergence and residuals.
+`newton_certificate_misses()` tracks those cases. Call
+`close_newton_solve()` before capturing a `StaticMatrixSolverCheckpoint`
+so temporary pivot choices do not affect restart behavior.
 
 ## Feature flags
 
-| Flag | Effect |
-| :--- | :--- |
-| `faer-parallel` | faer's Rayon-parallel factorization. WebAssembly consumers leave it off: Rayon is unavailable on the baseline `wasm32-unknown-unknown` target |
+`faer-parallel` enables faer's Rayon support. It is off by default in
+this crate. Leave it off for baseline `wasm32-unknown-unknown` builds.
 
 ## Testing
 
-```text
-cargo test -p rspice-matrix --all-features
-cargo doc -p rspice-matrix --no-deps
-cargo run --release -p rspice-bench -- klu
+```sh
+cargo test --locked -p rspice-matrix --all-features
+cargo doc --locked -p rspice-matrix --no-deps
+cargo run --locked --release -p rspice-bench -- klu
 ```
 
-This file is the crate's rustdoc: `cargo test` runs the example above as a
-doctest, and `cargo doc` fails on a broken intra-doc link in it. The `klu`
-benchmark times analyze, factor, refactor and solve on circuit-shaped
-patterns, checks each case's backward error outside the timed region, and
-gates only on budgets passed to it: fill, absolute time per LU nonzero, or
-refactor and solve cost relative to a full factorization. CI runs the fill and
-relative gates and uploads the JSON report.
+Rustdoc includes this README, so `cargo test` runs the example as a
+doctest. The `klu` benchmark times analysis, factorization, refactorization
+and solves, and checks backward error outside the timed region. CI also
+limits fill and the cost of refactorization and solves relative to a full
+factorization.
 
 Licensed under the [RSpice License](../../LICENSE).

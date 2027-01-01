@@ -1,63 +1,68 @@
 # rspice-model-library
 
-Portable device-model definitions and the evidence that travels with them:
-model libraries and the source authority each came from, the content-pinned
-source closure a run executes, process corners, the executable model
-namespace of one run, project-authored model revisions, model-bound symbols,
-model validation receipts, and the model library search paths. `rspice-design`, `rspice-formats`,
-`rspice-project`, `rspice-simulation` and the project and simulation contract
-crates read the same definitions, so a model's identity is decided once. It
-sits below `rspice-design`, whose model-bound symbols name these definitions.
-`tools/ci/check_app_crate_dependencies.py` allows it only `rspice-vocabulary`
-and `rspice-results` among the application crates, and refuses egui, eframe,
-winit, wgpu and rfd in its closure.
+This crate tracks the model sources a project uses, which definition each
+component selects, and the model cards a simulation receives. It also holds
+process corners, editable project models, model-bound symbols and datasheet
+curves. For the bundled SPICE and Verilog-A sources, see [Device models](../../models/README.md).
 
-## What's in here
+## Which definition wins?
 
-| Module | Contents |
-| :--- | :--- |
-| `model`, `types` | `DeviceModel`; `ModelType`, with the device each maps onto, and `ModelLevel` |
-| `device_class` | The catalog's device class for a `.model` card (`card_device`), so every list files a card under the same class |
-| `library`, `source_paths` | `ModelLibrary` and `ModelSourceAuthority` (built-in, external, retained import, project-owned): where a library came from and what that entitles it to. The pinned source closure (`ModelSourcePin`), its retained bytes and authenticated include edges, and portable source-path identities |
-| `catalog`, `projection` | `ModelCatalog`, the project's library-name map, with atomic commits to project-owned definitions and `model_library_source_digest`; projection of `rspice-core`'s parsed library and subcircuit records into catalog entries and callable interfaces |
-| `source_bundle` | Authentication of an in-memory set of `(portable name, bytes)` members, such as a browser upload, into one model library |
-| `corner`, `binding`, `corner_expansion` | `ProcessCorner` and section bindings; `CornerModelBinding`, materialized cards bound to a corner; `RetainedClosure`, the one rule for whether a run can expand a corner from the retained closure |
-| `resolution`, `execution` | `ModelResolutionRecord` provider decisions and `SimulationPlanModelBinding`, a plan's ordered library bindings; `ModelExecutionPlan`, the immutable, content-addressed model namespace of one nominal run, which refuses a contested name instead of falling back to the first definition |
-| `authoring`, `project_revision`, `definition_metadata` | `ProjectModelDefinition`, models a project authors itself; `ProjectModelRevisionDefinition`, which admits a revision only when its source renders and reparses without losing a parameter, section or type; `ModelDefinitionMetadata`, the typed parameters, section inheritance, statistics and temperature behaviour the model editor presents |
-| `symbol` | Model-bound symbol definitions, parameter forms and retained graphics, stored under the `rspice.symbol.*` metadata keys |
-| `facts` | Facts about a library that more than one surface reports, derived in one place: a reversed L/W envelope, an external root with no retained closure, and the sections a closure defines |
+[`ModelLookup::find`](src/lookup.rs) searches for a model card or subcircuit
+in this order, using the first source that defines the name.
 
-## Boundaries
+1. The source the component explicitly names, if any.
+2. Models authored in the project.
+3. The project's active model files in their listed order.
+4. The RSpice library.
 
-- SPICE and Spectre model-library parsing belongs to
-  [`rspice-core`](../rspice-core); this crate projects its parsed records.
-- Executable source compilation belongs to
-  [`rspice-simulation`](../rspice-simulation).
-- Materializing model-bound symbols into design libraries belongs to
-  [`rspice-design`](../rspice-design) `model_bound_symbol`.
-- The Models workspace belongs to
-  [`rspice-app`](../rspice-app).
+The result records the selected source in `found` and other matches in
+`also_defined_in`. Two files can define the same name. To investigate an
+unexpected result, check the component's source, active sections and file
+order. For a binned family the selected provider supplies the whole family,
+so the run cannot mix bins from different providers.
+
+[`ModelCatalog`](src/catalog.rs) stores each `ModelLibrary` by name.
+`add_library` appends a new library or replaces an existing one in place.
+Use `library_order` for lookup order and `libraries_sorted` for display.
 
 ## Entry points
 
-- `ModelCatalog::add_library`, `get_library` and `libraries_sorted` over
-  `ModelLibrary` values.
-- `source_bundle::prepare(display_name, root_member, files, section, limits)`
-  to capture an in-memory source bundle.
-- `ModelExecutionPlan::try_new(process, selected_library_corners,
-  materialized, records)` for one run's model namespace.
-- `model_library_source_digest(&library)` for a library's source identity.
+- **Import files.** Call [`source_bundle::prepare`](src/source_bundle.rs)
+  with a display name, optional root member, files, optional section and
+  import limits. Supply the root explicitly when the input is ambiguous.
+  `hdl_inputs()` exposes the sources for HDL processing. Pass the resulting
+  include edges to `into_model_library`. Only files reachable from the root
+  contribute to the retained bundle.
+- **Identify a source.** [`ModelSourceAuthority`](src/library.rs) distinguishes
+  external files, retained imports and project-owned models. Check this field
+  before editing. `model_library_source_digest` identifies a library's source.
+- **Choose a process corner.** Use [`RetainedClosure::expansion_blocker`](src/corner_expansion.rs)
+  to check whether the selected sections are available for that corner.
+- **Prepare a run.** [`ModelExecutionPlan::try_new`](src/execution.rs) takes
+  `selected_library_corners`, materialized bindings in lookup order and a
+  reference to `NamedModelSources`. It resolves duplicate definitions and
+  exposes the selected `bindings()`, `model_cards()` and `digest()`.
+
+## Boundaries
+
+[`rspice-core-netlist`](../rspice-core-netlist) parses SPICE and Spectre
+libraries. [`rspice-simulation`](../rspice-simulation) prepares sources for
+execution, [`rspice-design`](../rspice-design) builds symbols for schematics,
+and [`rspice-app-models`](../rspice-app-models) implements the Models workspace.
 
 ## Feature flags
 
-| Flag | Effect |
-| :--- | :--- |
-| `catalog-test-observation` | Exports `CATALOG_LIBRARY_SERIALIZATIONS`, a per-thread count of the whole-library serializations behind `model_library_source_digest`, for cost regression tests. Enabled by `rspice-app`'s dev-dependency |
+- `catalog-test-observation` exposes the per-thread `CATALOG_LIBRARY_SERIALIZATIONS`
+  and `CATALOG_SORTS` counters for performance tests.
+- `test-support` enables test helpers for dependent crates.
 
 ## Testing
 
+From the workspace root, run the full suite or just the lookup tests.
+
 ```bash
-cargo test -p rspice-model-library
+cargo test --locked -p rspice-model-library
+cargo test --locked -p rspice-model-library --lib lookup::tests::
 ```
 
 Licensed under the [RSpice License](../../LICENSE).

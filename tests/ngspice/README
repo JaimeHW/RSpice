@@ -1,46 +1,33 @@
-RSpice conformance corpus
-=========================
+ngspice regression tests
+========================
 
-This tree is the ngspice-46 test corpus, vendored as RSpice's conformance
-oracle suite. The
-.out files are recorded ngspice-46 results and serve as the golden
-references.
+From the RSpice repository root, run the full suite with
 
-Local normalization: `bsim3soifd/nmosfd.mod` repairs the malformed model-card
-token run `RTH0 94 = .006` to the intended `RTH0 = .006`, matching the sibling
-BSIM3SOI model cards. The recorded ngspice-46 `.out` references remain
-unchanged.
+    cargo test --locked --release -p rspice-conformance --test ngspice_regression test_full_ngspice_suite_summary -- --exact
 
-Re-recorded reference: `general/rtlinv.out` is an ngspice-47 run. Its source
-`pulse(0 5 2ns 2ns 2ns 80ns)` leaves PER out, and ngspice-46 repeated it on
-TR + PW + TF against the manual's TSTOP (section 4.1.1); ngspice-47 fires it
-once, as the manual says. ngspice-47 batch mode refuses this deck's
-`.print tran` after its `.dc` ("no such vector 3"), so the transient table
-comes from a second ngspice-47 run of the same deck without the `.dc` lines.
+The runner discovers .cir files and normally compares results with the
+recorded .out files. See validation-manifest.tsv for cases with a different
+check. A smoke test checks execution only. A measures case compares the
+quantities specified in the adjacent .gates.tsv file.
 
-How RSpice runs it: tools/rspice-conformance/tests/ngspice_regression.rs runs
-every suite in one test (test_full_ngspice_suite_summary). Per-deck validation
-contracts live in validation-manifest.tsv (smoke, scripted_control,
-expected_unsupported, expected_unsupported_without_veriloga_builtins,
-expected_unsolvable, reference_unsolvable, locked_grid, measures); measure
-gates are declared in <deck>.gates.tsv sidecars next to their decks. Nightly
-CI (.github/workflows/nightly.yml) fails if any deck fails or is skipped.
+The nightly suite (.github/workflows/nightly-qualification.yml) requires
+the test to discover circuits and report zero failures and zero skips.
 
-Upstream runner/build files that RSpice does not execute - `bin/`,
-`Makefile.am`, CMC `qaSpec`/`parameters`/`reference` harness trees, and
-`ChangeLog` - are intentionally trimmed from this vendored corpus. The retained
-files are the RSpice-discovered `.cir` decks, checked-in `.out` oracles,
-required include/model data, measure sidecars, this README, and the validation
-manifest.
+Reference data
+--------------
 
-Layer map - separate validation surfaces:
-  tests/ngspice/  conformance against recorded ngspice-46 oracles (this tree)
-  tests/xyce/     vendored Xyce Regression Suite runtime corpus
-  tools/rspice-bench/  performance tools and reproducible decks
+The corpus comes from ngspice 46. Two local changes affect reproduction.
 
-The upstream ngspice README excerpt below is retained for provenance; its
-`configure`/`Makefile.am`/`make check` instructions apply to upstream ngspice,
-not RSpice.
+- bsim3soifd/nmosfd.mod corrects the malformed field "RTH0 94 = .006"
+  to "RTH0 = .006" without changing the associated reference outputs.
+- general/rtlinv.out comes from ngspice 47. The source omits the pulse
+  period. Version 46 repeated the pulse after TR + PW + TF, while version
+  47 produced a single pulse. To reproduce the transient table, run the
+  deck a second time without the .dc lines. In batch mode, the combined
+  run reports "no such vector 3" for .print tran.
+
+The following excerpt documents the upstream ngspice tree. Its build
+instructions refer to files omitted from the RSpice copy.
 
 ------------------------------------------------------------------------
 

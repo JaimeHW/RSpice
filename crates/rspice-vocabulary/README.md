@@ -1,59 +1,56 @@
 # rspice-vocabulary
 
-The portable value vocabulary of the RSpice application: product object
-identities, the hierarchical instance-path grammar, canonical content digests,
-diagnostic records, typed property values and the quantity input and display
-policy. The headless domain crates (`rspice-design`, `rspice-model-library`,
-`rspice-results`, `rspice-project`, `rspice-simulation`, `rspice-hardcopy`,
-`rspice-formats` and their contract crates) and the egui crates
-(`rspice-schematic-editor`, `rspice-results-ui`, and `rspice-ui-kit` through
-its `plot` feature) all speak these values, and `rspice-app` sits above every
-one of them, so the vocabulary lives below all of them in its own crate.
-`tools/ci/check_app_crate_dependencies.py` keeps it free of any application
-crate, egui or other GUI package, and simulator package.
+Shared names, identities and input rules for the editor, project files and
+result viewers. This crate has no GUI or simulation runtime.
 
-## What's in here
+## Match a drawing to a probe
 
-| Module | Contents |
-| :--- | :--- |
-| `product` | The UUID-backed identities (`ProjectId`, `RunId`, `DatasetId` and the rest), which refuse the nil UUID; `ObjectRevision`, `DatasetBinding`; reproducible derived and manual-deck analysis identities; `ProcessCorner` |
-| `hierarchy_path` | `InstancePath`, `InstancePathPattern` and `ProbeTarget`, the one instance-path grammar. Canonical `/X1/X2` is the only stored form; engine `x1.x2` (or `x1:x2`) parses to the same path, and case folds for identity |
-| `canonical` | `CanonicalWriter` and `content_digest`: the versioned, domain-separated SHA-256 encoding content identities are computed with, independent of serde formats, map iteration order and host word size |
-| `diagnostics` | `SourceDiagnostic` over `CanonicalDiagnosticMetadata`: a source finding with a stable UUID-v5 identity, revision, currentness, related locations and quick fixes, shared by the producers and every view that lists it; `LogSeverity` for engine and application logs |
-| `property` | `PropertyValue`, `PropertyDefinition` and `PropertySheet`: typed component parameters with units, ranges, visibility conditions and validation |
-| `quantity` | Engineering-notation parsing and formatting, `parse_ui_quantity` for typed UI fields, `UnitsPreferences` and the `QuantityPresentationPolicy` it resolves to. This is UI policy, separate from the deck lexer, and never rewrites stored result values |
-| `raw_probe` | The `V(node)`, `V(node+, node-)`, `I(source)` and `@device[i]` probe grammar shared by authored probes and retained outputs |
-| `source_revision` | `SourceRevision`, a framework-independent mutation identity that derived caches compare by pointer |
-| `text_validation` | Lexical bounds for persisted parameter names, single-line expressions and bounded text |
+Store [instance paths](src/hierarchy_path.rs) as `/` for the root or
+`/amp/X2` for a nested instance. The engine uses the names written into
+the netlist. For example, an instance drawn as `amp` becomes `Xamp` on
+the subcircuit card.
 
-## Boundaries
+```rust
+use rspice_vocabulary::hierarchy_path::InstancePath;
 
-- `ContentDigest` is defined in `rspice-design-model`, because persisted
-  design-management records carry it; `product` re-exports it.
-- Design documents, schematic objects and connectivity belong to
-  `rspice-design`.
-- Command identities, platform number-locale discovery and the console and
-  application-log model belong to `rspice-app`.
-
-## Entry points
-
-- `InstancePath::parse`. `fold_key` is the only key a map may use;
-  `to_engine_name` and `engine_name_for` emit the engine spelling. Paths are
-  bounded by `MAX_INSTANCE_PATH_BYTES` and `MAX_INSTANCE_PATH_DEPTH`.
-- `raw_probe::validate_raw_probe` and `raw_probe::parse_probe_target` for a
-  probe expression or a single probe token.
-- `CanonicalWriter::new(domain)`, one typed write per field, then `finish()`
-  for a `ContentDigest`.
-- `SourceDiagnostic::current`, then `bind_validation` once the document and
-  revision it was validated against are known.
-- `parse_ui_quantity` with the `QuantityPresentationPolicy` from
-  `UnitsPreferences::presentation_policy`, returning SI base units.
-- `PropertyDefinition::new` with its builder methods, then `validate`.
-
-## Testing
-
-```bash
-cargo test -p rspice-vocabulary
+let drawn = InstancePath::parse("/amp/X2").unwrap();
+assert_eq!(drawn.engine_name_for("out").unwrap(), "xamp.x2.out");
+let scope = InstancePath::parse("xamp:x2").unwrap();
+assert!(drawn.same_engine_scope(&scope));
 ```
+
+Use `fold_key()` for case-insensitive lookup of drawn paths. To match a
+scope from the engine to a drawing, use `same_engine_scope` or `resolve_drawn`
+so that prefixes are handled correctly. Engine names require ASCII.
+
+Use [`raw_probe::validate_raw_probe`](src/raw_probe.rs) for a complete
+expression such as `V(out,ref)`, `I(V1)`, `@m1[id]` or `@x1[vdiff]`.
+Use `parse_probe_target` for a single name such as `x1.out`.
+
+## Read a field
+
+Pass the text, field kind, presentation policy and platform locale to
+[`parse_ui_quantity`](src/quantity/parse.rs). Get the policy from
+`UnitsPreferences::presentation_policy`. Time fields return seconds,
+frequency fields hertz, temperature fields kelvin and angle fields radians.
+
+In an `EngineeringScalar` field, `1M` means a million under `StrictRspice`
+and 0.001 under `ClassicSpiceCompatibility`. Use `1Meg` for a million
+under either policy. These preferences apply only to interactive fields.
+They leave deck parsing and stored results unchanged.
+
+## Track identity across edits
+
+- [Product IDs](src/product.rs) identify projects, runs and datasets.
+  They reject the nil UUID.
+- [`SourceRevision`](src/source_revision.rs) lets a cache retain a clone
+  and compare it with the owner's revision after `advance()`.
+- [`CanonicalWriter`](src/canonical.rs) computes a reproducible `ContentDigest`.
+  Start with a domain, write fields in a fixed order and call `finish()`.
+  Sort unordered collections before writing them.
+- Bind a [`SourceDiagnostic`](src/diagnostics/source.rs) to the document,
+  revision and validation run with `bind_validation`.
+
+Run `cargo test --locked -p rspice-vocabulary` from the workspace root.
 
 Licensed under the [RSpice License](../../LICENSE).

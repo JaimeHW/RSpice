@@ -1,41 +1,50 @@
 # rspice-bench
 
-Developer performance tools and reproducible workloads for RSpice. This binary
-is a Cargo workspace member under `tools/`; shipping crates do not depend on it.
-
-## Layout
-
-- `src/`: process timing, solver/JIT benchmarks, generated-code measurements,
-  report serialization, and provenance capture.
-- `circuits/`: the hand-written macro workloads.
+Use `run` for process timings, [paired](#paired-ab-timing) to compare two
+RSpice builds, and [scaling.py](scaling.py) for workloads with analytical
+checks on every CSV export. The [in-process benchmarks](#other-commands)
+isolate solver, compiler and model costs.
 
 Measurement reports and same-host timing baselines belong in ignored
-`target/benchmarks/` or CI artifact storage. Do not commit machine timings,
-scoreboards, or dated run archives. Historical reports remain in Git history.
+`target/benchmarks/` or CI artifact storage. Keep machine timings, scoreboards and
+dated run archives out of the repository.
 
 The host-independent correctness baseline belongs to
 [`rspice-core`'s qualification tests](../../crates/rspice-core/tests/testdata/qualification/README.md).
-It records capabilities and operation counts, not timing measurements.
+It records capabilities and operation counts.
 
 ## Build and run
 
-Run these commands from the repository root:
+Run these commands from the repository root. The shell examples assume
+the default Cargo target directory. On Windows append `.exe` to executable
+paths passed as arguments.
 
 ```sh
-cargo build --release -p rspice-cli -p rspice-bench
+cargo build --locked --release -p rspice-cli -p rspice-bench
 target/release/rspice-bench run
 ```
 
-The default run generates the parametric decks into `target/benchmarks/decks/`,
-times them with the hand-written `tools/rspice-bench/circuits/*.cir`, and writes
-`target/benchmarks/scoreboard.json`. `--circuits <DIR>` times only that directory. It always times RSpice; set
-`RSPICE_BENCH_NGSPICE` to a release/console ngspice executable to include the
-comparison column. `RSPICE_BENCH_RSPICE` overrides the RSpice executable.
-ngspice runs as `ngspice -b -r <raw> <deck>`: its batch mode runs no analysis
-for a deck without an output request, so its column includes writing a
-rawfile, which `rspice run -q` does not.
+The default run times the [hand-written circuits](circuits/) and decks
+generated under `target/benchmarks/decks/`. It writes
+`target/benchmarks/scoreboard.json`. Use `--circuits <DIR>` to time just
+the `*.cir` files directly in a directory.
 
-Create a local baseline and compare a candidate on the same machine:
+The runner finds `rspice` beside the benchmark executable or under
+`target/release/`. To override it or include another simulator, set these
+variables to absolute executable paths. Each child runs in its deck's directory.
+
+| Variable | Command on eligible simulation workloads |
+| --- | --- |
+| `RSPICE_BENCH_RSPICE` | `rspice run <deck> -q` by default |
+| `RSPICE_BENCH_NGSPICE` | `ngspice -b -r <raw> <deck>` using the console executable |
+| `RSPICE_BENCH_ESPICE` | `<exe> <deck>` |
+
+The optional columns skip the `mixed` suite and non-simulation commands.
+ngspice batch mode needs an output request, so its timing includes a rawfile
+write even on workloads where RSpice writes no result file.
+
+Use the same machine for both runs. Run the first command on the reference
+build and the second after switching to the candidate.
 
 ```sh
 target/release/rspice-bench run --out target/benchmarks/reference.json
@@ -46,15 +55,15 @@ target/release/rspice-bench run \
 ```
 
 The gate requires matching methodology, repeat count, and deck names, plus the
-same OS/architecture and logical CPU count by default. That host check does
-not identify the exact CPU or power configuration; control those yourself.
+same OS/architecture and logical CPU count by default. Control CPU model and
+power settings separately.
 Use unchanged deck contents, matching release profiles, and an idle machine.
 `--allow-host-mismatch` is for exploratory comparisons only.
 
 Each deck gets one untimed warmup followed by five timed runs by default.
 Wall-clock time includes process startup, parsing, solving, and output
-formatting; child output is discarded. Cold filesystem caches are not
-controlled. Reports contain min/median/mean; comparisons use the median.
+formatting. Child output is discarded. Filesystem caches may already be
+warm. Reports give minimum, median and mean times. Comparisons use the median.
 A failed simulator run or baseline comparison produces a nonzero exit code.
 
 Use `rspice-bench <command> --help` for all flags and defaults.
@@ -91,10 +100,10 @@ The optional `analysis` command times the public kernels on prepared inputs.
 Build both revisions with the same toolchain, profile and benchmark sources.
 
 ```sh
-cargo build --release -p rspice-bench --features analysis
+cargo build --locked --release -p rspice-bench --features analysis
 target/release/rspice-bench analysis --workload fft --samples 9
 target/release/rspice-bench analysis --workload qpnoise --samples 9
-cargo test -p rspice-bench --features analysis fft_rejects_zero_and_unavailable
+cargo test --locked -p rspice-bench --features analysis fft_rejects_zero_and_unavailable
 ```
 
 Each case checks one untimed result and prints one JSON line with median
@@ -117,69 +126,59 @@ two workloads in separate processes under a memory profiler such as
 
 ## Named populations
 
-`run --suite <name>` and `paired --suite <name>` time a fixed population
-instead of the default deck set. Each run writes the suite's generated decks
-fresh into `target/benchmarks/decks/<suite>/`; corpus decks run in place under
-`tests/`, because they include model files by relative path.
+`run --suite <name>` and `paired --suite <name>` select a workload set from
+[src/population.rs](src/population.rs). The runner writes generated decks to
+`target/benchmarks/decks/<suite>/`. Circuit corpora run in place under
+`tests/` so relative model paths resolve.
 
 | Suite | Workloads |
 | --- | --- |
 | `startup` | Spawn floor, `--version`, and `check`, `run -q` and `run -q -o x.raw` on a five-line deck |
 | `flat` | `check` and `run -q` on a flat 40,002-element diode ladder |
-| `neospice` | 34 generated shapes: dividers (op, dc sweep, noise), RC/RLC/PULSE transients, resistor meshes, diode ladders, RC and diode-RC grids (ac, tran, noise), and op+ac op-amp cases |
+| `neospice` | Generated dividers (op, dc sweep, noise), RC/RLC/PULSE transients, resistor meshes, diode ladders, RC and diode-RC grids (ac, tran, noise), and op+ac op-amp cases |
 | `gf180` | One GF180MCU BSIM4 I-V deck |
-| `iscas` | ISCAS85 c499 and c880 gate-level BSIM4 transients (minute-scale; c432, the smallest, writes plot files beside itself) |
+| `iscas` | ISCAS85 c499 and c880 transistor-level transients (minute-scale) |
 | `mixed` | Three mixed-signal corpus designs (op and ac) |
 | `all` | Every suite above |
 
-The op-amp cases use the transistor-level `opampal` from
-`tests/xyce/Netlists/MCNC_BJT_OPAMPAL/`, read at generation time, in place of
-vendor macromodels that cannot be shipped. PSP and BSIM-CMG ring oscillators
-are not in the population: they need the generated Verilog-A model catalog,
-which the default build refuses.
+The op-amp cases load the transistor-level `opampal` from the
+[Xyce corpus](../../tests/xyce/Netlists/MCNC_BJT_OPAMPAL/) during generation.
 
-The spawn floor is `rspice-bench --spawn-floor`, which exits before doing
-anything: a minimal Rust process, the same on every platform. Every report
-records it, and `run` prints each RSpice median above it.
-
-`--filter <text>` keeps the workloads whose id contains the text; a filter
-that keeps nothing is an error. Minute-scale workloads take no warm-up and run
-`--heavy-repeats` times in `run` (default 1). `--label <text>` records the
-machine state. On Linux and macOS every workload also records the load
-averages it started under, and the table prints the one-minute figure;
-Windows has no load average, so there the label is the only record.
-`RSPICE_BENCH_ESPICE` adds a column for an ESpice executable run as
-`<exe> <deck>` on simulating workloads.
+Both process benchmarks record the time to launch
+`rspice-bench --spawn-floor` and exit immediately. Use `--filter <text>`
+to select workload IDs by substring. An empty match is an error.
+ISCAS workloads use `--heavy-repeats` (default 1) without a warm-up in `run`.
+Record machine conditions with `--label <text>`. Linux and macOS reports
+also include system load averages.
 
 ## Paired A/B timing
 
-`paired` is the way to measure a change: it times two RSpice executables
-against each other, interleaved, over one population.
+Save a reference executable before building the candidate. Supply absolute
+paths for both. The default suite is `neospice`.
 
 ```sh
 target/release/rspice-bench paired \
-  --a target/benchmarks/rspice-main --b target/release/rspice \
+  --a "$PWD/target/benchmarks/rspice-main" --b "$PWD/target/release/rspice" \
   --suite neospice --label "idle box"
 ```
 
-For each workload, A and B first run once writing a rawfile each. The rawfiles
-must be byte-identical (or, with `--tolerance <rel>`, agree within that
-relative difference per value); a workload whose outputs differ is
-DISQUALIFIED, reported, and excluded from every summary. Those runs also warm
-the file cache. `--warmups` untimed pairs (default 1) and `--pairs` timed pairs
-(default 10) follow, in alternating order (AB, BA, ...); a minute-scale
-workload takes no warm-up pairs and `--heavy-pairs` timed pairs (default 3).
-Each pair gives a B/A ratio; the table shows each workload's median ratio with
-its min and max and, where the platform reports one, the one-minute load
-average, and ends with the geometric mean over the workloads that counted. A
-run that fails or times out (`--timeout-secs`) marks its workload FAILED, also
-excluded; the table lists every excluded workload with the reason. The JSON
-report goes to `target/benchmarks/paired.json` (`--out`); any disqualified or
-failed workload makes the exit code nonzero.
+For simulation workloads, both executables first write rawfiles.
+The [comparison](src/rawcmp.rs) checks plot structure and requires
+byte-identical vector data by default. It ignores run metadata such as dates.
+`--tolerance <rel>` allows a per-value relative difference with a floor
+scaled to each signal's peak. Startup and check commands produce no vectors.
 
-Run `paired` with the same executable as A and B first: the spread of that
-A/A run is the harness noise on the machine at that moment, the floor under
-any B/A difference worth reporting.
+The runner alternates A and B, starting with `--warmups` untimed pairs
+(default 1) then `--pairs` timed pairs (default 10). ISCAS uses no warm-up
+pairs and `--heavy-pairs` timed pairs (default 3). Each workload reports
+the median and range of B/A. A ratio below 1 means B was faster. The
+overall figure is the geometric mean of qualifying medians.
+
+Different outputs disqualify a workload. A nonzero exit or timeout
+(`--timeout-secs`) marks it failed. Both outcomes exclude it from the
+summary and cause a nonzero benchmark exit. Inspect
+`target/benchmarks/paired.json` (or `--out`) for details. Try the same
+executable for A and B first to estimate run-to-run variability.
 
 ## Other commands
 
@@ -188,9 +187,9 @@ any B/A difference worth reporting.
 | `klu` | Measure solver analyze/factor/refactor/solve, check numerical accuracy, and apply optional fill or cost budgets |
 | `native-jit` | Compare native Verilog-A execution against bytecode, checking numerical results and relative speedups |
 | `generated-rust` | Authenticate generated Rust files and report source sizes and workspace/state payload counts |
-| `generated-stamp` | Measure generated-model evaluation/stamping; requires an opt-in model feature |
+| `generated-stamp` | Measure generated-model evaluation and stamping with an opt-in model feature |
 
-Examples:
+Run each command from the repository root.
 
 ```sh
 cargo run --locked --release -p rspice-bench -- klu --out target/benchmarks/klu.json
@@ -200,7 +199,7 @@ cargo run --locked --release -p rspice-bench --features generated-stamp-subset -
   generated-stamp --out target/benchmarks/generated-stamp.json
 ```
 
-`generated-stamp-subset` selects five models; `generated-stamp` selects the
+`generated-stamp-subset` selects five models. `generated-stamp` selects the
 complete corpus.
 
 CI runs KLU numerical/fill/relative-cost checks, generated-source resource

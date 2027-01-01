@@ -1,40 +1,41 @@
 # Core qualification data
 
-This directory contains fixtures and baselines consumed by automated tests.
-Keep development plans and host-specific execution reports outside the repository.
+Run these commands from the workspace root.
 
 ## Structural baseline
 
-`rspice-qualification-v1.json` is consumed by
-[`qualification_baseline.rs`](../../contracts/qualification_baseline.rs).
-
-It records capabilities, toolchain/features, oracle evidence, result-document
-structure, and operation/storage counts. It contains no wall-clock timing or
-resident-memory measurements. Each count gate declares a tolerance; capability
-and structural facts are compared exactly.
-
-Regenerate from the repository root only after reviewing an intentional
-behavior change:
+[`qualification_baseline.rs`](../../contracts/qualification_baseline.rs)
+compares [the baseline](rspice-qualification-v1.json) with a fresh run.
+It matches toolchain requirements, capabilities, reference evidence and
+result-document structure exactly. Required features are a minimum.
+Operation and storage counts each have a tolerance. See the
+[benchmark tool](../../../../../tools/rspice-bench/README.md) for timing.
 
 ```sh
-RSPICE_UPDATE_QUALIFICATION_BASELINE=1 \
-  cargo test --locked -p rspice-core --test contracts qualification_baseline::
+cargo test --locked -p rspice-core --test contracts qualification_baseline::
 ```
 
-Review the resulting diff before committing. Machine-specific timing baselines
-and ordinary measurements belong in ignored `target/benchmarks/` or CI artifact
-storage; see the [benchmark tool](../../../../../tools/rspice-bench/README.md).
+To regenerate the baseline after an intentional change, run the same test
+with `RSPICE_UPDATE_QUALIFICATION_BASELINE=1`. Setting the variable to
+**any** value writes the file. Review the diff, then unset the variable
+and rerun the test to compare against the new baseline.
 
 ## Independent coupled-line reference
 
-`cpl_ibm2_telegrapher.tsv` is consumed by
-[`cpl_telegrapher.rs`](../../devices/cpl_telegrapher.rs). It records the independent
-telegrapher-equation solution for four coupled-line port voltages at three
-times, not machine-specific performance measurements or RSpice-generated output.
-The fixture header records the circuit, method, and convergence evidence.
-
-To reproduce the reference with NumPy installed, run from the repository root:
+[`cpl_telegrapher.rs`](../../devices/cpl_telegrapher.rs) compares four port
+voltages at three times against [the reference](cpl_ibm2_telegrapher.tsv).
+Its header records the circuit and convergence evidence. With NumPy installed,
+this command prints the telegrapher-equation solution and refinement errors
+without modifying the fixture.
 
 ```sh
 python tools/qualification/cpl_ibm2_telegrapher.py --refine
 ```
+
+## FFT window derivatives
+
+[`fft_current_derivatives.rs`](../../analyses/fft_current_derivatives.rs)
+reads [reference spectra](fft-window-derivative-oracle.json). To regenerate
+the JSON, run [the generator](generate_fft_window_derivative_oracle.py) with
+Python and `mpmath==1.3.0`. It differentiates window functions at 100-digit
+precision. The Rust tests need only the JSON.

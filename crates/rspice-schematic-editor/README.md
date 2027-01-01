@@ -1,74 +1,49 @@
 # rspice-schematic-editor
 
-The schematic and symbol editors' presentation and interaction over canonical
-design data: canvas painting, hit testing, gesture and keyboard interpretation,
-per-document editor sessions, and property and placement drafts.
-Schematic documents are only ever borrowed read-only, and the symbol editor
-edits a draft its caller owns; what comes back is a typed request, draft or
-edit list, and `rspice-app` validates it before applying or publishing
-anything. The crate stands apart so that boundary can be enforced:
-`tools/ci/check_app_crate_dependencies.py` refuses `rspice-app`,
-`rspice-project`, `rspice-project-contract`, `rspice-simulation`,
-`rspice-worker`, eframe, winit, wgpu and rfd in its closure.
+This crate draws schematics and symbols in egui and translates pointer and
+keyboard input into edits. The [Design workspace](../rspice-app-design)
+checks each edit against the open document and manages undo.
 
-## What's in here
+## Editing sessions
 
-| Module | Contents |
-| :--- | :--- |
-| `view` | Active-sheet painting and interaction: the scene painter, grid, wires, buses, net labels, resolved symbols, the drawing sheet, design notes, documentation shapes and check-violation markers; coordinate conversion, pan and zoom, pointer targeting and snap resolution; move, stretch, array and selection-drag gestures, align and distribute, keyboard navigation, the context menu, touch controls and cross-probe selection |
-| `session` | `EditorSession`, the per-document interaction state: selection, active tool, unfinished wire and bus gestures, zoom and pan, clipboard, armed placements, the snap engine and net highlighting. None of it is saved with the design |
-| `requests` | `EditorRequest` and `EditorRequestSource`: an editor intent bound to the project, document, epochs and versions it was produced against |
-| `symbols` | `SymbolLibrary`: the embedded component artwork from `rspice-design`, with cached flattened geometry for interactive painting |
-| `component_palette` (from `rspice-design`) | The placeable device kinds, grouped into the sections the palette shows, re-exported from the design model, which names every placed part by them |
-| `symbol_editor` | The symbol editor's canvas, viewport and hit testing, pointer interaction, clipboard commands, inspector and publication form, over a caller-owned `SymbolDocument` draft |
-| `component_properties`, `object_properties` | Component-parameter and object-property drafts and their forms, which prepare a validated field delta without mutating the design |
-| `property_values` | Typed value editors for property rows: mono inputs for numbers, strings and expressions, chips for small enums, checks for booleans |
-| `pwl_editor` | The piecewise-linear point table shared by source-property surfaces |
-| `annotations`, `bus_tap_placement`, `net_label_placement`, `pin_placement` | Placement forms for design notes and documentation shapes, bus taps, net labels and off-sheet connectors, and pins |
-| `bus_geometry` | The angled bus-tap breakout shared by the canvas, hit testing and selection |
-| `vector_preview` | The deck bit names a declared pin or tap range expands to, shown while the range is still a draft |
-| `port_overlay` | Direction marks layered over the interface-port body |
-| `source_labels` | Concise source-value labels for the canvas, independent of netlist serialization |
-
-## Boundaries
-
-- Design documents, connectivity, component kinds and symbol artwork belong
-  to `rspice-design`.
-- Document authority, undo history, live validation and commits belong to
-  `rspice-app`, whose `schematic/` module binds this crate to open documents.
-- Run provenance, probe materialization and operating-point values are
-  resolved by the host; the canvas paints the values it is handed.
-- Design tokens, dialogs, form primitives and the command shells belong to
-  `rspice-ui-kit`.
+A [schematic session](src/session.rs) keeps selection, zoom, snap settings
+and unfinished gestures for one document. The [symbol editor](src/symbol_editor.rs)
+edits a caller-owned draft. Component and object property forms also work
+on drafts so a cancelled edit leaves the drawing unchanged.
 
 ## Entry points
 
-- `SymbolLibrary::load_embedded` for the component artwork the scene painter
-  draws.
-- `session::EditorSession`, one per open schematic document.
-- `view::scene::draw_content` with `SceneView`, `SceneSymbols` and
-  `SceneOverlays` to paint the active sheet.
-- `view::tool_input::ToolInput::read` for a frame's canvas events,
-  `ToolPointerView::action` for the typed `ToolPointerAction` a click makes,
-  and `view::pointer_target::pointer_target` for what lies under the pointer.
-- `requests::EditorRequest` with `EditorRequestSource`, which the host compares
-  with its current owners before applying.
-- `component_palette` for the placeable device kinds, grouped into palette
-  sections, and `part_kind_name` for the name a placed part goes by; both
-  re-exported from `rspice-design`.
-- `symbol_editor::draw_canvas` and `symbol_editor::interaction::edit_canvas`
-  with a `SymbolEditorSession`.
+1. Load the embedded artwork with `SymbolLibrary::load_embedded`. Use
+   `component_palette` and `part_kind_name` for the device choices and labels.
+2. Keep one `session::EditorSession` per schematic. Pass its view, symbols
+   and overlays to [`view::scene::draw_content`](src/view/scene.rs).
+3. Read events with `view::tool_input::ToolInput::read`. Use
+   `view::pointer_target::pointer_target` for hit testing and
+   `ToolPointerView::action` for the active tool. See the
+   [host input loop](../rspice-app-design/src/schematic/view/interaction.rs).
+4. For symbol edits, use `symbol_editor::draw_canvas` and
+   `symbol_editor::interaction::edit_canvas` with a `SymbolEditorSession`.
+
+## Boundaries
+
+[`EditorRequestSource`](src/requests.rs) identifies the project, drawing,
+occurrence, sheet and versions behind a request. Check those values again
+before applying an edit. The same sheet can still be open after its objects
+have changed.
+
+[`rspice-design`](../rspice-design) owns connectivity and symbol artwork.
+The host supplies probe status and operating-point values to the canvas
+through `SceneOverlays`.
 
 ## Feature flags
 
-| Flag | Effect |
-| :--- | :--- |
-| `test-support` | Exposes `view::net_labels::hit_bounds`, a net label's exact screen hit rectangle, to interaction tests outside this crate. `rspice-app` enables it as a dev-dependency |
+`test-support` exposes `view::net_labels::hit_bounds` so interaction tests
+can click the exact screen rectangle of a net label.
 
 ## Testing
 
 ```bash
-cargo test -p rspice-schematic-editor
+cargo test --locked -p rspice-schematic-editor
 ```
 
 Licensed under the [RSpice License](../../LICENSE).

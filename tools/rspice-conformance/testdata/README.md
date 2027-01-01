@@ -1,27 +1,40 @@
-# Conformance-owned fixtures
+# Conformance fixtures
 
-`veriloga-golden/` contains the complete, deterministic stamp fingerprints for
-the generated compact-model corpus. They are correctness artifacts, not timing
-baselines.
+Run commands from the repository root. The [conformance guide](../README.md)
+covers the shared circuit corpora under [tests/](../../../tests/).
 
-Verify them through the owning crate:
+## CLI and solver regressions
 
-```text
-cargo run --locked --release -p rspice-conformance \
-  --features veriloga-builtins-models \
-  --bin rspice-veriloga-golden -- verify
+| Fixtures | Purpose |
+| --- | --- |
+| [Core engine](core-engine/replay.py) and [December 20 cases](core-engine-20261220/replay.py) | Replay CLI checks on a specified executable. |
+| [December 25 cases](core-engine-20261225/README.md) | Check numerical results, expected diagnostics and scaling workloads. |
+| [RF checks](rf/checks.tsv) | [Replay](rf/replay.py) RF and periodic analyses, including the documented loop-gain examples. |
+| [Solver policies](solver-policies/README.md) | Compare numerical policy choices against fixed Xyce contracts. |
+
+## Verilog-A stamp fixtures
+
+[veriloga-golden/](veriloga-golden/) stores numerical snapshots for the
+generated compact models. Use the same feature set as nightly verification.
+
+```sh
+cargo build --locked --release -p rspice-conformance --features veriloga-builtins --bin rspice-veriloga-golden
+target/release/rspice-veriloga-golden verify
+target/release/rspice-veriloga-golden audit
 ```
 
-Capture requires an explicit, nonexistent output directory and publishes the
-complete model set transactionally:
+`verify` checks the fixture inventory and compares recomputed stamps with
+the saved values. Use `--exact` for bit-identical replay. A snapshot can
+preserve an existing error. `audit` independently estimates derivatives from
+finite differences of currents and stored charges. It exits 1 for failures,
+3 for unresolved significant derivatives alone and 0 when neither occurs.
+The [catalog tests](../tests/veriloga_golden.rs) also cover one-sided slopes.
 
-```text
-cargo run --locked --release -p rspice-conformance \
-  --features veriloga-builtins-models \
-  --bin rspice-veriloga-golden -- capture --out target/veriloga-golden-candidate
+To prepare a new set for review, choose a destination that does not exist.
+
+```sh
+target/release/rspice-veriloga-golden capture --out target/veriloga-golden-candidate
 ```
 
-There is no in-place replacement mode. Promote a candidate only after reviewing
-the complete numerical diff and running the independent derivative audit. A
-capture produced by the implementation under test is a snapshot, not proof that
-the captured answer is correct.
+By default, `capture` writes all compiled models together. Review the numerical
+differences and derivative checks before updating the checked-in fixtures.

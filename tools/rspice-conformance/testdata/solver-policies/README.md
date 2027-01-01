@@ -1,26 +1,39 @@
 # Comparing solver policies
 
 Use [compare.py](compare.py) to isolate the effect of matrix, nonlinear,
-timestep and periodic solver choices on 40 Xyce circuits. [xyce.tsv](xyce.tsv)
+timestep and periodic solver choices on a fixed set of Xyce circuits. [xyce.tsv](xyce.tsv)
 lists each input deck, the comparison to run and its timeout.
 
-Run from the repository root with a new output directory. On Windows,
-append `.exe` to the runner path.
+Run from the repository root with a new output directory. The script
+requires Python 3.10 or later and declares its `psutil` dependency for `uv`.
+Unset `RSPICE_SOLVER`, `RSPICE_PIVREL` and `RSPICE_PIVTOL` first.
+On Windows, append `.exe` to the runner path.
 
 ```sh
 cargo build --release --locked -j 2 -p rspice-conformance --bin rspice-xyce-case-runner
 uv run --script tools/rspice-conformance/testdata/solver-policies/compare.py target/release/rspice-xyce-case-runner target/solver-trial --jobs 2
 ```
 
-Each run writes a summary to `outcomes.tsv` and per-case details to
-`results.jsonl`. A change in grid alignment is reported separately from a
-numerical mismatch. A failed reference, skipped case, changed comparison or
-runner error makes the trial inconclusive. Inspect candidate differences
-even when the script exits successfully.
+Each run records the executable digest in `runner.sha256`, summary statuses
+in `outcomes.tsv` and per-case results in `results.jsonl`. The summary flags
+a change in transient grid alignment even when the numerical check passes.
+A failed reference, skipped case, changed contract or runner failure makes
+the trial inconclusive and returns a nonzero status. Candidate mismatches,
+timeouts and alignment changes can still produce exit 0. Inspect the summary
+before interpreting the results.
 
 ## Controlled settings
 
-The two conformance case runners accept `--numerical-policy`. The default `reference` sets the Xyce or ngspice solver explicitly. Each single-axis trial keeps the other axes at their reference settings. `native` selects all four RSpice algorithms. Production callers can set `SimulationConfig::with_numerical_policy` before resolving deck and caller options. Production runs default to the native algorithms for every input profile. The CLI selects reference algorithms separately with `--solver-policy`.
+The ngspice and Xyce case runners take [`--numerical-policy`](../../src/suites/mod.rs).
+The default `reference` selects the corresponding simulator's policy in RSpice.
+The trial runs that reference, four single-axis variants and `native` (all
+four RSpice algorithms). Each single-axis trial keeps the other three
+settings at their reference values.
+
+Production runs default to native algorithms regardless of input dialect.
+Callers can set `SimulationConfig::with_numerical_policy` before resolving
+options. The CLI exposes `--solver-policy rspice`, `--solver-policy ngspice`
+and `--solver-policy xyce` separately from the netlist dialect.
 
 | Switch value | Xyce reference | RSpice candidate |
 | --- | --- | --- |
@@ -42,4 +55,4 @@ Call `SimulationConfig::resolved_numerical_policy()` for the general policy and 
 
 An unchanged result in a single-axis trial can therefore mean that a deck requested the same algorithm in both runs. Check the resolved policy before using a pass as evidence that two algorithms agree.
 
-A selected profile does not identify the backend ultimately used by a factorization, prove identical internal states in nonunique circuits, or report accepted and rejected step counts. The 40-deck sample is biased toward historical failures and cannot qualify a new default. It also cannot establish HB or PSS fidelity without periodic workloads.
+A selected profile does not identify the backend ultimately used by a factorization, prove identical internal states in nonunique circuits, or report accepted and rejected step counts. The sample is biased toward historical failures and cannot qualify a new default. It also cannot establish HB or PSS fidelity without periodic workloads.

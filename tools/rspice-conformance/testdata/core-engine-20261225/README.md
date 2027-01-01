@@ -1,6 +1,9 @@
 # Core SPICE regressions
 
-The [CLI replay](replay.py) checks all 44 circuits in [cases.txt](cases.txt) for a numerical result or a specific diagnostic. The [benchmark](bench.py) also verifies the simulated values for 12 larger workloads.
+The [CLI replay](replay.py) checks every circuit in [cases.txt](cases.txt)
+for a numerical result or a specific diagnostic. The [benchmark](bench.py)
+checks capacitor chains, DC sweeps, burst and continuous carriers, and
+model lookup with different declaration orders.
 
 ## Behavior changes
 
@@ -18,10 +21,11 @@ The [CLI replay](replay.py) checks all 44 circuits in [cases.txt](cases.txt) for
 
 ## Reproducing the checks
 
-Run from the repository root. Use the same build features for paired performance comparisons.
+Use Python 3.10 or later and run from the repository root. On Windows, append
+`.exe` to the CLI paths. Use the same build features for paired comparisons.
 
 ~~~sh
-cargo build --locked --release -p rspice-cli -p rspice-conformance
+cargo build --locked --release -p rspice-cli
 cargo test --locked -p rspice-matrix --lib
 cargo test --locked -p rspice-conformance --features veriloga-native --test core_engine --test core_engine_20261220 --test core_engine_20261225
 suite=tools/rspice-conformance/testdata/core-engine-20261225
@@ -30,4 +34,14 @@ python3 "$suite/replay.py" target/release/rspice --keep target/core-evidence
 python3 "$suite/bench.py" target/release/rspice --runs 5
 ~~~
 
-The evidence directory must be new. Each CLI run writes its own deck, stdout, stderr and CSV if successful. The benchmark prepares the decks once before warm-up, excludes warm-up from the statistics and alternates circuit order. Use `--fresh-inputs` to reproduce the original write-before-launch procedure. On Windows a newly written file can take longer to open. Compare builds with the same input preparation. Every measured run includes process startup and CSV export. On Windows it also reports the peak process working set. Compare incremental peak memory between the smallest and largest sizes, the slower and faster model-order medians, and the accepted-point counts for burst and continuous carriers. Keep wall-clock performance out of shared-runner correctness gates.
+Use a new directory for `--keep`. The replay saves each deck, stdout, stderr
+and any CSV output. It writes a TSV summary to stdout and exits 1 if a check
+fails. The [replay tests](test_replay.py) check the harness without the CLI.
+
+The benchmark prepares inputs once, excludes the warm-up and reverses
+circuit order between rounds. `--fresh-inputs` recreates each deck just
+before launch, which can add file-open latency on Windows. Keep the input
+mode fixed across builds. Timing includes startup and CSV export. Windows
+also reports peak process working set. Compare changes in peak memory with
+size, the medians for both model orders and the accepted-point counts for
+burst and continuous carriers. Keep wall-clock thresholds off shared runners.

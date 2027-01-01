@@ -1,74 +1,58 @@
 # Device models
 
-The model libraries and model-format documents bundled with the repository.
+Use [SPICE parts](#spice) by name in a deck. For Verilog-A, a build can
+include [generated compact models](#veriloga) or compile behavioral source
+when a design uses it. See [device routing](../crates/rspice-core/README.md#device-routing)
+for how the engine chooses a model from its name, type and `LEVEL`.
 
 ## `spice/`
 
-`spice/functional/` is the RSpice-authored functional part library, the parts
-placed from the Component shelf, one file per group of parts and compiled into
-every build. A part here is a subcircuit written on the native special-function
-devices, and some are built from others. A deck names it with no include. Its
-pin order and parameter names are what the schematic binds: change them only
-together with the part's descriptor. The comment above a part, its name first
-and then `Pins:` with the pins in order, is what the pages say of it.
+- [`functional/`](spice/functional/) contains RSpice subcircuits grouped by
+  function. Every build embeds these parts, so a deck can instantiate them
+  with an `X` line without an `.INCLUDE`. The comment above each definition
+  describes its behavior and pin order. Keep the `Pins:` comment, subcircuit
+  terminals, parameter names and schematic descriptor in sync.
+- [`parts/`](spice/parts/) holds named devices. Each `GROUP/NAME/` folder
+  contains `NAME.lib` and a `record.json` with manufacturer, order codes,
+  data sheet and ratings. The [built-in list](../crates/rspice-core-base/src/builtin_lib/parts.rs)
+  embeds both files. A definition in the deck or an included file takes
+  precedence over a bundled device with the same name.
 
-Internal stages that carry no supply current of their own are referenced to the
-global ground, so a part's supply pins carry its quiescent current and the
-current its output delivers, and nothing else. An output's current is steered to
-the positive supply pin while sourced and to the negative one while sunk by a
-split that is smooth through zero (a 1 nA knee), which keeps Newton away from
-the corner a hard `max()` would put there.
+For example, [the functional op-amp](spice/functional/amplifiers.lib)
+takes its inputs, supply rails and output in that order.
 
-`spice/parts/` holds the named devices, one folder per part number:
-`GROUP/NAME/` with the model in `NAME.lib` and the device's page in
-`record.json`. A model is fitted to the data sheet the page names. A deck that
-names a device and does not define it gets the model from here, and whatever the
-deck defines under that name wins. A new folder also needs a line in the list in
-`crates/rspice-core-base/src/builtin_lib/parts.rs`.
+```text
+Xamp inp inn vp vn out RSPICE_FN_OPAMP GBW=10Meg
+```
 
-A diode, transistor or FET with no chosen model runs the standard SPICE
-defaults. The repository carries no third-party SPICE model libraries.
+The output stage draws sourced current from the positive rail and returns
+sunk current to the negative rail. The split has a 1 nA smoothing scale near
+zero. Internal compensation nodes reference ground. Consult the individual
+subcircuit before using supply current as a power estimate.
+
+The [generic device cards](../crates/rspice-core-base/src/builtin_lib.rs)
+use SPICE defaults for supported families, including ordinary junction
+diodes, bipolar transistors and FETs. Assign a model explicitly for a
+Zener diode, Schottky diode, LED or self-heating bipolar transistor.
 
 ## `veriloga/`
 
-Verilog-A sources for the `rspice-veriloga` compiler.
-[`constants.vams`](veriloga/constants.vams) and
-[`disciplines.vams`](veriloga/disciplines.vams) are the standard support
-headers compact models include.
+- [`constants.vams`](veriloga/constants.vams) and
+  [`disciplines.vams`](veriloga/disciplines.vams) are standard support headers.
+- [`behavioral/`](veriloga/behavioral/) contains RSpice modules compiled when
+  a design uses them. The [behavioral tests](../crates/rspice-core/tests/veriloga/behavioral_library.rs)
+  check their results against analytic expressions.
+- [`cmc/`](veriloga/cmc/) contains redistributable Compact Model Coalition
+  packages in their upstream layouts. See [provenance](veriloga/cmc/PROVENANCE.md),
+  [NOTICE](../NOTICE) and each package's license and notice files. The
+  package-specific terms govern their use. OMI packages are excluded.
 
-[`veriloga/cmc/`](veriloga/cmc/) holds the redistributable Compact Model
-Coalition packages under their upstream package directory names, each keeping
-its upstream source layout and its bundled license and notice files.
-[`veriloga/cmc/PROVENANCE.md`](veriloga/cmc/PROVENANCE.md) records where each
-one came from. The root [`NOTICE`](../NOTICE) summarizes third-party
-attribution; the package-specific license files remain authoritative. OMI
-packages are not shipped here: they are not ordinary Verilog-A model packages
-and their terms are not covered by this tree's redistribution review.
-
-These CMC sources are the canonical inputs to the Verilog-A to Rust generator,
-not a staging area for hand-written native ports. The generated artifacts are
-checked in under
-[`crates/rspice-veriloga-models/`](../crates/rspice-veriloga-models/), whose
-`manifest.txt` records the digest of the source tree they were generated from;
-each generated device compiles in behind its own `veriloga-model-*` feature.
-Attribution stays with the sources here and with the root `NOTICE`.
-
-[`veriloga/behavioral/`](veriloga/behavioral/) holds RSpice's own behavioral
-modules, one folder each: source to load, read and copy, with the closed forms
-they are held to in `crates/rspice-core/tests/veriloga/behavioral_library.rs`.
-They are compiled when a design uses them, as a project's own module is, and
-are not among the models generated into RSpice.
-
-The other directories under `veriloga/` are non-CMC Verilog-A packages.
-Discovery treats every module-bearing `.va` file under `veriloga/` as a
-candidate model source, takes its package identity from the first two
-directories of its path (for example `cmc/PSP104.1.0_vacode`), and scopes
-include directories to that package. A folder that holds a file named
-`.rspice-veriloga-skip`, as `veriloga/behavioral/` does, is left out.
-
-No root-level BSIM4 Verilog-A source is bundled. The engine uses
-[native BSIM4 v4.8](../crates/rspice-core-devices/src/device/mosfet/bsim4v8/)
-for MOS `LEVEL=14/54`.
+The [generator](../crates/rspice-veriloga/README.md#generating-the-built-in-device-models)
+discovers compact models in CMC and other Verilog-A packages. It scopes
+includes to the package and skips directories with a `.rspice-veriloga-skip`
+marker, including `behavioral/`. Each [catalog entry](../crates/rspice-veriloga-models/README.md#models)
+has its own `veriloga-model-*` feature. MOS `LEVEL=14/54` uses
+[native BSIM4 v4.8](../crates/rspice-core-devices/src/device/mosfet/bsim4v8/).
 
 ## Generated model checks and limitations
 

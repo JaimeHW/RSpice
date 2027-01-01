@@ -1,71 +1,55 @@
 # rspice-hardcopy
 
-Headless hardcopy for the RSpice application. It resolves schematics, symbols,
-plots, result views and multi-document source sets into frozen,
-authenticated semantic sources with a physical extent, and renders a
-`HardcopyPlan` from `rspice-hardcopy-contract` into PDF, PDF/A-2b, SVG, PNG,
-TIFF, printer rasters or an HTML print document, independent of egui,
-filesystems, browsers and printer APIs. It is its own crate because the
-renderer brings krilla, resvg, usvg, tiff and embedded fonts that the
-persisted contract does not need; `rspice-app` links it directly and the
-browser `rspice-worker` runs it through the `worker` protocol.
-`tools/ci/check_app_crate_dependencies.py` allows it only `rspice-vocabulary`,
-`rspice-hardcopy-contract`, `rspice-design`, `rspice-project-contract`,
-`rspice-results` and `rspice-formats` among the application crates, and
-refuses egui, eframe, winit, wgpu and rfd in its closure.
+This crate turns schematics, symbols and simulation results into printable
+pages. It produces PDF, PDF/A-2b, SVG, PNG, TIFF, HTML for printing and
+native printer rasters. It runs without a window or a printer connection.
 
-## What's in here
+## Document rendering
 
-- **`sources`**: the document adapters. Each resolves one kind of document
-  into a `ResolvedHardcopyDocument`: its `ActiveHardcopySource` authority, a
-  `HardcopySemanticDocument` (schematic, symbol, plot, result summary or
-  aggregate), its bounds and its natural content extent in micrometres.
-  `PreparedRetainedHardcopyResolution` captures the inputs a worker needs and
-  round-trips them as a bounded snapshot.
-- **`render`**: `HardcopyRenderer`. The scene is validated before a byte is
-  written: every primitive lies inside the page's content extent and every
-  glyph is covered by the embedded IBM Plex faces from
-  [`assets/fonts/`](../../assets/fonts); a page
-  that fails is refused rather than emitted clipped. PDF output is written with
-  krilla, and PDF/A-2b is returned only after krilla's archival validator
-  accepts the complete document. Publication timestamps are explicit, never
-  the wall clock, so output is reproducible.
-- **`worker`**: the browser-worker protocol, versioned by
-  `HARDCOPY_WORKER_PROTOCOL_VERSION`, for source resolution, preview and
-  publication. A response is bound to the plan digest and the part count it
-  was issued for; per-page SVG and PNG parts can be packaged as one
-  deterministic stored ZIP.
-
-## Boundaries
-
-- Page setup, plans, receipts, mapping catalogs and source sets belong to
-  [`rspice-hardcopy-contract`](../rspice-hardcopy-contract).
-- The Page Setup and print dialogs, platform printing and file publication
-  belong to [`rspice-app`](../rspice-app).
-- Visualization documents and the panes plots are drawn from belong to
-  [`rspice-results`](../rspice-results); this crate authenticates and places
-  them.
+The [source adapters](src/sources.rs) capture a document's revision,
+contents and physical size in a `ResolvedHardcopyDocument`.
+The [renderer](src/render.rs) checks that the source and size still match
+the plan before rendering. It returns PDF/A-2b only after Krilla validates
+the document.
 
 ## Entry points
 
-- `sources::resolve_schematic_source`, `resolve_all_schematic_sheets`,
-  `resolve_symbol_document`, `resolve_plot_source`,
-  `resolve_visualization_document_source` and
-  `resolve_hardcopy_source_set_with`, each returning a
-  `ResolvedHardcopyDocument`.
-- `ResolvedHardcopyDocument::content_extent_for_setup`, then
-  `HardcopyPlan::compile(source.authority().clone(), setup, extent)`.
-- `render::HardcopyRenderer::render_resolved(&plan, &source, metadata, limits)` for a
-  `RenderedHardcopyPublication`; `render_preview_pages_resolved` for dialog
-  previews; `render::PrinterPages`, whose pages are drawn one at a time, for
-  native printer rasters (not built for `wasm32`).
-- `worker::execute_request(request, buffers)` on the worker side, and
-  `worker::decode_packaged_publication` on the requesting side.
+1. Resolve the source with `resolve_schematic_source`, `resolve_symbol_document`,
+   `resolve_results_sheet` or `resolve_results_strips` in `sources`.
+   Use `resolve_all_schematic_sheets` for a drawing with multiple sheets.
+2. Get the extent and sections from `content_extent_for_setup` and
+   `hardcopy_sections_for_setup`, passing `setup.schematic()` to both.
+   Call `HardcopyPlan::compile` for an empty section list or
+   `HardcopyPlan::compile_with_sections` otherwise. See the
+   [print dialog](../rspice-app-hardcopy/src/workbench/app/dialogs/hardcopy.rs).
+3. Use `render::HardcopyRenderer::render_preview_pages_resolved` for
+   zero-based preview pages. Use `render_resolved` for export or
+   `printer_pages_resolved` for a native printer job.
+
+[`JobLimits`](src/render/limits.rs) controls the rendering budget. Browsers
+use fixed limits. On desktop, `JobLimits::for_machine` uses half the
+installed memory when known. The desktop renderer can use installed fonts
+for characters missing from the [embedded fonts](../rspice-fonts).
+
+## Boundaries
+
+[rspice-hardcopy-contract](../rspice-hardcopy-contract) defines page setup
+and pagination. [rspice-app-hardcopy](../rspice-app-hardcopy) manages
+dialogs, printing and saving files.
+
+The [browser worker](../rspice-worker) calls [`worker::execute_request`](src/worker.rs)
+for source resolution, preview and export. Multi-page SVG and PNG exports
+can travel as a single ZIP. `worker::decode_packaged_publication` checks
+the ZIP and its manifest against the plan and source.
 
 ## Testing
 
 ```bash
-cargo test -p rspice-hardcopy
+cargo test --locked -p rspice-hardcopy
 ```
+
+The [trace resolution](tests/print_resolution.rs) and
+[printer memory](tests/printer_pages.rs) tests run in separate binaries
+so each can measure its own allocations.
 
 Licensed under the [RSpice License](../../LICENSE).
