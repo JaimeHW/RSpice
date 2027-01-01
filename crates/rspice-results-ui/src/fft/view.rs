@@ -591,25 +591,6 @@ pub fn right_panel(
         ("DC", dc, false),
     ]);
     crate::presentation::stat_table(ui, &rows);
-    let trimmed = fit
-        .zip(fft.source_cache.as_ref())
-        .and_then(|(fit, source)| fit.whole_periods(source.record.1))
-        .and_then(|(start, end, periods)| {
-            let offer = match periods as usize {
-                1 => "Use the last period".to_owned(),
-                several => format!("Use the last {} periods", grouped_count(several)),
-            };
-            ui.horizontal(|ui| {
-                ui.add_space(panel_inset(ui));
-                ui.button(offer).on_hover_text(
-                    "Transforms the end of the record, as much of it as holds a whole number of \
-                     periods of the fundamental",
-                )
-            })
-            .inner
-            .clicked()
-            .then_some((start, end))
-        });
     // A figure that reads the fundamental's own skirt is a bound: the
     // signal's own is higher.
     let limited = |reading: String, limited: fn(&RecordFit) -> bool| {
@@ -697,6 +678,25 @@ pub fn right_panel(
              by that, not by the signal.",
         );
     }
+    let trimmed = fit
+        .zip(fft.source_cache.as_ref())
+        .and_then(|(fit, source)| fit.whole_periods(source.record.1))
+        .and_then(|(start, end, periods)| {
+            let offer = match periods as usize {
+                1 => "Use the last period".to_owned(),
+                several => format!("Use the last {} periods", grouped_count(several)),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(panel_inset(ui));
+                ui.button(offer).on_hover_text(
+                    "Transforms the end of the record, as much of it as holds a whole number of \
+                     periods of the fundamental",
+                )
+            })
+            .inner
+            .clicked()
+            .then_some((start, end))
+        });
 
     // The tables print at the transform's resolution: a frequency to the
     // decade under its bin, a level to the hundredth of a decibel.
