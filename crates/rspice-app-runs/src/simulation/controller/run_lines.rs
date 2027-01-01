@@ -10,6 +10,7 @@
 use super::*;
 use crate::diagnostics::{LogAnchor, LogSeverity, LogSource};
 use rspice_app_state::state::notices::NoticeSubject;
+use rspice_results::family_metadata::AnalysisResultFamilyMetadata;
 use rspice_simulation::runner::RowsLeftOut;
 use rspice_vocabulary::run_log::RunLogLine;
 
@@ -177,6 +178,68 @@ fn netlisted_under(
     }
 }
 
+/// How many points of a sweep failed and what the first failed on: "1 of 6
+/// points failed, the first at N = 1: ...". `None` where none did.
+fn failed_points_words(failed: &[&str], points: usize) -> Option<String> {
+    let first = failed.first()?;
+    Some(format!(
+        "{} of {} points failed, the first at {first}",
+        grouped(failed.len() as u64),
+        grouped(points as u64),
+    ))
+}
+
+/// What a result lost of the points, trials or corners it was asked for.
+pub(super) fn failed_members(result: &crate::simulation::SimulationResult) -> Option<String> {
+    use crate::simulation::SimulationResult;
+    let (failed, members, name) = match result {
+        SimulationResult::Parametric {
+            sweep_values,
+            failed_points,
+            ..
+        } => {
+            let failed: Vec<&str> = failed_points.iter().map(String::as_str).collect();
+            return failed_points_words(&failed, sweep_values.len() + failed.len());
+        }
+        SimulationResult::MonteCarlo {
+            num_failures,
+            runs_requested,
+            ..
+        } => (*num_failures, *runs_requested, "trials"),
+        SimulationResult::Corner {
+            num_failures,
+            corner_labels,
+            ..
+        } => (*num_failures, corner_labels.len(), "corners"),
+        _ => return None,
+    };
+    (failed > 0).then(|| {
+        format!(
+            "{} of {} {name} failed",
+            grouped(failed as u64),
+            grouped(members as u64)
+        )
+    })
+}
+
+/// The points the sweeps of a run lost, over all its analyses.
+fn failed_points(run: &crate::state::SimulationRun) -> Option<String> {
+    let mut failed = Vec::new();
+    let mut points = 0;
+    for analysis in &run.analyses {
+        if let Some(AnalysisResultFamilyMetadata::Parametric {
+            sweep_values,
+            failed_points,
+            ..
+        }) = &analysis.family_metadata
+        {
+            points += sweep_values.len() + failed_points.len();
+            failed.extend(failed_points.iter().map(String::as_str));
+        }
+    }
+    failed_points_words(&failed, points)
+}
+
 /// Close a run's log with its summary and write the same line in the
 /// session's log.
 ///
@@ -214,10 +277,13 @@ pub(super) fn announce_run_end(model: &mut Model, run_sequence: u64) {
             LogSeverity::Warning,
             format!("Run {id} was cancelled after {elapsed}"),
         ),
-        SimulationRunLifecycle::Completed => (
-            LogSeverity::Info,
-            format!("Run {id} completed in {elapsed}: {}", counts()),
-        ),
+        SimulationRunLifecycle::Completed => {
+            let completed = format!("Run {id} completed in {elapsed}: {}", counts());
+            match failed_points(run) {
+                Some(failed) => (LogSeverity::Warning, format!("{completed}. {failed}")),
+                None => (LogSeverity::Info, completed),
+            }
+        }
         // An interrupted run did not complete, whatever it finished first.
         SimulationRunLifecycle::Failed if run.analyses.iter().any(|analysis| analysis.success) => (
             LogSeverity::Error,

@@ -211,6 +211,62 @@ fn a_run_writes_its_start_and_end_in_the_session_and_its_account_in_its_own_log(
     assert_eq!(session[1].severity, summary.severity);
 }
 
+/// A stepped run that kept the points it solved counts the one it lost in the
+/// session's log and in its own, and names it with its reason.
+#[test]
+fn a_run_with_a_failed_point_ends_by_counting_and_naming_it() {
+    let export_io = MockExportWorkflowIo::default();
+    let (mut state, mut controller) = start_manual_batch(
+        "* one point divides by zero\n\
+         .param n=2\n\
+         V1 in 0 DC 1\n\
+         R1 in out 1k\n\
+         R2 out 0 {1k/(n-1)}\n\
+         .step param n list 1 2 3\n\
+         .op\n\
+         .end\n",
+    );
+    let run_sequence = controller.current_run_id.expect("the deck has a run");
+    while controller.has_active_batch() {
+        test_execution::wait_until_settled(&controller);
+        controller.update(&mut state, &export_io);
+    }
+
+    let run = state
+        .model
+        .simulation
+        .retained
+        .run_by_sequence(run_sequence)
+        .expect("the run is retained");
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed);
+    let named = "1 of 3 points failed, the first at N = 1: ";
+    let warned = run
+        .log
+        .lines()
+        .iter()
+        .find(|line| line.message.contains(named))
+        .expect("the run's log warns of the lost point");
+    assert_eq!(warned.severity, crate::diagnostics::LogSeverity::Warning);
+
+    let ended = state
+        .model
+        .log_buffer
+        .entries()
+        .last()
+        .expect("the session says how the run ended");
+    assert_eq!(ended.severity, crate::diagnostics::LogSeverity::Warning);
+    assert!(
+        ended
+            .message
+            .starts_with(&format!("Run {run_sequence} completed in "))
+            && ended.message.contains(": 0 errors, 1 warning. ")
+            && ended.message.contains(named)
+            && ended.message.contains("Division by zero"),
+        "{}",
+        ended.message
+    );
+}
+
 /// A typed deck's own parse warnings are advised in its run's log, as a
 /// headless run of the same deck advises them.
 #[cfg(not(target_arch = "wasm32"))]

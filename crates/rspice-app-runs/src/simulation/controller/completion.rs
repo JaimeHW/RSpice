@@ -289,6 +289,17 @@ impl SimulationController {
                 );
                 self.run_line(state.model_mut(), LogSeverity::Info, figures);
 
+                // A sweep that kept the points it solved is a result; the
+                // points it lost are counted here, where the reader is
+                // looking at the run.
+                if let Some(lost) = super::run_lines::failed_members(&sim_result) {
+                    self.run_line(
+                        state.model_mut(),
+                        LogSeverity::Warning,
+                        format!("{current_label}: {lost}"),
+                    );
+                }
+
                 // A short FFT record is a successful result with no
                 // spectrum. It is stated in the run's log as well as on the
                 // sheet, because the reader is looking at the run here.
