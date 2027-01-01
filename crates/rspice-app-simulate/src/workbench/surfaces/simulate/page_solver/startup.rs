@@ -25,8 +25,11 @@
 //! the grid from an operating point a kept run solved, with a caption beside
 //! it naming the run, and Remove all empties it; each is one step of Undo.
 
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
+
 use egui::Ui;
-use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net, startup_value};
+use rspice_simulation::netlist_preparation::startup_nets::{StartupNets, settable, startup_value};
 use rspice_simulation::output_contract::selection::OccurrenceNets;
 use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::design_variable::DesignVariable;
@@ -46,6 +49,7 @@ use crate::ui::widgets::table::{
 };
 use crate::ui::widgets::{Button, Problem, search_field};
 use crate::workbench::app_state::design_names::DesignNames;
+use crate::workbench::app_state::model::TestContentKey;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
 use crate::workbench::state::Workspace;
@@ -85,8 +89,122 @@ pub(super) struct Grid {
     /// The rows the last From run… set and the caption naming where they
     /// came from, shown while the grid still holds those rows.
     filled: Option<(String, Vec<NodeVoltage>)>,
-    /// Where the From run… picker opens, while it is open.
-    picker: Option<egui::Pos2>,
+    /// The From run… picker, while it is open.
+    picker: Option<from_run::Picker>,
+    /// The rows as the last frame resolved them.
+    resolved: Option<Arc<Resolved>>,
+}
+
+/// A grid's rows resolved against the design, and what the table shows of
+/// them: worked out once for each change of the test, its design or the
+/// filter, and read by every frame between.
+#[derive(Debug)]
+struct Resolved {
+    content: TestContentKey,
+    /// The names of the design, while its nets can be read: another list of
+    /// them is another design's.
+    names: Option<Arc<DesignNames>>,
+    filter: String,
+    pixels_per_point: f32,
+    /// The rows the filter shows, by their place in the plan's list.
+    shown: Vec<usize>,
+    /// The key of each row shown, then the Add node… row's.
+    keys: Vec<RowKey>,
+    /// Why the run could not start at each row of the plan's list.
+    stale: Vec<Option<String>>,
+    /// The widths the two columns take for the rows shown.
+    widths: [f32; 2],
+    /// What an open Node cell lists, made when one opens.
+    listed: OnceLock<Listed>,
+}
+
+/// The nets an open Node cell lists.
+#[derive(Debug)]
+struct Listed {
+    /// Every net a row can name, as its cell writes it, and in lower case.
+    addresses: Vec<(String, String)>,
+    /// The nets the grid's rows set, in lower case.
+    taken: HashSet<String>,
+}
+
+impl Resolved {
+    /// What an open Node cell lists of `nets`, the nets these rows were
+    /// resolved against.
+    fn listed(&self, rows: &[NodeVoltage], nets: Nets<'_>) -> &Listed {
+        self.listed.get_or_init(|| Listed {
+            addresses: addresses(nets)
+                .into_iter()
+                .map(|address| {
+                    let lower = address.to_lowercase();
+                    (address, lower)
+                })
+                .collect(),
+            taken: rows
+                .iter()
+                .map(|row| row.deck_net().to_lowercase())
+                .collect(),
+        })
+    }
+}
+
+/// `kind`'s rows as they stand, resolved: the ones kept, while nothing they
+/// were made from has changed.
+fn resolved(
+    ui: &Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: StartupKind,
+    nets: Nets<'_>,
+    variables: &[DesignVariable],
+) -> Arc<Resolved> {
+    let content = cx.model.test_content_key();
+    let names = nets.is_ok().then(|| cx.model.design_names());
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let grid = &mut cx.state.options.grids[slot(kind)];
+    if let Some(held) = grid.resolved.as_ref().filter(|held| {
+        held.content == content
+            && held.filter == grid.filter
+            && held.pixels_per_point == pixels_per_point
+            && held.names.as_ref().map(Arc::as_ptr) == names.as_ref().map(Arc::as_ptr)
+    }) {
+        return Arc::clone(held);
+    }
+    let rows = rows_of(kind, &cx.model.sim_setup.options);
+    let lookup = nets.ok().map(StartupNets::new);
+    let stale = rows
+        .iter()
+        .map(|row| {
+            row_net(&row.net, lookup.as_ref()?, names.as_deref()?)
+                .and_then(|_| startup_value(&row.value, variables))
+                .err()
+        })
+        .collect::<Vec<_>>();
+    let shown = shown_rows(rows, &grid.filter);
+    let keys = shown
+        .iter()
+        .map(|&index| RowKey::Text(rows[index].net.to_ascii_lowercase()))
+        .chain(std::iter::once(RowKey::Number(0)))
+        .collect();
+    let cells = shown
+        .iter()
+        .map(|&index| stored_cells(&rows[index], stale[index].as_deref()))
+        .collect::<Vec<_>>();
+    let widths = [Col::Node, Col::Value].map(|col| {
+        let cells = cells.iter().filter_map(|row| row.get(col.index()));
+        fitted_standard_width(ui, col.head(), cells)
+    });
+    let made = Arc::new(Resolved {
+        content,
+        names,
+        filter: grid.filter.clone(),
+        pixels_per_point,
+        shown,
+        keys,
+        stale,
+        widths,
+        listed: OnceLock::new(),
+    });
+    grid.resolved = Some(Arc::clone(&made));
+    made
 }
 
 /// What one of the grids last refused and why, while its cell still shows
@@ -120,6 +238,13 @@ impl Col {
         match self {
             Self::Node => 0,
             Self::Value => 1,
+        }
+    }
+
+    const fn head(self) -> &'static str {
+        match self {
+            Self::Node => "Node",
+            Self::Value => "Value",
         }
     }
 
@@ -189,13 +314,11 @@ pub(super) fn show(
     // The band and the head reach the column's edges.
     let edges = ui.max_rect().x_range();
     let bottom = panel_body(ui, |ui| {
-        let rows = rows_of(kind, &cx.model.sim_setup.options);
-        let grid = &cx.state.options.grids[slot(kind)];
-        let shown = shown_rows(rows, &grid.filter).len();
-        let count = if grid.filter.trim().is_empty() {
-            rows.len().to_string()
+        let rows = resolved(ui, cx, kind, nets, variables);
+        let count = if rows.filter.trim().is_empty() {
+            rows.stale.len().to_string()
         } else {
-            format!("{shown} of {}", rows.len())
+            format!("{} of {}", rows.shown.len(), rows.stale.len())
         };
         section_header(ui, kind.label(), Some(&count));
         band(ui, cx, kind);
@@ -245,7 +368,8 @@ fn place_in(shown: &[usize], index: usize) -> Option<Place> {
 /// set, the caption naming where they came from.
 fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     let unavailable = from_run_unavailable(cx.model);
-    let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
+    let rows = rows_of(kind, &cx.model.sim_setup.options);
+    let held = rows.len();
     let grid = &mut cx.state.options.grids[slot(kind)];
     let mut remove = false;
     egui::Frame::NONE
@@ -275,13 +399,16 @@ fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
                         .unavailable(unavailable)
                         .show(ui);
                     // An open picker follows its button as the page reflows.
-                    if (from.clicked() && unavailable.is_none()) || grid.picker.is_some() {
-                        grid.picker = Some(from.rect.left_bottom());
+                    let under = from.rect.left_bottom();
+                    if let Some(picker) = &mut grid.picker {
+                        picker.anchor = under;
+                    } else if from.clicked() && unavailable.is_none() {
+                        grid.picker = Some(from_run::Picker::at(under));
                     }
                     // Between the filter and the buttons, in the band's one
                     // row, so the grid's head stays level with its neighbour's.
                     if let Some((caption, _)) =
-                        grid.filled.as_ref().filter(|(_, filled)| *filled == rows)
+                        grid.filled.as_ref().filter(|(_, filled)| filled == rows)
                     {
                         let t = Tokens::get(ui.ctx());
                         ui.add(
@@ -293,7 +420,7 @@ fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
             });
         });
     if remove {
-        let places = (0..rows.len()).map(Place::Row).collect::<Vec<_>>();
+        let places = (0..held).map(Place::Row).collect::<Vec<_>>();
         delete_rows(cx, kind, &places);
     }
     from_run_picker(ui, cx, kind);
@@ -313,7 +440,11 @@ pub(in crate::workbench::surfaces::simulate) fn open_from_run(
     kind: StartupKind,
     anchor: egui::Pos2,
 ) {
-    cx.state.options.grids[slot(kind)].picker = Some(anchor);
+    let picker = &mut cx.state.options.grids[slot(kind)].picker;
+    match picker {
+        Some(picker) => picker.anchor = anchor,
+        None => *picker = Some(from_run::Picker::at(anchor)),
+    }
 }
 
 /// `kind`'s From run… picker, while it is open. A choice replaces the
@@ -324,28 +455,26 @@ pub(in crate::workbench::surfaces::simulate) fn from_run_picker(
     cx: &mut Cx<'_, SimulateFeature>,
     kind: StartupKind,
 ) {
-    let Some(anchor) = cx.state.options.grids[slot(kind)].picker else {
+    let Some(picker) = &mut cx.state.options.grids[slot(kind)].picker else {
         return;
     };
-    let sources = from_run::sources(cx.model);
-    let names = cx.model.design_names();
-    let nets = cx.model.simulation_occurrence_nets();
-    let nets = nets.as_deref().map(Vec::as_slice);
     let mut open = true;
-    let chosen = from_run::picker(
+    let chosen = picker.show(
         ui,
         egui::Id::new((table_id(kind), "from-run")),
-        anchor,
         &mut open,
-        &sources,
-        nets,
-        &names,
+        cx.model,
     );
+    let fill = chosen.and_then(|choice| {
+        let nets = cx.model.simulation_occurrence_nets().ok();
+        let nets = nets.as_deref().map_or(&[][..], Vec::as_slice);
+        choice.fill(cx.model, &StartupNets::new(nets))
+    });
     let grid = &mut cx.state.options.grids[slot(kind)];
     if !open {
         grid.picker = None;
     }
-    let Some(fill) = chosen else {
+    let Some(fill) = fill else {
         return;
     };
     grid.table.selection = None;
@@ -358,19 +487,10 @@ pub(in crate::workbench::surfaces::simulate) fn from_run_picker(
 }
 
 /// What a row of the grid shows: its net as the deck spells it, its value,
-/// and the failure's mark on the net when the run could not start there.
-fn stored_cells(
-    row: &NodeVoltage,
-    nets: Nets<'_>,
-    names: &DesignNames,
-    variables: &[DesignVariable],
-) -> Vec<Cell> {
+/// and the failure's mark on the net when the run could not start there, for
+/// the reason `stale`.
+fn stored_cells(row: &NodeVoltage, stale: Option<&str>) -> Vec<Cell> {
     let net = row.deck_net();
-    let stale = nets.ok().and_then(|nets| {
-        row_net(&row.net, nets, names)
-            .and_then(|_| startup_value(&row.value, variables))
-            .err()
-    });
     let node = match stale {
         Some(reason) => Cell::code(net.clone())
             .marked(Problem::Failure)
@@ -422,14 +542,14 @@ fn table(
     nets: Nets<'_>,
     variables: &[DesignVariable],
 ) {
-    let rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
-    let names = cx.model.design_names();
+    let resolved = resolved(ui, cx, kind, nets, variables);
+    let rows = rows_of(kind, &cx.model.sim_setup.options);
     let grid = &mut cx.state.options.grids[slot(kind)];
-    let shown = shown_rows(&rows, &grid.filter);
+    let shown = resolved.shown.as_slice();
     let count = shown.len() + 1;
-    let place_at = |index: usize| place_in(&shown, index);
+    let place_at = |index: usize| place_in(shown, index);
     let index_of = |place: Place| match place {
-        Place::Row(index) => shown.iter().position(|&row| row == index),
+        Place::Row(index) => shown.binary_search(&index).ok(),
         Place::New => Some(shown.len()),
     };
     if grid
@@ -447,59 +567,44 @@ fn table(
         grid.refused = None;
     }
 
-    let mut cells = shown
-        .iter()
-        .map(|&index| stored_cells(&rows[index], nets, &names, variables))
-        .collect::<Vec<_>>();
-    cells.push(new_cells(grid.adding.as_deref()));
-    if let Some(refused) = &grid.refused
-        && let Some(cell) = index_of(refused.place)
-            .and_then(|index| cells.get_mut(index))
-            .and_then(|row| row.get_mut(refused.col.index()))
-    {
+    // The cell the test refused shows what was typed there.
+    let refused = grid.refused.as_ref().and_then(|refused| {
         let sort = match refused.place {
             Place::New => SortKey::Missing,
             Place::Row(_) => SortKey::Text(refused.text.clone()),
         };
-        *cell = Cell::code(refused.text.clone())
+        let cell = Cell::code(refused.text.clone())
             .marked(Problem::Failure)
             .hint(refused.reason.clone())
             .editable()
             .sort_by(sort);
-    }
-    let keys = shown
-        .iter()
-        .map(|&index| RowKey::Text(rows[index].net.to_ascii_lowercase()))
-        .chain(std::iter::once(RowKey::Number(0)))
-        .collect::<Vec<_>>();
-
-    let open_text = grid.open.as_ref().map(|open| (open.col, open.text.clone()));
+        Some((index_of(refused.place)?, refused.col.index(), cell))
+    });
+    let adding = new_cells(grid.adding.as_deref());
+    // The columns fit the rows, kept, and the cells that are no row's yet.
     let widths = [Col::Node, Col::Value].map(|col| {
-        let typed = open_text
-            .iter()
-            .filter(|(at, _)| *at == col)
-            .map(|(_, text)| Cell::code(text.clone()))
-            .collect::<Vec<_>>();
-        let head = match col {
-            Col::Node => "Node",
-            Col::Value => "Value",
-        };
-        fitted_standard_width(
-            ui,
-            head,
-            cells
-                .iter()
-                .filter_map(|row| row.get(col.index()))
-                .chain(typed.iter()),
-        )
+        let typed = grid
+            .open
+            .as_ref()
+            .filter(|open| open.col == col)
+            .map(|open| Cell::code(open.text.clone()));
+        let refused = refused
+            .as_ref()
+            .filter(|(_, column, _)| *column == col.index())
+            .map(|(.., cell)| cell);
+        let unset = adding
+            .get(col.index())
+            .into_iter()
+            .chain(&typed)
+            .chain(refused);
+        resolved.widths[col.index()].max(fitted_standard_width(ui, col.head(), unset))
     });
     let columns = [
-        Column::name("Node", widths[0]),
-        Column::number("Value", widths[1]),
+        Column::name(Col::Node.head(), widths[0]),
+        Column::number(Col::Value.head(), widths[1]),
     ];
-    let all = addresses(nets);
     if let Some(open) = grid.open.as_mut().filter(|open| open.col == Col::Node) {
-        let list = narrowed(&all, &open.text, &rows, open.place);
+        let list = narrowed(resolved.listed(rows, nets), &open.text, rows, open.place);
         let shown = list.iter().collect::<Vec<_>>();
         // A press on a listed net writes it into the cell before the press
         // closes the cell.
@@ -530,13 +635,25 @@ fn table(
     });
     let response = DataTable::new(table_id(kind), &columns, count)
         .state(&mut grid.table)
-        .keys(&keys)
+        .keys(&resolved.keys)
         .standard_rows()
         .cell_selection()
         .multi_select()
         .copy_selection(std::mem::take(&mut grid.copy_asked))
         .editing(editor)
-        .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
+        .show(ui, |index| {
+            let mut cells = match place_at(index) {
+                Some(Place::Row(row)) => stored_cells(&rows[row], resolved.stale[row].as_deref()),
+                Some(Place::New) => adding.clone(),
+                None => Vec::new(),
+            };
+            if let Some((_, column, cell)) = refused.as_ref().filter(|(row, ..)| *row == index)
+                && let Some(shown) = cells.get_mut(*column)
+            {
+                shown.clone_from(cell);
+            }
+            cells
+        });
 
     let mut acts = Vec::new();
     match response.edited {
@@ -610,8 +727,8 @@ fn table(
         ui,
         kind,
         &mut cx.state.options.grids[slot(kind)],
-        &all,
-        &rows,
+        &resolved,
+        rows_of(kind, &cx.model.sim_setup.options),
         nets,
     );
 }
@@ -646,20 +763,20 @@ fn addresses(nets: Nets<'_>) -> Vec<String> {
 /// The nets an open Node cell at `place` lists for `typed`: those whose
 /// address holds it, whatever the case, less the nets the grid's other rows
 /// already set.
-fn narrowed(all: &[String], typed: &str, rows: &[NodeVoltage], place: Place) -> Vec<String> {
+fn narrowed(listed: &Listed, typed: &str, rows: &[NodeVoltage], place: Place) -> Vec<String> {
     let needle = typed.trim().to_lowercase();
-    let taken = rows
+    let own = match place {
+        Place::Row(index) => rows.get(index).map(|row| row.deck_net().to_lowercase()),
+        Place::New => None,
+    };
+    listed
+        .addresses
         .iter()
-        .enumerate()
-        .filter(|(index, _)| Place::Row(*index) != place)
-        .map(|(_, row)| row.deck_net().to_lowercase())
-        .collect::<Vec<_>>();
-    all.iter()
-        .filter(|address| {
-            let address = address.to_lowercase();
-            address.contains(&needle) && !taken.contains(&address)
+        .filter(|(_, address)| {
+            address.contains(&needle)
+                && (own.as_ref() == Some(address) || !listed.taken.contains(address))
         })
-        .cloned()
+        .map(|(address, _)| address.clone())
         .collect()
 }
 
@@ -669,7 +786,7 @@ fn list_nets(
     ui: &Ui,
     kind: StartupKind,
     grid: &mut Grid,
-    all: &[String],
+    resolved: &Resolved,
     rows: &[NodeVoltage],
     nets: Nets<'_>,
 ) {
@@ -690,11 +807,12 @@ fn list_nets(
     else {
         return;
     };
-    let list = narrowed(all, &open.text, rows, open.place);
+    let listed = resolved.listed(rows, nets);
+    let list = narrowed(listed, &open.text, rows, open.place);
     let shown = list.iter().collect::<Vec<_>>();
     let empty = match nets {
         Err(reason) => reason.as_str(),
-        Ok(_) if all.is_empty() => "The design has no net to set",
+        Ok(_) if listed.addresses.is_empty() => "The design has no net to set",
         Ok(_) => NOTHING_MATCHES,
     };
     // A click was taken as it pressed, before the press closed the cell.
@@ -814,8 +932,8 @@ fn cancel_cell(cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind, cell: &OpenC
 /// The design's spelling of the net `name` names, or why a row cannot name
 /// it. A net the design lacks is said as every name field says it; a name
 /// no net can have, ground among them, keeps its own reason.
-fn row_net(name: &str, nets: &[OccurrenceNets], names: &DesignNames) -> Result<String, String> {
-    startup_net(name, nets).map_err(|problem| {
+fn row_net(name: &str, nets: &StartupNets<'_>, names: &DesignNames) -> Result<String, String> {
+    nets.address(name).map_err(|problem| {
         let unnamable = ProbeTarget::parse(name.trim())
             .ok()
             .is_none_or(|target| net_name_problem(&target.leaf).is_some());
@@ -837,8 +955,8 @@ fn drawn_net(
     nets: Nets<'_>,
     names: &DesignNames,
 ) -> Result<String, String> {
-    let nets = nets.map_err(Clone::clone)?;
-    let net = row_net(text, nets, names)?;
+    let nets = StartupNets::new(nets.map_err(Clone::clone)?);
+    let net = row_net(text, &nets, names)?;
     let taken = rows
         .iter()
         .enumerate()
@@ -1024,6 +1142,7 @@ fn paste_rows(
 ) {
     let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
     let names = cx.model.design_names();
+    let nets = nets.map(StartupNets::new).map_err(Clone::clone);
     let mut problems = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let mut words = line.split('\t').map(str::trim);
@@ -1035,6 +1154,7 @@ fn paste_rows(
             continue;
         }
         let read = nets
+            .as_ref()
             .map_err(Clone::clone)
             .and_then(|nets| row_net(node, nets, &names))
             .and_then(|net| startup_value(value, variables).map(|value| (net, value)));
@@ -1170,3 +1290,6 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
         None => {}
     }
 }
+
+#[cfg(test)]
+mod tests;
