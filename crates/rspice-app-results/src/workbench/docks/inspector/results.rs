@@ -494,6 +494,7 @@ fn active_result_pane(
 /// The plot's own gestures can only ever say "a bit more than that". Holding
 /// a decade while a parameter sweeps, or putting two runs on identical axes
 /// so their curves can be compared at all, needs the numbers themselves.
+/// An axis nothing is drawn along has no interval, and no row.
 fn axis_limit_row(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
@@ -508,6 +509,9 @@ fn axis_limit_row(
         active_axis_is_pinned, active_axis_range, set_active_axis_range,
     };
 
+    let Some(shown) = active_axis_range(state.results_reads(), facts, axis) else {
+        return;
+    };
     let viewer = state.results.session.viewer;
     let pinned = active_axis_is_pinned(state.results_reads(), axis);
     // The unit the field writes after its numbers, and strips before reading
@@ -554,11 +558,8 @@ fn axis_limit_row(
         against_a_signal: session.xy_focus.active.clone().filter(|_| stack),
     };
     let unit = field.symbol();
-    let current = active_axis_range(state.results_reads(), facts, axis)
-        .map(|(low, high)| (field.of_stored(low), field.of_stored(high)));
-    let committed = current
-        .map(|range| format_axis_range(range, unit))
-        .unwrap_or_default();
+    let current = (field.of_stored(shown.0), field.of_stored(shown.1));
+    let committed = format_axis_range(current, unit);
     let key = (viewer, axis);
     let drafts = &mut state.results.session.axis_range_drafts;
     if drafts.get(&key).is_some_and(|draft| draft.of != of) {
@@ -570,10 +571,11 @@ fn axis_limit_row(
     let mut text = draft.map_or_else(|| committed.clone(), |draft| draft.text.clone());
     // A field too narrow for the interval shows it to fewer digits at rest,
     // never cut through its own ellipsis; a draft shows as typed.
-    let shorter = current
-        .filter(|_| text == committed)
-        .map(|range| shorter_axis_ranges(range, unit))
-        .unwrap_or_default();
+    let shorter = if text == committed {
+        shorter_axis_ranges(current, unit)
+    } else {
+        Vec::new()
+    };
     let (edit, reset) = property_row_input_action(
         ui,
         label,
