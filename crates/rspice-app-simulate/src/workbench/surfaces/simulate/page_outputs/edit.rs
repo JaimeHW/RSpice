@@ -693,22 +693,35 @@ fn set_output_limit(
         (None, comparison) => {
             let name = output.name.clone();
             edit_specifications(cx, move |definitions| {
-                let taken = definitions
-                    .iter()
-                    .map(|definition| definition.measurement.to_lowercase())
-                    .collect::<Vec<_>>();
-                let measurement = measurement_name_for(&name, &taken)
-                    .ok_or_else(|| format!("{name} cannot name a limit"))?;
-                let mut definition = new_definition(&measurement, &unit);
-                definition.output = Some(id);
-                definition.requirement_name = name;
-                let detail = set_limit(&mut definition, comparison);
+                let (definition, detail) = limit_on(definitions, id, &name, &unit, comparison)?;
                 definitions.push(definition);
                 Ok(detail)
             })
         }
     };
     edited.map(|_| ()).map_err(|problem| sentence(&problem))
+}
+
+/// The limit `comparison`, in `unit`, on the output `id` named `name`, beside
+/// the test's `others`, and what setting it says.
+fn limit_on(
+    others: &[SpecificationDefinition],
+    id: SavedOutputId,
+    name: &str,
+    unit: &str,
+    comparison: SpecificationComparison,
+) -> Result<(SpecificationDefinition, String), String> {
+    let taken = others
+        .iter()
+        .map(|definition| definition.measurement.to_lowercase())
+        .collect::<Vec<_>>();
+    let measurement =
+        measurement_name_for(name, &taken).ok_or_else(|| format!("{name} cannot name a limit"))?;
+    let mut definition = new_definition(&measurement, unit);
+    definition.output = Some(id);
+    definition.requirement_name = name.to_owned();
+    let detail = set_limit(&mut definition, comparison);
+    Ok((definition, detail))
 }
 
 /// Tick or clear Plot or Save on `ids`, as one step of Undo.
@@ -981,13 +994,16 @@ pub(super) fn duplicate(
     }
 }
 
-/// One output a pasted line names: its name and expression, and its Plot and
-/// Save ticks when the copy carried them.
+/// One output a pasted line names: its name and expression, and whatever else
+/// the line gives; a field the text has no column for, or leaves empty, is
+/// not given.
 struct PastedRow {
     name: String,
     expression: String,
+    analyses: Option<String>,
     plot: Option<bool>,
     save: Option<bool>,
+    limit: Option<String>,
 }
 
 /// The rows of tab-separated text under the heads Copy writes; a line
@@ -1003,30 +1019,26 @@ fn read_pasted(text: &str) -> Vec<PastedRow> {
             .iter()
             .position(|held| held.eq_ignore_ascii_case(head))
     };
-    let (name, expression, plot, save, rows): (_, _, _, _, Vec<&str>) =
+    let (name, expression, others, rows): (_, _, _, Vec<&str>) =
         match (column("Name"), column("Expression")) {
             (Some(name), Some(expression)) => (
                 name,
                 expression,
-                column("Plot"),
-                column("Save"),
+                ["Analyses", "Plot", "Save", "Limit"].map(column),
                 lines.collect(),
             ),
             _ => (
                 0,
                 1,
-                None,
-                None,
+                [None; 4],
                 std::iter::once(first).chain(lines).collect(),
             ),
         };
-    let tick = |field: Option<&str>| {
-        field.map(|field| {
-            matches!(
-                field.trim().to_lowercase().as_str(),
-                "yes" | "true" | "1" | "\u{2713}" | "x" | "on"
-            )
-        })
+    let tick = |field: String| {
+        matches!(
+            field.to_lowercase().as_str(),
+            "yes" | "true" | "1" | "\u{2713}" | "x" | "on"
+        )
     };
     rows.into_iter()
         .filter_map(|line| {
@@ -1040,18 +1052,60 @@ fn read_pasted(text: &str) -> Vec<PastedRow> {
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| expression.clone());
+            let [analyses, plot, save, limit] = others.map(|at| {
+                let field = fields.get(at?)?.trim();
+                (!field.is_empty()).then(|| field.to_owned())
+            });
             Some(PastedRow {
                 name,
                 expression,
-                plot: tick(plot.and_then(|at| fields.get(at).copied())),
-                save: tick(save.and_then(|at| fields.get(at).copied())),
+                analyses,
+                plot: plot.map(tick),
+                save: save.map(tick),
+                limit,
             })
         })
         .collect()
 }
 
-/// Add the outputs pasted `text` names, as one step of Undo: a name the test
-/// has takes the first free copy of it.
+/// The analyses a pasted Analyses field names, of `held`, the test's by the
+/// names they are listed by: those it has, and the words of the ones it has
+/// not. A name may hold the comma that parts two of them, so the longest one
+/// that fits is read.
+pub(super) fn analyses_named(
+    words: &str,
+    held: &[(String, AnalysisInstanceId)],
+) -> (Vec<AnalysisInstanceId>, Vec<String>) {
+    const BETWEEN: &str = ", ";
+    let (mut found, mut missing) = (Vec::new(), Vec::new());
+    let mut rest = words;
+    while !rest.is_empty() {
+        let named = held
+            .iter()
+            .filter(|(name, _)| {
+                rest.strip_prefix(name.as_str())
+                    .is_some_and(|after| after.is_empty() || after.starts_with(BETWEEN))
+            })
+            .max_by_key(|(name, _)| name.len());
+        let length = if let Some((name, id)) = named {
+            if !found.contains(id) {
+                found.push(*id);
+            }
+            name.len()
+        } else {
+            let length = rest.find(BETWEEN).unwrap_or(rest.len());
+            missing.push(rest[..length].to_owned());
+            length
+        };
+        rest = rest[length..].strip_prefix(BETWEEN).unwrap_or_default();
+    }
+    (found, missing)
+}
+
+/// Add the outputs pasted `text` names, as one step of Undo, each with the
+/// ticks, analyses and limit its row gives: a name the test has takes the
+/// first free copy of it. What a row gives and this test cannot take is said
+/// beside what was pasted.
 pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text: &str) {
     let pasted = read_pasted(text);
     if pasted.is_empty() {
@@ -1061,6 +1115,29 @@ pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPl
         .iter()
         .map(|output| output.name.to_lowercase())
         .collect::<Vec<_>>();
+    let analyses = cx
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .map(|plan| {
+            plan.instances()
+                .iter()
+                .enumerate()
+                .map(|(index, instance)| {
+                    let name = plan
+                        .instance_list_label(index)
+                        .unwrap_or_else(|| instance.display_name().to_owned());
+                    (name, instance.id())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let held = super::check::plan_payload(cx.model)
+        .map(|payload| payload.specification_definitions.clone())
+        .unwrap_or_default();
+    let limits_held = held.len();
+    let mut limits = held;
+    let mut left_out = Vec::new();
     let mut added = Vec::new();
     for row in pasted {
         let name = if taken.contains(&row.name.to_lowercase()) {
@@ -1095,6 +1172,51 @@ pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPl
         if let Some(save) = row.save {
             output.save = save;
         }
+        if let Some(words) = row
+            .analyses
+            .filter(|words| !words.eq_ignore_ascii_case(super::cells::EVERY_ANALYSIS))
+        {
+            let none = words.eq_ignore_ascii_case(super::cells::NO_ANALYSIS);
+            let (found, missing) = if none {
+                Default::default()
+            } else {
+                analyses_named(&words, &analyses)
+            };
+            if found.is_empty() && !none {
+                left_out.push(format!(
+                    "{name} is read from every analysis: this test has none of those it \
+                     was copied with."
+                ));
+            } else {
+                output.compatible_analyses = SavedOutputCompatibility::Chosen { analyses: found };
+                if !missing.is_empty() {
+                    left_out.push(format!(
+                        "{name} is not read from {}, which this test does not have.",
+                        missing.join(", ")
+                    ));
+                }
+            }
+        }
+        if let Some(words) = row.limit {
+            let unit = output.value_unit();
+            match parse_limit(
+                &words,
+                &unit,
+                &SpecificationComparison::Tracked,
+                cx.model.preferences.quantity_presentation_policy(),
+                cx.wb.number_locale,
+            )
+            .and_then(|comparison| match comparison {
+                SpecificationComparison::Tracked => Ok(None),
+                comparison => limit_on(&limits, output.id, &name, &unit, comparison).map(Some),
+            }) {
+                Ok(Some((definition, _))) => limits.push(definition),
+                Ok(None) => {}
+                Err(problem) => {
+                    left_out.push(format!("{name} has no limit: {}", sentence(&problem)));
+                }
+            }
+        }
         taken.push(name.to_lowercase());
         added.push(output);
     }
@@ -1109,11 +1231,21 @@ pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPl
                 .content
                 .add_saved_output(plan_id, output)
                 .map_err(|error| plain(&error))
-        })
+        })?;
+        if limits.len() > limits_held {
+            workspace
+                .content
+                .replace_active_specification_definitions(plan_id, limits);
+        }
+        Ok(())
     }) {
         Ok(()) => {
             cx.state.selected_saved_output = last;
             cx.state.outputs.reveal = true;
+            if !left_out.is_empty() {
+                cx.model
+                    .report_warning("Outputs pasted in part", left_out.join(" "));
+            }
         }
         Err(reason) => cx.model.report_failure(OUTPUTS_NOT_PASTED, reason),
     }

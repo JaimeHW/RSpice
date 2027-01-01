@@ -852,6 +852,54 @@ fn copied_by_the_table(
         })
 }
 
+/// A copied row carries its Tunable tick, and a shared variable the test sets
+/// itself the value it has in the test.
+#[test]
+fn a_copied_variable_keeps_its_tick_and_an_overridden_one_the_tests_value() {
+    let (mut source, source_plan) = seeded(&[("VDD", "2.0"), ("W1", "4u")]);
+    share(&mut source, &[("VDD", "1.8")]);
+    type_into(&mut source, "VDD", Col::Value, "2.5").expect("the value is taken");
+    for (name, tunable) in [("VDD", true), ("W1", false)] {
+        let mut variable = stored(&source, name).clone();
+        variable.tunable = tunable;
+        source
+            .model
+            .workspace
+            .content
+            .replace_design_variable(source_plan, variable.id, variable)
+            .expect("the plan accepts it");
+    }
+    let page = &mut source.state.variables;
+    assert!(page.view.refresh(
+        source_plan,
+        variables(&source.model, source_plan),
+        &source.model.sim_setup.shared_variables,
+        4,
+        None
+    ));
+    page.table.select(0, None);
+    page.table.others.push(Selection {
+        row: 1,
+        key: None,
+        column: None,
+    });
+    page.copy_asked = true;
+    let first = page.view.name_at(0).expect("two rows").to_owned();
+    source.state.selected_design_variable = Some(first);
+    let copied = copied_by_the_table(&mut source, source_plan).expect("the table copies");
+
+    let (mut other, plan_id) = seeded(&[]);
+    paste_rows(&mut other.cx(), plan_id, &copied);
+    let vdd = stored(&other, "VDD");
+    assert_eq!(
+        (vdd.expression.as_str(), vdd.tunable),
+        ("2.5", true),
+        "{copied}"
+    );
+    let width = stored(&other, "W1");
+    assert_eq!((width.expression.as_str(), width.tunable), ("4u", false));
+}
+
 #[test]
 fn rows_copied_here_paste_into_another_test_as_one_step_and_a_name_it_has_takes_the_value() {
     let (mut source, source_plan) = seeded(&[("W1", "4u"), ("VDD", "1.8")]);

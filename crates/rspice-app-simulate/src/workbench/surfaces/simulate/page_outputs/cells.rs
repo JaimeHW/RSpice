@@ -16,13 +16,22 @@ use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
 use crate::product::{AnalysisInstanceId, SavedOutputId};
+use crate::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 use crate::state::{SavedOutput, SavedOutputCompatibility, SimulationRun, SimulationState};
 use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{Cell, SortKey, TextRun, Tone, reading_runs};
 use crate::ui::widgets::{Outcome, Problem};
 use crate::workbench::app_state::Model;
+use crate::workbench::surfaces::verify::specification_edit::limit_spelling;
 
 use super::{COLUMNS, Col, OutputCheck};
+
+/// What the Analyses column says of an output read from every analysis.
+pub(super) const EVERY_ANALYSIS: &str = "All";
+
+/// What the Analyses column says of an output whose chosen analyses are all
+/// gone from the test.
+pub(super) const NO_ANALYSIS: &str = "None";
 
 /// Everything a row is drawn from beyond the output itself.
 pub(super) struct Facts<'a> {
@@ -37,11 +46,19 @@ pub(super) struct Facts<'a> {
     /// included.
     simulation: &'a SimulationState,
     digits: usize,
+    /// How a limit's numbers are typed, which is how they are copied.
+    locale: UiNumberLocale,
+    policy: QuantityPresentationPolicy,
     wash: egui::Color32,
 }
 
 impl<'a> Facts<'a> {
-    pub(super) fn of(model: &'a Model, check: &'a OutputCheck, wash: egui::Color32) -> Self {
+    pub(super) fn of(
+        model: &'a Model,
+        check: &'a OutputCheck,
+        locale: UiNumberLocale,
+        wash: egui::Color32,
+    ) -> Self {
         let labels = model
             .sim_setup
             .stable_analysis_plan()
@@ -76,6 +93,8 @@ impl<'a> Facts<'a> {
             judged,
             simulation: &model.simulation,
             digits: significant_digits(model),
+            locale,
+            policy: model.preferences.quantity_presentation_policy(),
             wash,
         }
     }
@@ -83,7 +102,11 @@ impl<'a> Facts<'a> {
 
 /// One key for everything [`Facts`] reads, so the rows are made again only
 /// when one of them changed.
-pub(super) fn source_key(model: &Model, check: &std::sync::Arc<OutputCheck>) -> u64 {
+pub(super) fn source_key(
+    model: &Model,
+    check: &std::sync::Arc<OutputCheck>,
+    locale: UiNumberLocale,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (std::sync::Arc::as_ptr(check) as usize).hash(&mut hasher);
     model
@@ -95,6 +118,10 @@ pub(super) fn source_key(model: &Model, check: &std::sync::Arc<OutputCheck>) -> 
         .map(|run| run.run_id)
         .hash(&mut hasher);
     significant_digits(model).hash(&mut hasher);
+    locale.decimal_separator.hash(&mut hasher);
+    let policy = model.preferences.quantity_presentation_policy();
+    std::mem::discriminant(&policy.engineering_suffixes).hash(&mut hasher);
+    std::mem::discriminant(&policy.decimal_separator_input).hash(&mut hasher);
     if let Ok(plan) = model.sim_setup.stable_analysis_plan() {
         for (index, instance) in plan.instances().iter().enumerate() {
             plan.instance_list_label(index)
@@ -189,7 +216,7 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
     cells[Col::Save.index()] = Cell::empty()
         .check(output.save)
         .sort_by(SortKey::Number(f64::from(u8::from(output.save))));
-    cells[Col::Limit.index()] = limit_cell(limit, &unit);
+    cells[Col::Limit.index()] = limit_cell(limit, &unit, facts);
     cells[Col::Value.index()] = value.map_or_else(
         || absent_value(wrong.as_ref()),
         |value| match open {
@@ -403,8 +430,10 @@ fn status_words(wrong: &Wrong, unit: &str, digits: usize) -> String {
 /// once every one chosen is gone from the test.
 fn analyses_text(scope: &SavedOutputCompatibility, facts: &Facts<'_>) -> String {
     match scope {
-        SavedOutputCompatibility::AllCompatibleAnalyses => "All".to_owned(),
-        SavedOutputCompatibility::Chosen { analyses } if analyses.is_empty() => "None".to_owned(),
+        SavedOutputCompatibility::AllCompatibleAnalyses => EVERY_ANALYSIS.to_owned(),
+        SavedOutputCompatibility::Chosen { analyses } if analyses.is_empty() => {
+            NO_ANALYSIS.to_owned()
+        }
         SavedOutputCompatibility::Chosen { analyses } => analyses
             .iter()
             .map(|id| {
@@ -419,9 +448,10 @@ fn analyses_text(scope: &SavedOutputCompatibility, facts: &Facts<'_>) -> String 
     }
 }
 
-/// The limit as Verify writes it, its sign and unit muted; empty, and open
-/// for one, where the output has none.
-fn limit_cell(limit: Option<&SpecificationDefinition>, unit: &str) -> Cell {
+/// The limit as Verify writes it, its sign and unit muted, which a copied row
+/// carries with every digit it has. An output with no limit has an empty cell
+/// that takes one.
+fn limit_cell(limit: Option<&SpecificationDefinition>, unit: &str, facts: &Facts<'_>) -> Cell {
     let Some(limit) = limit else {
         return Cell::empty().editable().sort_by(SortKey::Missing);
     };
@@ -430,7 +460,15 @@ fn limit_cell(limit: Option<&SpecificationDefinition>, unit: &str) -> Cell {
         (None, None) => SortKey::Missing,
     };
     match rspice_results::verification::limit_text(&limit.comparison, unit) {
-        Some(text) => Cell::runs(limit_runs(&text)).editable().sort_by(key),
+        Some(text) => Cell::runs(limit_runs(&text))
+            .editable()
+            .sort_by(key)
+            .copied_as(limit_spelling(
+                &limit.comparison,
+                unit,
+                facts.policy,
+                facts.locale,
+            )),
         None => Cell::empty().editable().sort_by(key),
     }
 }

@@ -263,14 +263,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         check::output_check(cx.model, cx.handles.run_controller),
     ) {
         (Some(plan_id), Ok(check)) => {
-            let source = cells::source_key(cx.model, &check);
+            let locale = cx.wb.number_locale;
+            let source = cells::source_key(cx.model, &check, locale);
             let page = &mut cx.state.outputs;
             if page.view.source != Some(source) || page.view.plan != Some(plan_id) {
                 let wash = crate::ui::tokens::Tokens::get(ui.ctx())
                     .color
                     .err
                     .gamma_multiply(0.14);
-                let facts = cells::Facts::of(cx.model, &check, wash);
+                let facts = cells::Facts::of(cx.model, &check, locale, wash);
                 let view = &mut cx.state.outputs.view;
                 view.rows = check
                     .payload

@@ -9,6 +9,7 @@ use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
 use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
 
+use super::cells::NO_ANALYSIS;
 use super::edit::{self, SaveChoice};
 use super::{Col, OpenCell, PICK_OWNER, Row, begin_add, take_picks};
 use crate::product::SavedOutputId;
@@ -451,6 +452,168 @@ fn duplicate_copies_under_a_free_name_and_paste_adds_copied_rows() {
         SavedOutputDisplayIntent::DataBrowserOnly
     );
     assert!(idd.save);
+}
+
+/// What the page's table copied on one frame drawn of it, every row chosen.
+fn copied_by_the_table(harness: &mut FeatureHarness<SimulateFeature>) -> String {
+    use rspice_ui_kit::raster::HeadlessContext as _;
+
+    let listed = outputs(harness);
+    let count = listed.len();
+    harness.state.selected_saved_output = Some(listed[0].name.clone());
+    let page = &mut harness.state.outputs;
+    page.table.select(0, None);
+    page.table
+        .others
+        .extend((1..count).map(|row| crate::ui::widgets::table::Selection {
+            row,
+            key: None,
+            column: None,
+        }));
+    page.copy_asked = true;
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let output = ctx.run_headless(egui::RawInput::default(), |ui| {
+        super::show(ui, &mut harness.cx());
+    });
+    output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("the table copies the chosen rows")
+}
+
+/// A copied output carries its ticks, its analyses and its limit into another
+/// test, in one step; what that test cannot take is said.
+#[test]
+fn a_copied_output_keeps_its_ticks_analyses_and_limit_where_it_is_pasted() {
+    let first_analysis = |harness: &FeatureHarness<SimulateFeature>| {
+        let plan = harness.model.sim_setup.stable_analysis_plan().unwrap();
+        (
+            plan.instance_list_label(0).expect("a name"),
+            plan.instances()[0].id(),
+        )
+    };
+    let limits = |harness: &FeatureHarness<SimulateFeature>| {
+        harness
+            .model
+            .workspace
+            .content
+            .plan_data(plan_id(harness))
+            .unwrap()
+            .specification_definitions
+            .clone()
+    };
+    let named = |harness: &FeatureHarness<SimulateFeature>, name: &str| {
+        outputs(harness)
+            .into_iter()
+            .find(|output| output.name == name)
+            .unwrap_or_else(|| panic!("no output {name}"))
+    };
+    let mut source = SimulateTestHost::harness();
+    let gain = add(&mut source, "gain_db", "dB20(V(out))");
+    let input = add(&mut source, "vin", "V(in)");
+    let plan = plan_id(&source);
+    type_into(&mut source, Row::Stored(gain), Col::Limit, "> 60.12345").unwrap();
+    let (analysis, id) = first_analysis(&source);
+    edit::set_analyses(&mut source.cx(), plan, &[gain], Some((id, true)));
+    edit::set_ticks(&mut source.cx(), plan, Col::Plot, &[gain], false);
+    edit::set_ticks(&mut source.cx(), plan, Col::Save, &[input], false);
+    let copied = copied_by_the_table(&mut source);
+
+    let mut other = SimulateTestHost::harness();
+    let plan = plan_id(&other);
+    let before = revision(&other);
+    edit::paste_rows(&mut other.cx(), plan, &copied);
+    assert_eq!(revision(&other), before.next().unwrap(), "one step");
+    let pasted = named(&other, "gain_db");
+    assert_eq!(
+        (pasted.display_intent, pasted.save),
+        (SavedOutputDisplayIntent::DataBrowserOnly, true),
+        "{copied}"
+    );
+    assert_eq!(
+        pasted.compatible_analyses,
+        SavedOutputCompatibility::only(first_analysis(&other).1)
+    );
+    let [limit] = limits(&other).try_into().expect("one limit");
+    assert_eq!(limit.output, Some(pasted.id));
+    assert_eq!(
+        limit.comparison,
+        SpecificationComparison::Minimum { limit: 60.12345 }
+    );
+    let pasted = named(&other, "vin");
+    assert_eq!(
+        (pasted.display_intent, pasted.save),
+        (SavedOutputDisplayIntent::Plot, false)
+    );
+    assert_eq!(
+        pasted.compatible_analyses,
+        SavedOutputCompatibility::AllCompatibleAnalyses
+    );
+
+    let mut bare = SimulateTestHost::harness();
+    let plan = plan_id(&bare);
+    let elsewhere = copied
+        .replace(&analysis, "Another analysis")
+        .replace("\tno\t", "\t\t");
+    edit::paste_rows(&mut bare.cx(), plan, &elsewhere);
+    let pasted = named(&bare, "gain_db");
+    assert_eq!(
+        pasted.compatible_analyses,
+        SavedOutputCompatibility::AllCompatibleAnalyses
+    );
+    let new = SavedOutput::new(
+        "new".to_owned(),
+        "V(out)".to_owned(),
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .unwrap();
+    assert_eq!(
+        (pasted.display_intent, pasted.save),
+        (new.display_intent, new.save),
+        "an empty field is not given"
+    );
+    assert!(
+        bare.model.log_buffer.entries().any(|entry| entry
+            .message
+            .contains("gain_db is read from every analysis")),
+        "what the test could not take is said"
+    );
+
+    let mut unread = SimulateTestHost::harness();
+    let plan = plan_id(&unread);
+    let of_none = copied.replace(&analysis, NO_ANALYSIS);
+    edit::paste_rows(&mut unread.cx(), plan, &of_none);
+    assert_eq!(
+        named(&unread, "gain_db").compatible_analyses,
+        SavedOutputCompatibility::Chosen {
+            analyses: Vec::new()
+        },
+        "an output read from no analysis stays so"
+    );
+    assert!(
+        !unread
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.contains("gain_db is")),
+        "and nothing of it was left out"
+    );
+}
+
+/// An analysis may hold a comma in its name.
+#[test]
+fn pasted_analyses_are_read_by_the_names_the_test_has() {
+    let held = ["Slow, hot", "Slow", "AC 1"]
+        .map(|name| (name.to_owned(), crate::product::AnalysisInstanceId::new()));
+    let (found, missing) = edit::analyses_named("Slow, hot, AC 1, Noise, Slow", &held);
+    assert_eq!(found, [held[0].1, held[2].1, held[1].1]);
+    assert_eq!(missing, ["Noise"]);
 }
 
 #[test]

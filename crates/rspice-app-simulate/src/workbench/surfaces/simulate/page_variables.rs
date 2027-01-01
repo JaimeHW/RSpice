@@ -525,7 +525,8 @@ pub(crate) fn listed_variables(model: &Model, plan_id: SimulationPlanId) -> Vec<
 }
 
 /// The Value of a shared variable the test sets itself: the shared value
-/// struck through and muted, then the test's own.
+/// struck through and muted, then the test's own, which a copied row carries
+/// alone.
 fn overridden_cell(shared: &DesignVariable, own: &DesignVariable) -> Cell {
     Cell::runs(vec![
         TextRun::Struck(shared.expression.clone()),
@@ -536,6 +537,7 @@ fn overridden_cell(shared: &DesignVariable, own: &DesignVariable) -> Cell {
         "This test sets {} to {} in place of the shared {}.",
         own.name, own.expression, shared.expression
     ))
+    .copied_as(own.expression.clone())
     .editable()
 }
 
