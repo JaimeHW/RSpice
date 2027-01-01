@@ -79,7 +79,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Registry",
 ] }
 # A long run's end as a toast, under the packaged app's AppUserModelID.
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 # A long run's end in Notification Center, for the app bundle.
 [target.'cfg(target_os = "macos")'.dependencies]
