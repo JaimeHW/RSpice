@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rspice_app_cloud::services::cloud_account::CloudAccountService;
 use rspice_app_cloud::services::saves::test_cloud::TestCloud;
-use rspice_app_cloud::workbench::saves::{Ask, DownloadTrouble, Known};
+use rspice_app_cloud::workbench::saves::{Ask, DownloadTrouble, Known, Sending};
 use rspice_app_design::schematic::symbols::SymbolLibrary;
 use rspice_app_services::workbench::lifecycle::project_checkpoint;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::canonical_native_path;
@@ -334,6 +334,12 @@ fn a_newer_version_takes_nothing_that_only_this_computer_has() {
         .filter(|name| !before.contains(name))
         .collect();
     assert!(!own.is_empty());
+    until(&mut replay, "the run is in the cloud", |app| {
+        let here = app.cloud.saves.facts.here.as_ref();
+        let in_cloud = here.and_then(|here| here.cloud.as_ref());
+        cloud.versions(PROJECT) == [1, 2]
+            && in_cloud.is_some_and(|cloud| matches!(cloud.sending, Sending::Done { .. }))
+    });
     let workspace = replay.app.state.workbench.workspace;
 
     workshop.send_next(&cloud, true);
@@ -341,7 +347,7 @@ fn a_newer_version_takes_nothing_that_only_this_computer_has() {
     cloud.take_downloaded();
     replay.app.cloud.saves.ask(Ask::GoBack {
         project: PROJECT,
-        number: 2,
+        number: 3,
     });
     until(&mut replay, "the newer version is open", |app| {
         runs(app) == 2 && app.cloud.saves.facts.asked.is_none()
@@ -357,7 +363,7 @@ fn a_newer_version_takes_nothing_that_only_this_computer_has() {
     assert_eq!(app.state.workbench.workspace, workspace);
     assert_eq!((parts(app), whole_runs(app)), (drawn, 2));
     assert_eq!(warnings(app), Vec::<String>::new());
-    assert_eq!(cloud.versions(PROJECT), [1, 2], "nothing was made there");
+    assert_eq!(cloud.versions(PROJECT), [1, 2, 3], "nothing was made there");
     // Only the project file is new: the model and the results were here.
     assert!(
         cloud.take_downloaded().len()

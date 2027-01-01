@@ -7,3 +7,5 @@ mod account_organization;
 mod live_session;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_projects;
+#[cfg(not(target_arch = "wasm32"))]
+mod sent_projects;
