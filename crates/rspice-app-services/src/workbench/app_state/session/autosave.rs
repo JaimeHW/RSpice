@@ -435,11 +435,7 @@ fn capture_autosave(
 /// which are written to it as they arrive.
 #[cfg(not(target_arch = "wasm32"))]
 fn saved_design(platform: &PlatformState) -> Option<crate::product::ContentDigest> {
-    let accepted = platform.project_lifecycle.accepted()?;
-    accepted
-        .fingerprints()
-        .ok()
-        .map(|fingerprints| fingerprints.saved_content_digest())
+    platform.project_lifecycle.saved_design()
 }
 
 /// The save of the open project its browser autosaves are written over: the

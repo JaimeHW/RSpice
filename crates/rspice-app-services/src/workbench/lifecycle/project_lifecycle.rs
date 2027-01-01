@@ -63,9 +63,9 @@ pub use dirty_answer::WorkingStamp;
 pub use dirty_answer::{DIRTY_AUDITS, DIRTY_RECOMPUTES, hold_accepted_answer, without_audit};
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 pub use persistence::BrowserBindingBackend;
-#[cfg(target_arch = "wasm32")]
-pub use persistence::BrowserWriteTarget;
 pub use persistence::{BrowserBindingReceipt, NativeBindingReceipt, PersistenceBinding};
+#[cfg(target_arch = "wasm32")]
+pub use persistence::{BrowserWriteTarget, read_saved_project};
 pub use registry::ProjectDocumentId;
 #[cfg(target_arch = "wasm32")]
 pub use rspice_project::lifecycle::BrowserOperationContext;
@@ -142,6 +142,8 @@ pub struct ProjectLifecycleState {
     /// for the reader's answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub save_conflict: Option<SaveConflict>,
+    /// The Saves that finished since [`Self::take_finished_saves`].
+    finished_saves: Vec<FinishedSave>,
     pub result_cache: result_cache::ResultCache,
     /// The dirty comparison held for the working state it was made for.
     dirty_answer: dirty_answer::DirtyAnswer,
@@ -153,7 +155,54 @@ pub struct ProjectLifecycleState {
     browser_conflict: Option<BrowserConflict>,
 }
 
+/// A Save that somebody asked for, and that is in the project's file. RSpice
+/// writes results into the file by itself, which is none.
+#[derive(Debug, Clone)]
+pub struct FinishedSave {
+    pub binding: PersistenceBinding,
+    /// The project of the cloud that the saved file says it is.
+    pub cloud: Option<rspice_project::cloud::CloudBinding>,
+    /// What the saved file holds apart from its results.
+    pub design: Option<crate::product::ContentDigest>,
+    /// Whether the project changed since the Save before. It did not when
+    /// there was nothing to save.
+    pub is_new: bool,
+}
+
 impl ProjectLifecycleState {
+    /// The Saves that finished since the last call, the first one first.
+    pub fn take_finished_saves(&mut self) -> Vec<FinishedSave> {
+        std::mem::take(&mut self.finished_saves)
+    }
+
+    /// Say that somebody saved the project when its file had nothing to take.
+    /// `is_new` when a file that it reads was written.
+    pub fn saved_without_its_file(&mut self, is_new: bool) {
+        let (Some(binding), Some(accepted)) = (self.accepted_binding.clone(), self.accepted())
+        else {
+            return;
+        };
+        let finished = FinishedSave {
+            binding,
+            cloud: accepted.baseline().workspace.cloud,
+            design: self.saved_design(),
+            is_new,
+        };
+        self.finished_saves.push(finished);
+    }
+
+    /// Whether a Save of a project in the cloud finished that nobody took yet.
+    pub fn has_saves_for_cloud(&self) -> bool {
+        (self.finished_saves.iter()).any(|saved| saved.cloud.is_some())
+    }
+
+    /// What the project's file holds apart from its results: the same as long
+    /// as nobody saves a change.
+    pub fn saved_design(&self) -> Option<crate::product::ContentDigest> {
+        let fingerprints = self.accepted()?.fingerprints().ok()?;
+        Some(fingerprints.saved_content_digest())
+    }
+
     pub const fn is_open(&self) -> bool {
         self.authority.is_open()
     }
@@ -1072,19 +1121,23 @@ pub fn canonical_native_path(platform: &PlatformState) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// The open project's file, as what belongs to a file on this computer names
-/// it. In the browser it is the id under which its storage keeps the project:
-/// the name that the project has there can change.
-pub fn file_of_open_project(platform: &PlatformState) -> Option<PathBuf> {
+/// The file of a project, as what belongs to a file on this computer names it.
+/// In the browser it is the id under which its storage keeps the project: the
+/// name that the project has there can change.
+pub fn file_of(binding: &PersistenceBinding) -> PathBuf {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        canonical_native_path(platform)
+        binding.canonical_path.clone()
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let PersistenceBinding::Browser { binding, .. } = platform.project_lifecycle.binding()?;
-        Some(PathBuf::from(binding.receipt.binding_id.to_string()))
+        binding.id().to_string().into()
     }
+}
+
+/// The open project's file, as [`file_of`] names it.
+pub fn file_of_open_project(platform: &PlatformState) -> Option<PathBuf> {
+    platform.project_lifecycle.binding().map(file_of)
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
@@ -2261,6 +2314,7 @@ fn adopt_successful_save(
         adopt_results_save(state, candidate, binding, post_save_registry);
         return;
     }
+    let cloud = candidate.file.workspace.cloud;
     // The saved version this save replaces, when it changes it, is kept as a
     // checkpoint. It is read before the save becomes the accepted one; on the
     // desktop whoever published the file has kept it already.
@@ -2309,8 +2363,16 @@ fn adopt_successful_save(
     state
         .platform
         .project_lifecycle
-        .accept_project(candidate, Some(binding));
+        .accept_project(candidate, Some(binding.clone()));
     state.platform.storage_kept.want();
+    let lifecycle = &mut state.platform.project_lifecycle;
+    let finished = FinishedSave {
+        binding,
+        cloud,
+        design: lifecycle.saved_design(),
+        is_new: true,
+    };
+    lifecycle.finished_saves.push(finished);
     kept_runs::settle_deletions(state);
     #[cfg(not(target_arch = "wasm32"))]
     {

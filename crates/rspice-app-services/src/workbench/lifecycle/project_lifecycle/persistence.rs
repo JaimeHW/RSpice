@@ -52,6 +52,11 @@ pub enum PersistenceBinding {
 
 #[cfg(target_arch = "wasm32")]
 impl PersistenceBinding {
+    /// The id under which this browser keeps the project.
+    pub fn id(&self) -> uuid::Uuid {
+        self.browser_receipt().binding_id
+    }
+
     pub(crate) fn browser_receipt(&self) -> BrowserBindingReceipt {
         match self {
             Self::Browser { binding, .. } => binding.receipt.clone(),
@@ -63,6 +68,15 @@ impl PersistenceBinding {
             Self::Browser { binding, .. } => binding.durable_receipt(),
         }
     }
+}
+
+/// The project file that `binding` names, as the browser stores it: its name
+/// and what is in it.
+#[cfg(target_arch = "wasm32")]
+pub async fn read_saved_project(binding: &PersistenceBinding) -> Result<(String, Vec<u8>), String> {
+    let PersistenceBinding::Browser { handle_id, binding } = binding;
+    let bytes = read_browser_handle_bytes(&resolve_browser_handle(*handle_id)?).await?;
+    Ok((binding.display_name.clone(), bytes))
 }
 
 #[cfg(target_arch = "wasm32")]

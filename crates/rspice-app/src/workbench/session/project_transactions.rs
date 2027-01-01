@@ -1533,6 +1533,8 @@ impl AppState {
                 if !files_only {
                     let _ = project_lifecycle::keep_results_now(self);
                 }
+                let wrote = !external.is_empty();
+                (self.platform.project_lifecycle).saved_without_its_file(wrote);
                 if !external.is_empty() {
                     self.prompt(format!("Saved {}", external.join(", ")));
                 } else if all_written {

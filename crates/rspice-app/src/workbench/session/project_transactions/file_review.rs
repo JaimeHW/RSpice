@@ -174,6 +174,20 @@ impl AppState {
         }
     }
 
+    /// Whether a save that the reader asked for is not over: it is being
+    /// written, or a question about it is open.
+    pub(crate) fn asked_save_goes_on(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let asks = self.code.save_as_task.is_some()
+            || self.code.held_source_save.is_some()
+            || self.platform.project_lifecycle.save_conflict.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let asks = false;
+        asks || self.save_is_running()
+            || self.models.workspace.is_saving()
+            || self.platform.project_lifecycle.operation_in_progress()
+    }
+
     /// Keep the project alive until pending file saves have landed. Editors
     /// remain interactive and any edits made in the meantime stay dirty.
     pub(crate) fn wait_for_deck_save(&mut self) -> bool {
