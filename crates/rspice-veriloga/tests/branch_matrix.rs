@@ -1,5 +1,6 @@
 //! Independent circuit solve from the device stamp, without the engine.
-//! All models in this file are linear for a fixed control voltage.
+//! Switching examples are linear for a fixed control voltage.
+mod support;
 
 use rspice_veriloga::{CompilerOptions, VerilogACompiler, device::VerilogADevice};
 
@@ -409,4 +410,166 @@ fn branch_retry_and_checkpoint_restore_the_accepted_kind() {
     circuit.device.apply_validated_checkpoint_state(&open);
     close(circuit.pullup(0.)[0], 5.);
     assert_eq!(circuit.accepted_kind(), 0.);
+}
+
+// The current and charge laws are independent. Analytic signs are for
+// terminal currents entering D, G and S respectively. All three nodes are
+// unknowns, so an omitted return stamp cannot disappear into ground.
+const CHANNEL: &str = r#"
+module channel(d,g,s);
+    inout d,g,s; electrical d,g,s;
+    parameter real width=1 from (0:inf), conducting=1;
+    parameter real weight[0:2]='{0.125,0.375,0.5};
+    genvar k;
+    real w,vgs,vds;
+    analog function real overdrive;
+        input x; real x;
+        begin overdrive = (x > 0.5) ? x-0.5 : 0; end
+    endfunction
+    analog begin
+        w=0;
+        for(k=0;k<3;k=k+1) w=w+width*weight[k];
+        vgs=V(g,s); vds=V(d,s);
+        I(d,s)<+conducting*w*(300/$temperature)*(2e-4*vds+3e-3*overdrive(vgs)*tanh(vds));
+        I(g,s)<+conducting*w*2e-8*(limexp(2*vgs)-1);
+        I(d,s)<+ddt(w*0.75e-12*vds);
+        I(g,d)<+ddt(w*0.25e-12*V(g,d));
+        I(g,s)<+ddt(w*(2e-12+1e-12*vgs*vgs)*vgs);
+    end
+endmodule
+"#;
+
+fn terminals(d: &mut VerilogADevice, v: [f64; 3], transient: bool) -> ([f64; 3], [[f64; 3]; 3]) {
+    use rspice_veriloga::vm::VerilogAEvaluationMode as Mode;
+    let mut jac = [[0.; 3]; 3];
+    let mut rhs = [0.; 3];
+    d.try_stamp_with_mode(
+        &v,
+        |r, c, g| jac[r][c] += g,
+        |r, b| rhs[r] += b,
+        if transient {
+            Mode::NewtonLimited
+        } else {
+            Mode::StaticProbe
+        },
+    )
+    .unwrap();
+    let current = std::array::from_fn(|r| {
+        jac[r].into_iter().zip(v).map(|(g, v)| g * v).sum::<f64>() - rhs[r]
+    });
+    (current, jac)
+}
+
+#[test]
+fn three_terminal_dc_and_complex_stamps_track_temperature_scale_and_threshold() {
+    let fixture = support::DeviceFixture::compile(CHANNEL);
+    let check = |quantity: &str, actual: f64, target: f64, floor: f64| {
+        let error = (actual - target).abs();
+        assert!(
+            error <= floor + 2e-12 * target.abs(),
+            "{quantity}: {actual:e} vs {target:e}, absolute error {error:e}"
+        );
+    };
+    for (width, m) in [(0.25, 1.), (2., 3.)] {
+        let w = width * m;
+        let mut d = fixture.device("M", &[1, 2, 3]);
+        assert!(d.set_parameter("width", width));
+        d.set_multiplicity(m);
+        for temp in [233.15, 300., 398.15] {
+            d.set_temperature(temp);
+            for vds in [-0.25f64, 0., 1e-12, 0.75] {
+                for vgs in [0., 0.5 - 1. / 65536., 0.5, 0.5 + 1. / 65536., 1.] {
+                    let v = [vds + 0.125, vgs + 0.125, 0.125];
+                    let scale = w * 300. / temp;
+                    let over = (vgs - 0.5f64).max(0.);
+                    let sat = vds.tanh();
+                    let id = scale * (2e-4 * vds + 3e-3 * sat * over);
+                    let ig = 2e-8 * w * (2. * vgs).exp_m1();
+                    let gds = scale * (2e-4 + 3e-3 * over * (1. - sat * sat));
+                    let gm = if vgs > 0.5 { scale * 3e-3 * sat } else { 0. };
+                    let gg = 4e-8 * w * (2. * vgs).exp();
+                    let conductance = [
+                        [gds, gm, -gds - gm],
+                        [0., gg, -gg],
+                        [-gds, -gm - gg, gds + gm + gg],
+                    ];
+                    let cgs = 2. + 3. * vgs * vgs;
+                    let capacitance = [
+                        [1., -0.25, -0.75],
+                        [-0.25, cgs + 0.25, -cgs],
+                        [-0.75, -cgs, cgs + 0.75],
+                    ];
+                    d.set_analysis_type(0);
+                    let (currents, jac) = terminals(&mut d, v, false);
+                    check("KCL (A)", currents.iter().sum(), 0., 2e-17);
+                    for (actual, expected) in currents.into_iter().zip([id, ig, -id - ig]) {
+                        check("terminal current (A)", actual, expected, 2e-17);
+                    }
+                    for freq in [1., 1.23e6, 9.7e9] {
+                        d.set_analysis_type(1);
+                        let mut y = [[(0., 0.); 3]; 3];
+                        d.try_stamp_small_signal_complex(&v, freq, |r, c, re, im| {
+                            y[r][c].0 += re;
+                            y[r][c].1 += im;
+                        })
+                        .unwrap();
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                check("DC tangent (S)", jac[r][c], conductance[r][c], 2e-17);
+                                check("AC conductance (S)", y[r][c].0, conductance[r][c], 2e-17);
+                                check(
+                                    "AC capacitance (F)",
+                                    y[r][c].1 / (std::f64::consts::TAU * freq),
+                                    w * 1e-12 * capacitance[r][c],
+                                    2e-26,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nonlinear_port_charge_and_work_balance_on_successive_grids() {
+    let fixture = support::DeviceFixture::compile(CHANNEL);
+    for n in [16, 64, 256] {
+        let mut d = fixture.device("C", &[1, 2, 3]);
+        assert!(d.set_parameter("conducting", 0.));
+        d.set_multiplicity(2.);
+        d.try_begin_analysis(2).unwrap();
+        let mut charge = [0.; 3];
+        let mut work = 0.;
+        let h = 1. / n as f64;
+        for j in 0..=n {
+            let t = j as f64 * h;
+            d.set_time(t);
+            d.set_timestep(if j == 0 { 0. } else { h });
+            let (current, _) = terminals(&mut d, [0.5 * t, t, 0.], true);
+            assert!(current.iter().sum::<f64>().abs() < 5e-23);
+            if j != 0 {
+                for r in 0..3 {
+                    charge[r] += h * current[r];
+                }
+                work += h * (t - 0.5 * h) * (0.5 * current[0] + current[1]);
+            }
+            d.advance_state();
+        }
+        let unit = 2e-12;
+        for (q, expected) in charge.into_iter().zip([0.25, 3.125, -3.375]) {
+            assert!(
+                (q - unit * expected).abs() < 5e-23,
+                "n={n}: {q:e} vs {expected} pC per copy"
+            );
+        }
+        // Integral v dQ = 1.875 pJ per copy. Midpoint work on the
+        // cubic gate charge contributes the sole error, -h²/4 pJ.
+        let expected = unit * (1.875 - 0.25 * h * h);
+        assert!(
+            (work - expected).abs() < 5e-23,
+            "n={n}: {work:e} vs {expected:e} J"
+        );
+    }
 }
