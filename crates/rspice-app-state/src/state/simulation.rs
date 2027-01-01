@@ -37,6 +37,7 @@ pub use rspice_results::result_import::{ResultImportFormat, ResultImportSource};
 #[cfg(test)]
 mod run_receipt;
 mod shown_run;
+pub use shown_run::point_name;
 mod state_impl;
 mod state_model;
 mod task_progress;

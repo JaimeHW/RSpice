@@ -2591,19 +2591,22 @@ pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component
     let Some(engine_name) = device_engine_name(cx.model, component) else {
         return;
     };
-    let Some(run) = cx.model.simulation.active_run() else {
-        return;
-    };
-    let Some(entry) = run
-        .analyses
-        .iter()
-        .filter_map(|analysis| analysis.device_op.as_ref())
-        .find_map(|report| {
-            report
-                .entries
-                .iter()
-                .find(|entry| entry.name.eq_ignore_ascii_case(&engine_name))
-        })
+    fn entry_of<'r>(
+        analysis: &'r crate::state::AnalysisResult,
+        name: &str,
+    ) -> Option<&'r rspice_core::circuit::DeviceOpEntry> {
+        analysis
+            .device_op
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+    }
+    let Some(entry) = cx
+        .model
+        .simulation
+        .beside_the_analysis_shown(|analysis| entry_of(analysis, &engine_name).is_some())
+        .and_then(|analysis| entry_of(analysis, &engine_name))
     else {
         return;
     };

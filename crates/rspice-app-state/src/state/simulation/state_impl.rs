@@ -526,20 +526,14 @@ impl SimulationState {
     /// This syncs the new run-based results with the legacy flat waveforms list
     /// so existing waveform viewer code continues to work.
     ///
-    /// The analysis already shown stays shown: the reader may have chosen it
-    /// while the run streamed. A run with none shown yet shows its first.
+    /// An analysis the reader chose while the run streamed stays shown. A run
+    /// left on the one it started with shows its nominal point.
     pub fn complete_run(&mut self) {
-        if let Some(run) = self.active_run()
-            && !run.analyses.is_empty()
+        if self
+            .active_run()
+            .is_some_and(|run| !run.analyses.is_empty())
         {
-            match self.view.active_analysis_idx {
-                Some(index) if index < run.analyses.len() => {
-                    self.sync_selected_analysis_waveforms();
-                }
-                _ => {
-                    self.select_analysis(0);
-                }
-            }
+            self.settle_on_the_nominal_point();
         }
     }
 
@@ -608,6 +602,7 @@ impl SimulationState {
             .is_none_or(|index| index >= analyses)
         {
             self.view.active_analysis_idx = Some(0);
+            self.note_unpicked();
         }
         self.view.active_analysis_idx
     }
@@ -959,7 +954,7 @@ impl SimulationState {
             let run = &self.retained.runs[run_idx];
             active_analysis_sequence
                 .and_then(|id| run.analyses.iter().position(|analysis| analysis.id == id))
-                .or_else(|| (!run.analyses.is_empty()).then_some(0))
+                .or_else(|| super::shown_run::first_at_the_nominal_point(run))
         });
 
         self.open_on(shown_run, shown_analysis);

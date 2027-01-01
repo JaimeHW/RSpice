@@ -1180,25 +1180,27 @@ pub fn plot_event_net(cx: &mut Cx<'_, DesignFeature>, name: &str, quantity: char
     let Some(engine) = net_engine_name(cx.model, name) else {
         return;
     };
-    let found = cx.model.simulation.active_run().and_then(|run| {
-        run.analyses
-            .iter()
-            .enumerate()
-            .find_map(|(index, analysis)| {
-                let recorded = recorded_event_net(analysis, quantity, &engine)?;
-                let shown = analysis
-                    .waveforms
-                    .iter()
-                    .find(|waveform| waveform.name == recorded)
-                    .is_some_and(|waveform| waveform.visible);
-                let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-                Some((
-                    index,
-                    SourceWaveformPresentationKey::new(key, recorded),
-                    shown,
-                ))
-            })
-    });
+    let simulation = &cx.model.simulation;
+    let found = simulation
+        .index_beside_the_analysis_shown(|analysis| {
+            recorded_event_net(analysis, quantity, &engine).is_some()
+        })
+        .and_then(|index| {
+            let run = simulation.active_run()?;
+            let analysis = &run.analyses[index];
+            let recorded = recorded_event_net(analysis, quantity, &engine)?;
+            let shown = analysis
+                .waveforms
+                .iter()
+                .find(|waveform| waveform.name == recorded)
+                .is_some_and(|waveform| waveform.visible);
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+            Some((
+                index,
+                SourceWaveformPresentationKey::new(key, recorded),
+                shown,
+            ))
+        });
     let Some((index, key, shown)) = found else {
         return;
     };
@@ -1305,21 +1307,22 @@ pub(super) fn net_engine_name(model: &Model, name: &str) -> Option<String> {
 pub(super) fn net_operating_point(model: &Model, net: &str) -> Option<NetAnnotation> {
     let bare = net_engine_name(model, net)?;
     let wrapped = format!("v({bare})");
-    model.simulation.active_run().and_then(|run| {
-        run.analyses.iter().find_map(|analysis| {
-            analysis.dc_op.as_ref().and_then(|op| {
-                op.node_voltages
-                    .iter()
-                    .find(|value| {
-                        let name = value.name.to_ascii_lowercase();
-                        name == wrapped || name == bare
-                    })
-                    .map(|value| NetAnnotation {
-                        voltage: value.value,
-                        unit: value.unit.clone(),
-                    })
+    let voltage = |analysis: &crate::state::AnalysisResult| {
+        analysis
+            .dc_op
+            .as_ref()?
+            .node_voltages
+            .iter()
+            .position(|value| {
+                value.name.eq_ignore_ascii_case(&wrapped) || value.name.eq_ignore_ascii_case(&bare)
             })
-        })
+    };
+    let simulation = &model.simulation;
+    let analysis = simulation.beside_the_analysis_shown(|analysis| voltage(analysis).is_some())?;
+    let value = &analysis.dc_op.as_ref()?.node_voltages[voltage(analysis)?];
+    Some(NetAnnotation {
+        voltage: value.value,
+        unit: value.unit.clone(),
     })
 }
 

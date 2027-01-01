@@ -1108,7 +1108,9 @@ fn retained_annotation(
 /// analysis's, else the one the run solved beside it, else the transient's
 /// first time point: the solution the transient started from. Transient
 /// voltages are the selected run's transient read at one instant
-/// ([`transient_annotation_time`]), annotated as an operating point is.
+/// ([`transient_annotation_time`]), annotated as an operating point is. In a
+/// run of several points every one of them is read at the point the selected
+/// analysis was solved at.
 fn value_source<'a>(state: &BadgeFacts<'a>) -> Option<ValueSource<'a>> {
     if !letters_values(state.annotations) || !run_map_answers_for_tab(state) {
         return None;
@@ -1139,10 +1141,9 @@ fn value_source<'a>(state: &BadgeFacts<'a>) -> Option<ValueSource<'a>> {
         state
             .model
             .simulation
-            .active_run()?
-            .analyses
-            .iter()
-            .find(|analysis| analysis.dc_op.is_some() && analysis.family_metadata.is_none())
+            .beside_the_analysis_shown(|analysis| {
+                analysis.dc_op.is_some() && analysis.family_metadata.is_none()
+            })
     });
     let Some(analysis) = solved else {
         let transient = annotated_transient(state.model)?;
@@ -1182,25 +1183,13 @@ fn operating_point_is_stale(model: &Model) -> bool {
 }
 
 /// The selected run's transient: the selected analysis when it is one, else
-/// the run's first. A stepped transient has a value per step at any instant,
+/// the one the run solved at its point. A stepped transient has a value per step at any instant,
 /// which one badge cannot hold, so it has none.
 fn annotated_transient(model: &Model) -> Option<&crate::state::AnalysisResult> {
-    let is_transient = |analysis: &&crate::state::AnalysisResult| {
+    model.simulation.beside_the_analysis_shown(|analysis| {
         analysis.analysis_type == crate::state::AnalysisType::Transient
             && analysis.family_metadata.is_none()
-    };
-    model
-        .simulation
-        .active_analysis()
-        .filter(is_transient)
-        .or_else(|| {
-            model
-                .simulation
-                .active_run()?
-                .analyses
-                .iter()
-                .find(is_transient)
-        })
+    })
 }
 
 /// The instant transient voltages are read at: results cursor A where it lies

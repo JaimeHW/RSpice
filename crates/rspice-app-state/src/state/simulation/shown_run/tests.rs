@@ -46,6 +46,107 @@ fn showing_the_run_shown_changes_nothing() {
     assert_eq!(state.view.data_version, version);
 }
 
+/// Analyses of one run, each solved at a point of its own: its temperature,
+/// whether it is the nominal one, and its trial.
+fn run_of_points(points: &[(AnalysisType, f64, bool, Option<u64>)]) -> Vec<AnalysisResult> {
+    use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+    use rspice_results::provenance::{
+        AnalysisResultProvenance, AnalysisResultPvtPoint, AnalysisResultTrial,
+    };
+    points
+        .iter()
+        .zip(1..)
+        .map(|((kind, temperature, nominal, trial), id)| {
+            let point = AnalysisResultPvtPoint::new("", None, *temperature, None, *nominal)
+                .expect("a point")
+                .with_trial(trial.map(|number| AnalysisResultTrial { number, seed: 1 }));
+            let provenance = AnalysisResultProvenance::new(
+                AnalysisInstanceId::new(),
+                ObjectRevision::INITIAL,
+                ContentDigest::from_bytes([1; 32]),
+                Vec::new(),
+            )
+            .expect("a source")
+            .with_pvt_point(Some(point));
+            AnalysisResult::new(id, *kind, format!("Analysis {id}")).with_provenance(provenance)
+        })
+        .collect()
+}
+
+/// A run whose first points are a corner and a trial is shown at its nominal
+/// point once it is over; one of its analyses picked as it went stays shown.
+#[test]
+fn a_finished_run_is_shown_at_its_nominal_point() {
+    let points = [
+        (AnalysisType::DcOp, 27.0, false, Some(17)),
+        (AnalysisType::DcOp, 125.0, false, None),
+        (AnalysisType::DcOp, 27.0, true, None),
+    ];
+    for (picked, after) in [(None, 2), (Some(1), 1)] {
+        let mut state = SimulationState::default();
+        let run = state.start_imported_run().expect("a run starts");
+        let (id, sequence) = (run.run_id, run.id);
+        state.show_made_run(id);
+        for analysis in run_of_points(&points) {
+            state.retained.runs[0].add_analysis(analysis);
+            state.refresh_run_samples(sequence);
+        }
+        assert_eq!(shown(&state), (Some(id), Some(0)), "the first as it goes");
+        if let Some(picked) = picked {
+            assert!(state.select_analysis(picked));
+        }
+        state.complete_run();
+        assert_eq!(shown(&state), (Some(id), Some(after)));
+    }
+}
+
+/// What the drawing reads beside the analysis shown was solved at its point,
+/// then at the nominal one, then anywhere.
+#[test]
+fn a_value_beside_the_analysis_shown_is_read_at_its_point() {
+    let mut state = SimulationState::default();
+    let run = state.start_imported_run().expect("a run starts");
+    for analysis in run_of_points(&[
+        (AnalysisType::DcOp, 125.0, false, None),
+        (AnalysisType::Transient, 125.0, false, None),
+        (AnalysisType::DcOp, 27.0, true, None),
+        (AnalysisType::Transient, 27.0, true, None),
+        (AnalysisType::Ac, -40.0, false, None),
+    ]) {
+        run.add_analysis(analysis);
+    }
+    assert!(state.select_run(0));
+    assert_eq!(state.view.active_analysis_idx, Some(2), "the nominal point");
+
+    let beside = |state: &mut SimulationState, shown: usize, kind: AnalysisType| {
+        assert!(state.select_analysis(shown));
+        state.index_beside_the_analysis_shown(|analysis| analysis.analysis_type == kind)
+    };
+    assert_eq!(beside(&mut state, 1, AnalysisType::DcOp), Some(0));
+    assert_eq!(beside(&mut state, 3, AnalysisType::DcOp), Some(2));
+    assert_eq!(beside(&mut state, 4, AnalysisType::DcOp), Some(2));
+    assert_eq!(beside(&mut state, 0, AnalysisType::Ac), Some(4));
+    assert_eq!(beside(&mut state, 0, AnalysisType::Noise), None);
+
+    // Each point is listed once, and picking one shows it.
+    let points = state.points_of_the_run_shown();
+    let names: Vec<_> = points
+        .iter()
+        .map(|(at, point)| (*at, point_name(point)))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (0, "125 \u{b0}C".to_owned()),
+            (2, "27 \u{b0}C (nominal)".to_owned()),
+            (4, "-40 \u{b0}C".to_owned()),
+        ]
+    );
+    assert!(state.select_point_of(2));
+    let shown = state.point_shown_of_several().map(point_name);
+    assert_eq!(shown.as_deref(), Some("27 \u{b0}C (nominal)"));
+}
+
 /// Going back to a run goes back to the analysis it was on, whatever took its
 /// place: a pick, or a run that started.
 #[test]

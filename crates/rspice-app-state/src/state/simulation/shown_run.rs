@@ -13,6 +13,7 @@
 
 use super::{AnalysisResult, SimulationRun, SimulationState};
 use crate::product::{DatasetId, RunId};
+use rspice_results::provenance::AnalysisResultPvtPoint;
 use std::collections::HashMap;
 
 /// The record of the run shown: see the [module](self).
@@ -26,6 +27,10 @@ pub struct ShownRun {
     /// back to a run goes back to its analysis rather than its first. Two
     /// windows on two runs show each in turn on every frame.
     left_on: HashMap<RunId, usize>,
+    /// The run that stands on an analysis nobody picked while it went. Its
+    /// nominal point may come later than its first, and it is shown on that
+    /// one once the run is over.
+    unpicked: Option<RunId>,
 }
 
 impl ShownRun {
@@ -45,6 +50,49 @@ impl ShownRun {
             None => (self.read, analysis),
         }
     }
+}
+
+impl ShownRun {
+    /// The reader picked an analysis of the run read.
+    fn note_picked(&mut self) {
+        if self.unpicked == self.read {
+            self.unpicked = None;
+        }
+    }
+}
+
+/// The point of the run set `analysis` was solved at; `None` where the run
+/// has no points of its own.
+fn point_of(analysis: &AnalysisResult) -> Option<&AnalysisResultPvtPoint> {
+    analysis.provenance()?.pvt_point()
+}
+
+/// A run's point as a list of its points names it: by its corner or trial
+/// where it has one, else by every value it holds, the nominal one said to
+/// be it.
+#[must_use]
+pub fn point_name(point: &AnalysisResultPvtPoint) -> String {
+    let named = point.corner().map_or_else(|| point.words(), str::to_owned);
+    if point.is_nominal() && point.trial().is_none() {
+        format!("{named} (nominal)")
+    } else {
+        named
+    }
+}
+
+/// Whether `analysis` was solved at its run's nominal point, which the only
+/// point of a run is. A trial draws values of its own.
+fn is_at_the_nominal_point(analysis: &AnalysisResult) -> bool {
+    point_of(analysis).is_none_or(|point| point.is_nominal() && point.trial().is_none())
+}
+
+/// The first analysis of `run` at its nominal point, else its first: a run
+/// whose rows and corners leave that point out has none there.
+pub(super) fn first_at_the_nominal_point(run: &SimulationRun) -> Option<usize> {
+    run.analyses
+        .iter()
+        .position(|analysis| is_at_the_nominal_point(analysis))
+        .or_else(|| (!run.analyses.is_empty()).then_some(0))
 }
 
 impl SimulationState {
@@ -97,8 +145,98 @@ impl SimulationState {
         self.reader_run()?.analyses.get(analysis?)
     }
 
+    /// The analysis of the run shown that `fits`, read at the point of the
+    /// analysis shown: that one itself, else the one solved beside it at the
+    /// same point, else one at the run's nominal point, else its first.
+    #[must_use]
+    pub fn beside_the_analysis_shown(
+        &self,
+        fits: impl Fn(&AnalysisResult) -> bool,
+    ) -> Option<&AnalysisResult> {
+        let index = self.index_beside_the_analysis_shown(fits)?;
+        self.active_run()?.analyses.get(index)
+    }
+
+    /// Where [`Self::beside_the_analysis_shown`] stands in its run.
+    #[must_use]
+    pub fn index_beside_the_analysis_shown(
+        &self,
+        fits: impl Fn(&AnalysisResult) -> bool,
+    ) -> Option<usize> {
+        let analyses = &self.active_run()?.analyses;
+        let shown = self
+            .view
+            .active_analysis_idx
+            .filter(|index| *index < analyses.len());
+        if let Some(shown) = shown {
+            if fits(&analyses[shown]) {
+                return Some(shown);
+            }
+            // The solves of one point stand near each other in the run.
+            let point = point_of(&analyses[shown]);
+            let beside = (shown..analyses.len())
+                .chain(0..shown)
+                .find(|index| point_of(&analyses[*index]) == point && fits(&analyses[*index]));
+            if beside.is_some() {
+                return beside;
+            }
+        }
+        analyses
+            .iter()
+            .position(|analysis| is_at_the_nominal_point(analysis) && fits(analysis))
+            .or_else(|| analyses.iter().position(fits))
+    }
+
+    /// The points the run shown was solved at, each once and in the run's
+    /// order, with the first of its analyses there. Empty for a run with no
+    /// points of its own.
+    #[must_use]
+    pub fn points_of_the_run_shown(&self) -> Vec<(usize, &AnalysisResultPvtPoint)> {
+        let Some(run) = self.active_run() else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        run.analyses
+            .iter()
+            .enumerate()
+            .filter_map(|(index, analysis)| Some((index, point_of(analysis)?)))
+            .filter(|(_, point)| seen.insert(point_name(point)))
+            .collect()
+    }
+
+    /// The point of the analysis shown, in a run solved at several.
+    #[must_use]
+    pub fn point_shown_of_several(&self) -> Option<&AnalysisResultPvtPoint> {
+        let shown = point_of(self.active_analysis()?)?;
+        self.active_run()?
+            .analyses
+            .iter()
+            .filter_map(point_of)
+            .any(|point| point != shown)
+            .then_some(shown)
+    }
+
+    /// Show the point analysis `at` of the run shown was solved at: the
+    /// analysis shown as the run solved it there, else analysis `at` itself.
+    pub fn select_point_of(&mut self, at: usize) -> bool {
+        let authored = |analysis: &AnalysisResult| {
+            analysis
+                .provenance()
+                .map(|provenance| provenance.authored_source_instance_id())
+        };
+        let same = self.active_run().and_then(|run| {
+            let point = point_of(run.analyses.get(at)?)?;
+            let shown = authored(self.active_analysis()?)?;
+            run.analyses.iter().position(|analysis| {
+                authored(analysis) == Some(shown) && point_of(analysis) == Some(point)
+            })
+        });
+        self.select_analysis(same.unwrap_or(at))
+    }
+
     /// Show the run at `run_idx` of the history, on the analysis it was last
-    /// left on, else its first. A run with no analyses shows none, and
+    /// left on, else the first at its nominal point, else its first. A run
+    /// with no analyses shows none, and
     /// nothing of the run shown before it. Returns whether there is such a
     /// run.
     ///
@@ -137,6 +275,7 @@ impl SimulationState {
             return false;
         };
         self.show(Some(run_id), Some(analysis_idx));
+        self.view.shown.note_picked();
         true
     }
 
@@ -149,6 +288,7 @@ impl SimulationState {
             return false;
         }
         self.view.active_analysis_idx = Some(analysis_idx);
+        self.view.shown.note_picked();
         self.sync_selected_analysis_waveforms();
         true
     }
@@ -231,17 +371,49 @@ impl SimulationState {
             .map(|run| run.run_id)
     }
 
-    /// The analysis `run` was on when another took its place, else its first;
-    /// `None` for a run with none.
+    /// The run the pages read stands on an analysis nobody picked, which it
+    /// holds as it goes on.
+    pub(super) fn note_unpicked(&mut self) {
+        self.view.shown.unpicked = self.view.shown.read;
+    }
+
+    /// Show the run just completed on its nominal point, unless the reader
+    /// picked one of its analyses as it went.
+    pub(super) fn settle_on_the_nominal_point(&mut self) {
+        let Some(run) = self.view.shown.read else {
+            return;
+        };
+        let held = self
+            .view
+            .active_analysis_idx
+            .is_some_and(|index| self.active_analysis_exists(index));
+        let analysis = if held && self.view.shown.unpicked != Some(run) {
+            self.view.active_analysis_idx
+        } else {
+            self.active_run().and_then(first_at_the_nominal_point)
+        };
+        self.view.shown.unpicked = None;
+        self.view.active_analysis_idx = analysis;
+        self.sync_selected_analysis_waveforms();
+    }
+
+    fn active_analysis_exists(&self, index: usize) -> bool {
+        self.active_run()
+            .is_some_and(|run| index < run.analyses.len())
+    }
+
+    /// The analysis `run` was on when another took its place, else the first
+    /// at its nominal point, else its first; `None` for a run with none.
     fn analysis_left_on(&self, run: RunId) -> Option<usize> {
-        let analyses = self.retained.run_by_stable_id(run)?.analyses.len();
+        let held = self.retained.run_by_stable_id(run)?;
+        let analyses = held.analyses.len();
         self.view
             .shown
             .left_on
             .get(&run)
             .copied()
-            .filter(|index| *index < analyses)
-            .or_else(|| (analyses > 0).then_some(0))
+            .filter(|index| *index < analyses && self.view.shown.unpicked != Some(run))
+            .or_else(|| first_at_the_nominal_point(held))
     }
 
     /// Show analysis `analysis` of `run` as the reader's, whatever was read

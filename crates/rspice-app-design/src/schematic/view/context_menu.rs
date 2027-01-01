@@ -2500,19 +2500,20 @@ fn clicked_instance_name(state: &CanvasFacts<'_>) -> Option<String> {
     occurrence.engine_name_for(&element).ok()
 }
 
-/// The run's operating point, preferring one whose device report holds `device`.
+/// The run's operating point, preferring one whose device report holds `device`
+/// and, of several, the one at the point the drawing's values are read at.
 ///
 /// A run may hold several, and the one worth landing on is the one that can
-/// answer the question the click asked. Falling back to the first keeps the hop
+/// answer the question the click asked. Falling back to any keeps the hop
 /// working for a device no report names — the inspector then opens unfiltered,
 /// which is a whole report rather than an empty one.
 fn operating_point_analysis_index(state: &CanvasFacts<'_>, device: Option<&str>) -> Option<usize> {
-    let run = state.model.simulation.active_run()?;
+    let simulation = &state.model.simulation;
     let is_operating_point = |analysis: &crate::state::AnalysisResult| {
         analysis.analysis_type == crate::state::AnalysisType::DcOp
     };
     if let Some(device) = device
-        && let Some(index) = run.analyses.iter().position(|analysis| {
+        && let Some(index) = simulation.index_beside_the_analysis_shown(|analysis| {
             is_operating_point(analysis)
                 && analysis.device_op.as_ref().is_some_and(|report| {
                     report
@@ -2524,7 +2525,7 @@ fn operating_point_analysis_index(state: &CanvasFacts<'_>, device: Option<&str>)
     {
         return Some(index);
     }
-    run.analyses.iter().position(is_operating_point)
+    simulation.index_beside_the_analysis_shown(is_operating_point)
 }
 
 /// Whether one analysis of the active run reports `name`.
