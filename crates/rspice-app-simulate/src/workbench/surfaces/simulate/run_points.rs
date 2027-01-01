@@ -15,7 +15,9 @@ use crate::ui::widgets::table::{
 use crate::workbench::app_state::Model;
 use crate::workbench::surfaces::axis_values;
 use egui::Ui;
-use rspice_results::number_format::grouped_count;
+use rspice_results::number_format::{
+    fmt_si_significant, grouped_count, prefixed_number, unit_takes_prefix,
+};
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::{
     self, RangeSpacing, RunSetDimension, RunSetDimensionKind, RunSetPoint, RunSetState,
@@ -38,8 +40,18 @@ impl PointValue {
     /// made is written as the range is, and a prefix stands with the unit,
     /// so a column reads `0.9 V`, `1.0 V` and `8 µA`.
     fn of(dimension: &RunSetDimension, value: &RunSetValue, unit: Option<&'static str>) -> Self {
-        let made = range_words(dimension, value, unit);
-        let written = made.as_deref().unwrap_or(&value.lexical);
+        if let Some((text, prefix)) = range_words(dimension, value, unit) {
+            let (text, unit) = match unit {
+                Some(unit) => (text, Some(format!("{prefix}{unit}"))),
+                None => (format!("{text}{}", written_prefix(&prefix)), None),
+            };
+            return Self {
+                text,
+                unit,
+                number: value.canonical,
+            };
+        }
+        let written = value.lexical.as_str();
         let bare = unit
             .and_then(|unit| written.trim().strip_suffix(unit))
             .map_or(written, str::trim_end)
@@ -144,16 +156,27 @@ fn split_prefix(text: &str) -> Option<(&str, &'static str)> {
     })
 }
 
-/// `value` written as the range that made it is: with as many decimals as
-/// the range's start, stop and step take, in the prefix they share — `1.0`
-/// for the middle point of `0.9 to 1.1 step 0.1`. None for a value the axis
-/// lists, a corner's value, or a range whose ends are written in different
-/// prefixes.
+/// A unit's prefix `symbol` as a number without a unit is written with it:
+/// `u` for `µ`.
+fn written_prefix(symbol: &str) -> &str {
+    PREFIXES
+        .iter()
+        .find(|(_, held, _)| *held == symbol)
+        .map_or(symbol, |(written, _, _)| *written)
+}
+
+/// The number of `value` as the range that made it writes it, and the prefix
+/// its unit takes. A range in steps writes as many decimals as its start,
+/// stop and step take, in the prefix they share: `1.0` for the middle point
+/// of `0.9 to 1.1 step 0.1`. A counted range or one by the decade writes
+/// significant digits ([`significant_words`]). None for a value the axis
+/// lists, a corner's value, or a range in steps whose ends are written in
+/// different prefixes.
 fn range_words(
     dimension: &RunSetDimension,
     value: &RunSetValue,
     unit: Option<&str>,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let WrittenValues::Range {
         start,
         stop,
@@ -164,13 +187,12 @@ fn range_words(
     };
     // Only a value of the axis's own was made by the range; a corner holds
     // its own, as written.
-    if !dimension
-        .values()
-        .as_ptr_range()
-        .contains(&std::ptr::from_ref(value))
-    {
-        return None;
-    }
+    let values = dimension.values();
+    let at = std::ptr::from_ref(value)
+        .addr()
+        .checked_sub(values.as_ptr().addr())?
+        / std::mem::size_of::<RunSetValue>();
+    values.get(at).filter(|own| std::ptr::eq(*own, value))?;
     let number = value.canonical?;
     // A bound as a count of decimals and the prefix it is written in.
     let part = |text: &str| -> Option<(usize, &'static str, f64)> {
@@ -196,43 +218,76 @@ fn range_words(
             .map_or(0, |(_, fraction)| fraction.len());
         Some((decimals, symbol, scale))
     };
-    let (start_decimals, symbol, scale) = part(start)?;
-    let (stop_decimals, stop_symbol, _) = part(stop)?;
-    if stop_symbol != symbol {
-        return None;
-    }
-    let scaled = number / scale;
-    let words = match spacing {
+    let ends = part(start)
+        .zip(part(stop))
+        .filter(|(start, stop)| start.1 == stop.1);
+    match spacing {
         RangeSpacing::Step { step } => {
+            let ((start_decimals, symbol, scale), (stop_decimals, ..)) = ends?;
             let (step_decimals, step_symbol, _) = part(step)?;
             if step_symbol != symbol {
                 return None;
             }
             let decimals = start_decimals.max(stop_decimals).max(step_decimals);
-            let rounded = format!("{scaled:.decimals$}");
+            let rounded = format!("{:.decimals$}", number / scale);
             // A point a step lands on beside zero reads as zero, unsigned.
-            if rounded.trim_start_matches(['-', '0', '.']).is_empty() {
+            let words = if rounded.trim_start_matches(['-', '0', '.']).is_empty() {
                 format!("{:.decimals$}", 0.0)
             } else {
                 rounded
-            }
+            };
+            Some((words, symbol.to_owned()))
         }
-        RangeSpacing::Count { .. } | RangeSpacing::PerDecade { .. } => {
-            let words = format!("{scaled:.3}");
-            let words = words.trim_end_matches('0').trim_end_matches('.');
-            if words.is_empty() || words == "-" || words == "-0" {
-                "0".to_owned()
-            } else {
-                words.to_owned()
-            }
-        }
+        RangeSpacing::Count { .. } | RangeSpacing::PerDecade { .. } => Some(significant_words(
+            values,
+            at,
+            ends.map(|((_, symbol, scale), _)| (symbol, scale)),
+            unit.is_none_or(unit_takes_prefix),
+        )),
+    }
+}
+
+/// The number of `values[at]`, a point of a counted range or of one by the
+/// decade, and its prefix: four significant digits, or as many more as tell
+/// it from the points beside it. The whole range stays in the prefix its ends
+/// are written in, `shared`, where both read well in it; otherwise each
+/// point takes the prefix of its own size, if its unit takes any.
+fn significant_words(
+    values: &[RunSetValue],
+    at: usize,
+    shared: Option<(&'static str, f64)>,
+    prefixed: bool,
+) -> (String, String) {
+    let number_at = |at: usize| values.get(at).and_then(|value| value.canonical);
+    let number = number_at(at).unwrap_or_default();
+    let apart = [at.checked_sub(1), at.checked_add(1)]
+        .into_iter()
+        .filter_map(|beside| Some((number_at(beside?)? - number).abs()))
+        .filter(|apart| *apart > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let decade = |size: f64| size.abs().log10().floor() as i32;
+    let digits = if number == 0.0 || apart.is_infinite() {
+        4
+    } else {
+        (decade(number) - decade(apart) + 2).clamp(4, 15) as usize
     };
-    // The prefix as written in the range, which a unit then takes.
-    let written = PREFIXES
-        .iter()
-        .find(|(_, held, _)| *held == symbol)
-        .map_or("", |(written, _, _)| *written);
-    Some(format!("{words}{written}"))
+    let reads_well = |scale: f64| {
+        [number_at(0), number_at(values.len() - 1)]
+            .into_iter()
+            .flatten()
+            .all(|end| end == 0.0 || (1e-3..1e6).contains(&(end.abs() / scale)))
+    };
+    let words = match shared.filter(|(_, scale)| reads_well(*scale)) {
+        Some((symbol, scale)) => fmt_si_significant(number / scale, "", digits) + symbol,
+        None if prefixed => prefixed_number(number, digits),
+        None => fmt_si_significant(number, "", digits),
+    }
+    .replace('\u{2212}', "-");
+    let digits_end = words.trim_end_matches(char::is_alphabetic).len();
+    (
+        words[..digits_end].to_owned(),
+        words[digits_end..].to_owned(),
+    )
 }
 
 /// One point of the run set, as its row shows it.
@@ -1018,6 +1073,61 @@ mod tests {
             (value.text.as_str(), value.unit.as_deref()),
             ("900", Some("mV"))
         );
+    }
+
+    /// A point of a counted range or of one by the decade reads in
+    /// significant digits, as many as tell it from the next one, and the
+    /// filter picks it by them.
+    #[test]
+    fn the_points_of_a_counted_range_read_apart_however_small_or_close() {
+        let mut state = two_hundred_points();
+        let supply = axis(&state, RunSetDimensionKind::Supply);
+        let mut table_of = |text: &str| {
+            apply(
+                &mut state,
+                RunSetAction::SetValues {
+                    id: supply.clone(),
+                    text: text.to_owned(),
+                },
+            );
+            PointTable::of(&state)
+        };
+        let of = |table: &PointTable, count: usize| {
+            let mut shown = Vec::new();
+            for row in &table.rows {
+                let words = row.values[1].shown();
+                if !shown.contains(&words) {
+                    shown.push(words);
+                }
+            }
+            assert_eq!(shown.len(), count, "{shown:?}");
+            shown
+        };
+
+        let small = table_of("0.0001:0.001:n=4");
+        assert_eq!(
+            of(&small, 4),
+            ["100 \u{b5}V", "400 \u{b5}V", "700 \u{b5}V", "1 mV"]
+        );
+        assert_eq!(small.matching("400 \u{b5}v").len(), small.rows.len() / 4);
+
+        let decades = table_of("0.0001:0.01:2/dec");
+        assert_eq!(
+            of(&decades, 5),
+            ["100 \u{b5}V", "316.2 \u{b5}V", "1 mV", "3.162 mV", "10 mV"]
+        );
+
+        let close = table_of("1:1.0001:n=5");
+        assert_eq!(
+            of(&close, 5),
+            ["1 V", "1.000025 V", "1.00005 V", "1.000075 V", "1.0001 V"]
+        );
+
+        // Ends that read well as written keep their own prefix.
+        let even = table_of("0.5:1.5:n=4");
+        assert_eq!(of(&even, 4), ["0.5 V", "0.8333 V", "1.167 V", "1.5 V"]);
+        let other = table_of("500m:1:n=3");
+        assert_eq!(of(&other, 3), ["500 mV", "750 mV", "1 V"]);
     }
 
     /// The nominal point says so in the Corner column, as Verify names it,
