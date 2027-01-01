@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, DatasetId, ResultDocumentId};
 
 use super::{
-    Abscissa, DatasetBinding, EntityRef, EventLaneRef, PaneId, SheetSettingValue, StripMember,
-    TraceId, VisualizationDocument, VisualizationError, apply, journal,
+    Abscissa, DatasetBinding, EntityRef, EventLaneRef, MarkerCurve, PaneId, SheetSettingValue,
+    StripMember, TraceId, VisualizationDocument, VisualizationError, apply, journal,
 };
 use crate::calculator::retained::find_waveform;
 use crate::calculator::typed_parser::try_parse;
+use crate::result_presentation::WaveformPresentationKey;
 use crate::waveform::RetainedWaveform;
 
 /// What is left of a run that some analyses or signals were taken out of.
@@ -19,6 +20,19 @@ pub struct KeptRun {
     pub analyses: HashSet<AnalysisInstanceId>,
     /// The signals of each analysis that lost some.
     pub signals: HashMap<AnalysisInstanceId, KeptNames>,
+}
+
+impl KeptRun {
+    /// Whether the run still has `curve`, one of its own.
+    fn draws(&self, curve: &WaveformPresentationKey) -> bool {
+        let analysis = curve.analysis.retained_instance_id();
+        let name = &curve.trace.source_name;
+        self.analyses.contains(&analysis)
+            && self
+                .signals
+                .get(&analysis)
+                .is_none_or(|names| names.holds(name) || names.reads(name, &[], |_| false))
+    }
 }
 
 /// The names of the signals that are left of an analysis.
@@ -107,6 +121,12 @@ impl VisualizationDocument {
         if self.panes.is_empty() {
             return Ok(false);
         }
+        self.leave_out_markers(&mut removed, |_, curve| match curve {
+            MarkerCurve::OtherRun(curve) => {
+                (kept.get(&curve.analysis.dataset_id())).is_some_and(|run| run.draws(curve))
+            }
+            MarkerCurve::Trace(_) | MarkerCurve::Expression { .. } => true,
+        });
         self.leave_out_signals(kept, &mut removed);
         let used: HashSet<_> = self.panes.iter().map(|pane| pane.page_id).collect();
         self.pages.retain(|page| used.contains(&page.id));
@@ -140,6 +160,21 @@ impl VisualizationDocument {
         self.changes = journal::Changes::fresh();
         self.validate()?;
         Ok(true)
+    }
+
+    /// Takes out the markers on the curves that `keep` refuses.
+    fn leave_out_markers(
+        &mut self,
+        removed: &mut Vec<EntityRef>,
+        keep: impl Fn(PaneId, &MarkerCurve) -> bool,
+    ) {
+        self.markers.retain(|marker| {
+            let stays = keep(marker.pane_id, &marker.on);
+            if !stays {
+                removed.push(EntityRef::Marker(marker.id));
+            }
+            stays
+        });
     }
 
     /// Takes out what names a signal that is not in `kept`.
@@ -198,6 +233,10 @@ impl VisualizationDocument {
         });
         self.expression_traces
             .retain(|trace| reads(trace.pane_id, &trace.text));
+        self.leave_out_markers(removed, |pane, curve| match curve {
+            MarkerCurve::Expression { text, .. } => reads(pane, text),
+            MarkerCurve::Trace(_) | MarkerCurve::OtherRun(_) => true,
+        });
         self.xy_plots.retain(|plot| match &plot.abscissa {
             Abscissa::Signal { name } => reads(plot.pane_id, name),
             Abscissa::Expression { text } => reads(plot.pane_id, text),
@@ -216,12 +255,16 @@ impl VisualizationDocument {
         });
         self.sheet_settings.retain(|held| match &held.setting {
             SheetSettingValue::Bode { measured_signal } => reads(held.pane_id, measured_signal),
-            SheetSettingValue::Smith { markers } => {
-                let mut markers = markers.iter();
-                markers.all(|marker| reads(held.pane_id, &marker.trace))
-            }
             _ => true,
         });
+        for held in self.sheet_settings.edit() {
+            if let SheetSettingValue::Smith { settings, markers } = &mut held.setting {
+                let stays = |name: &String| reads(held.pane_id, name);
+                settings.responses.retain(stays);
+                settings.toggled.retain(stays);
+                markers.retain(|marker| stays(&marker.trace));
+            }
+        }
         for pane in (self.panes).iter_mut_where(|pane| !pane.strips.is_empty()) {
             let id = pane.id;
             for strip in &mut pane.strips {
