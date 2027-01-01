@@ -248,7 +248,7 @@ fn add_button(ui: &mut Ui, head: egui::Rect, section: Section, acts: &mut Vec<Ac
         false,
         egui::Vec2::splat(side),
     );
-    if response.on_hover_text(label).clicked() {
+    if response.clicked() {
         acts.push(Act::Add(section));
     }
 }
