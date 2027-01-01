@@ -59,6 +59,8 @@ pub use codec::*;
 mod executed_deck;
 mod identity;
 pub use identity::ProjectResultsIdentity;
+mod kept_signals;
+pub use kept_signals::{KeptResult, KeptSignals};
 mod runs;
 mod snapshot;
 mod stored_values;

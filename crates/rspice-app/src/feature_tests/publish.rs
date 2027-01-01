@@ -1,20 +1,26 @@
 //! The published page made from the open project: what its list offers, what
 //! the page holds, and the project file that goes with it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rspice_app_publish::{
     Built, Capture, Choices, Contents, EntryKind, EntryState, Outline, Progress, Reads,
 };
+use rspice_app_results::workbench::documents::result_document::working_view;
 use rspice_app_runs::simulation::controller::test_execution::{
     plot_every_signal, run_manual_deck_in,
 };
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::AnalysisResultPayload;
 use rspice_app_state::workbench::examples::{EXAMPLES, Example};
-use rspice_publication::format::{BasedOn, Block, Cell, Content, Data, Events, Rows, Strips};
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_publication::format::{
+    BasedOn, Block, Cell, Colour, Content, Data, Events, Figure, Rows, Strips,
+};
 use rspice_publication::{Packed, check, pack};
 use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
+use rspice_results::waveform::SharedWaveformValues;
 
 use super::results::result_import_adapters::apply_imported_result_dataset;
 use crate::workbench::app::RSpiceApp;
@@ -204,6 +210,92 @@ fn keep(built: &Built, name: &str) {
     }
 }
 
+/// The project on a page, published again, has the graphs and the values of
+/// the page: what was left out of it is nothing that the page shows.
+fn assert_same_results(built: &Built, app: RSpiceApp, name: &str) {
+    let mut user = User::new(app);
+    show_results(&mut user);
+    let again = publish(contents(&user.app.state), |_| {});
+    let (one, other) = (&built.packed, &again.packed);
+    assert_eq!(one.page.results.len(), other.page.results.len(), "{name}");
+    for (result, same) in one.page.results.iter().zip(&other.page.results) {
+        assert_eq!(result.values, same.values, "{name}");
+        assert_eq!(result.figures.len(), same.figures.len(), "{name}");
+        for (figure, same) in result.figures.iter().zip(&same.figures) {
+            let (figure, samples) = drawn(one, figure);
+            let (same, same_samples) = drawn(other, same);
+            assert_eq!(figure, same, "{name}");
+            assert!(samples == same_samples, "{name}: {} differs", figure.name);
+        }
+    }
+}
+
+/// A figure and the bytes it draws, wherever in the page they are.
+fn drawn(packed: &Packed, figure: &Figure) -> (Figure, Vec<Vec<u8>>) {
+    let mut figure = figure.clone();
+    let bytes = |values: Vec<f64>| {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let file = |file: u32| packed.file(file).expect("the file is there");
+    let mut samples = Vec::new();
+    if let Content::Strips(strips) = &mut figure.content {
+        let data = std::mem::take(&mut strips.data);
+        for strip in &mut strips.strips {
+            for run in strip.traces.iter_mut().flat_map(|trace| &mut trace.runs) {
+                let held = &data[run.data as usize];
+                samples.push(bytes(x_of(packed, held)));
+                samples.push(bytes(column(packed, held, run.y)));
+                (run.data, run.y) = (0, 0);
+            }
+            for lane in &mut strip.lanes {
+                samples.push(file(lane.events));
+                lane.events = 0;
+                // A lane is coloured by its place among all signals.
+                lane.colour = Colour([0; 3]);
+            }
+        }
+    } else {
+        let mut files = Vec::new();
+        files_of(
+            &serde_json::to_value(&figure).expect("a figure is written"),
+            &mut files,
+        );
+        samples.extend(files.into_iter().map(file));
+    }
+    (figure, samples)
+}
+
+/// The files that `value`, a part of a page, names.
+fn files_of(value: &serde_json::Value, files: &mut Vec<u32>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                match field.as_u64() {
+                    Some(file) if name == "file" => {
+                        files.push(u32::try_from(file).expect("a file"));
+                    }
+                    _ => files_of(field, files),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| files_of(item, files)),
+        _ => {}
+    }
+}
+
+/// Opens Results, which keeps in the project what it shows once the run is
+/// read.
+fn show_results(user: &mut User) {
+    user.app.state.workbench.activate(Workspace::Results);
+    for _ in 0..3 {
+        user.frame(Vec::new());
+        working_view::settle(&mut user.app.state.results_parts());
+    }
+}
+
 /// Every example is a page: its schematic, each result, the netlist, a
 /// project and a picture, and the curves are the run's own samples.
 #[test]
@@ -271,15 +363,7 @@ fn every_example_becomes_a_page_with_the_samples_of_its_run() {
         assert_names_no_folder(&project);
         let again = &app.state.model.simulation.retained.runs[0];
         assert_eq!(again.analyses.len(), run.analyses.len());
-        for (one, other) in again.analyses.iter().zip(&run.analyses) {
-            assert_eq!(one.waveforms.len(), other.waveforms.len());
-            for (one, other) in one.waveforms.iter().zip(&other.waveforms) {
-                assert_eq!(
-                    bits(&one.y.read_whole().expect("read")),
-                    bits(&other.y.read_whole().expect("kept"))
-                );
-            }
-        }
+        assert_same_results(&built, app, example.name);
         keep(&built, &example.name.to_lowercase().replace(' ', "-"));
     }
 }
@@ -556,10 +640,165 @@ fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
         }
         keep(&built, name);
         assert_eq!(built.not_in_project, [], "{name}");
-        let (again, project) = reopened(&built, name);
+        let (app, project) = reopened(&built, name);
         assert_names_no_folder(&project);
-        let again = &again.state.model.simulation.retained.runs[0];
+        let again = &app.state.model.simulation.retained.runs[0];
         assert_eq!(again.analyses.len(), run.analyses.len(), "{name}");
+        assert_same_results(&built, app, name);
+    }
+}
+
+/// A deck with a node called `secret` that is not shown, the nodes that are,
+/// and a formula over one more that is hidden.
+const HIDDEN: [(&str, &str, &[&str], Option<&str>); 5] = [
+    (
+        "hidden-transient",
+        "* hidden\nV1 in 0 PULSE(0 1 1u 10n 10n 5u 10u)\nR1 in out 1k\nC1 out 0 1n\n\
+         V2 base 0 SIN(0 2 210k)\nR2 base 0 1k\nV3 secret 0 SIN(0 3.7 310k)\nR3 secret 0 1k\n\
+         .tran 50n 20u\n.end\n",
+        &["in", "out"],
+        Some("V(base)*2"),
+    ),
+    (
+        "hidden-steps",
+        "* hidden\n.param r=1k\nV1 in 0 PULSE(0 1 1u 10n 10n 5u 10u)\nR1 in out {r}\n\
+         C1 out 0 1n\nR2 in secret {r}\nC2 secret 0 3.3n\n.tran 50n 20u\n\
+         .step param r 1k 3k 1k\n.end\n",
+        &["out"],
+        None,
+    ),
+    (
+        "hidden-sweep",
+        "* hidden\nV1 in 0 1\nV2 b 0 1\nR1 in out 1k\nR2 out b 1.7k\nR3 in base 1k\n\
+         R4 base 0 1.3k\nR5 in secret 1k\nR6 secret b 2.9k\n.dc V1 0 5 0.3 V2 0 1 0.5\n.end\n",
+        &["out"],
+        None,
+    ),
+    (
+        "hidden-response",
+        "* hidden\nV1 in 0 AC 1\nR1 in out 1k\nC1 out 0 1n\nR2 in base 1k\nC2 base 0 2.2n\n\
+         R3 in secret 1k\nC3 secret 0 3.3n\n.ac dec 10 1k 10meg\n.end\n",
+        &["out"],
+        Some("V(base)*2"),
+    ),
+    (
+        "hidden-logic",
+        "* hidden\nV1 a 0 PULSE(0 5 0 1n 1n 4n 10n)\nV2 b 0 PULSE(0 5 2n 1n 1n 3.3n 7n)\n\
+         abr [a b] [en secret] adc\n.model adc adc_bridge(in_low=1 in_high=2)\n\
+         ainv en q inv\n.model inv d_inverter\n.tran 0.1n 20n\n.end\n",
+        &["q"],
+        None,
+    ),
+];
+
+/// Whether `column` is a signal of the node `node`.
+fn is_of(column: &str, node: &str) -> bool {
+    let mut words = column.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| word.eq_ignore_ascii_case(node))
+}
+
+/// A signal that is hidden in Results is in no form in the project on the
+/// page, unless something on the page is worked out of it, and the graphs of
+/// that project are the ones of the page.
+#[test]
+fn a_hidden_signal_is_not_in_the_project_on_the_page() {
+    for (name, deck, shown, formula) in HIDDEN {
+        let mut user = User::new(deck_project(deck, &format!("{name}.cir")));
+        show_results(&mut user);
+        let state = &mut user.app.state;
+        let run = &state.model.simulation.retained.runs[0];
+        let results = &mut state.results.results;
+        for analysis in &run.analyses {
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+            let mut columns: Vec<String> = (analysis.waveforms.iter())
+                .map(|column| column.name.clone())
+                .collect();
+            if let Some(AnalysisResultPayload::TransientEvents { digital_traces, .. }) =
+                &analysis.result_payload
+            {
+                let nets = digital_traces.iter();
+                columns.extend(nets.map(|trace| format!("D({})", trace.node_name)));
+            }
+            for column in columns {
+                let is_shown = shown.iter().any(|node| is_of(&column, node));
+                (results.session.waveform_visibility).set(
+                    SourceWaveformPresentationKey::new(key, column),
+                    Some(is_shown),
+                );
+            }
+        }
+        if let Some(formula) = formula {
+            let key = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+            results
+                .add_expression_trace(&state.model.simulation, key, formula.to_owned())
+                .expect("the formula is drawn");
+        }
+        show_results(&mut user);
+
+        let built = publish(contents(&user.app.state), |_| {});
+        assert_eq!(built.left_out, [], "{name}");
+        assert_eq!(built.not_in_project, [], "{name}");
+        let (app, project) = reopened(&built, name);
+        let names = project.to_ascii_lowercase();
+        for form in ["v(secret)", "d(secret)", "\"secret\"", "i(v3)"] {
+            assert!(!names.contains(form), "{name}: {form} is in the project");
+        }
+
+        let run = &user.app.state.model.simulation.retained.runs[0];
+        let again = &app.state.model.simulation.retained.runs[0];
+        assert_eq!(again.analyses.len(), run.analyses.len(), "{name}");
+        let mut searched = 0;
+        for (whole, kept) in run.analyses.iter().zip(&again.analyses) {
+            let has = |column: &str| kept.waveforms.iter().any(|kept| kept.name == column);
+            let texts = |samples: &SharedWaveformValues| {
+                let samples = samples.read_whole().expect("kept").to_vec();
+                samples
+                    .into_iter()
+                    .map(|sample| serde_json::to_string(&sample).expect("a number"))
+                    .collect::<Vec<_>>()
+            };
+            // The axis of the kept ones is there, too.
+            let mut kept_samples = HashSet::new();
+            let mut hidden_samples = HashSet::new();
+            for column in &whole.waveforms {
+                kept_samples.extend(texts(&column.x));
+                match has(&column.name) {
+                    true => kept_samples.extend(texts(&column.y)),
+                    false => hidden_samples.extend(texts(&column.y)),
+                }
+            }
+            if name == "hidden-logic" {
+                let [time] = kept.waveforms.as_slice() else {
+                    panic!("only the times of the run are kept");
+                };
+                assert_eq!(time.x.read_whole(), time.y.read_whole());
+            }
+            for column in &whole.waveforms {
+                let is_kept = shown.iter().any(|node| is_of(&column.name, node))
+                    || formula.is_some() && is_of(&column.name, "base");
+                assert_eq!(has(&column.name), is_kept, "{name}: {}", column.name);
+            }
+            // A round number can be anything.
+            let hidden = hidden_samples.difference(&kept_samples);
+            for sample in hidden.filter(|text| text.len() > 12) {
+                assert!(!project.contains(sample), "{name}: {sample} is there");
+                searched += 1;
+            }
+        }
+        assert!(
+            searched > 10 || name == "hidden-logic",
+            "{name}: {searched}"
+        );
+        if name == "hidden-logic" {
+            let Some(AnalysisResultPayload::TransientEvents { digital_traces, .. }) =
+                &again.analyses[0].result_payload
+            else {
+                panic!("the project keeps the net that is shown");
+            };
+            let mut nets = digital_traces.iter().map(|trace| &trace.node_name);
+            assert!(nets.all(|net| is_of(net, "q")), "{digital_traces:?}");
+        }
+        assert_same_results(&built, app, name);
     }
 }
 

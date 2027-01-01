@@ -40,10 +40,17 @@ impl WorkingViewSource {
         };
         match (receipt.simulation_plan_id(), run.deck()) {
             (Some(plan_id), _) => Self::Plan { plan_id },
-            (None, Some(deck)) => Self::Deck {
-                deck_id: RunDeckId::from_namespace(DECKS, deck.as_bytes()),
-            },
+            (None, Some(deck)) => Self::of_deck(deck),
             (None, None) => imported,
+        }
+    }
+
+    /// Whose working view draws the runs of `deck`, by the name they record.
+    #[cfg(feature = "engine-evidence")]
+    #[must_use]
+    pub fn of_deck(deck: &str) -> Self {
+        Self::Deck {
+            deck_id: RunDeckId::from_namespace(DECKS, deck.as_bytes()),
         }
     }
 
@@ -103,6 +110,13 @@ impl VisualizationDocument {
     #[must_use]
     pub const fn working_view(&self) -> Option<WorkingViewSource> {
         self.working_view
+    }
+
+    /// Makes this working view the one of `source`, whose runs record their
+    /// deck by another name now.
+    pub fn follow_renamed_deck(&mut self, source: WorkingViewSource) {
+        self.working_view = Some(source);
+        self.title = source.title();
     }
 
     /// A saved document copied whole from this working view under `title`:

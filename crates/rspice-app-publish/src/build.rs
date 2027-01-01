@@ -21,6 +21,7 @@ use crate::drawing::{self, ConnectorReferences, Scale};
 use crate::here;
 use crate::outline::shows;
 use crate::results::listed::Listed;
+use crate::results::shown::Reads;
 use crate::results::{self, Progress, Spelling, Writer, values};
 use crate::texts::{Origin, Text};
 use crate::{BuildError, Largest, card, paragraphs, project};
@@ -61,6 +62,8 @@ struct Build<'a> {
     first_sheet: Option<Drawing>,
     /// The figures' places, by result and view.
     figures: BTreeMap<(String, String), FigureRef>,
+    /// What the figures are drawn from.
+    reads: Reads,
     left_out: Vec<(String, String)>,
     not_in_project: Vec<(String, String)>,
 }
@@ -90,6 +93,7 @@ impl Contents {
             references: vec![ConnectorReferences::new(); self.circuit.sheets.len()].into(),
             first_sheet: None,
             figures: BTreeMap::new(),
+            reads: Reads::default(),
             left_out: Vec::new(),
             not_in_project: Vec::new(),
         };
@@ -321,7 +325,13 @@ impl<'a> Build<'a> {
                 Ok(sheet) => {
                     // A family is drawn from the analysis its window opens on.
                     let shown = run.analyses.get(sheet.analysis).unwrap_or(analysis);
-                    results::figures(&sheet, shown, &spelling, &sheets, &mut self.out).await
+                    let drawn =
+                        results::figures(&sheet, shown, &spelling, &sheets, &mut self.out).await;
+                    if drawn.is_ok() {
+                        let runs = &model.simulation.retained.runs;
+                        self.reads.view(runs, result, view.request, &sheet);
+                    }
+                    drawn
                 }
                 Err(reason) => Err(BuildError::Nothing(reason)),
             };
@@ -364,6 +374,8 @@ impl<'a> Build<'a> {
                 .push((result.name.clone(), why.trim_end_matches('.').to_owned()));
             return Ok(());
         }
+        let retained = &model.simulation.retained;
+        (self.reads).values(&retained.runs, &retained.executed_decks, result);
         if let Some(note) = self.choices.result_notes.get(&result.id) {
             set.note = paragraphs(&note.text);
             let beside = (self.figures).get(&(result.id.clone(), note.figure.clone()));
@@ -424,7 +436,8 @@ impl<'a> Build<'a> {
     ) -> Result<(), BuildError> {
         let progress = self.out.progress;
         progress.pause().await?;
-        let reduced = project::write(self.contents, self.choices, address)?;
+        let reduced =
+            project::write(self.contents, self.choices, &self.reads, address, progress).await?;
         self.not_in_project = reduced.refused;
         let all: u64 = work.iter().sum();
         let (from, samples) = (progress.done(), reduced.text.sample_count().max(1));

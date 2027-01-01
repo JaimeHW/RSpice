@@ -8,6 +8,7 @@ use rspice_results::number_format::fmt_measured;
 use rspice_results::specification::SpecificationComparison;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
 use rspice_results::verification::{Row, RowStatus, Sheet, format_bound, format_value};
+use rspice_vocabulary::product::SavedOutputId;
 
 /// The values of the analyses `members` of `run`, which are one result: those
 /// with a limit first. They are judged against the limits the run was started
@@ -40,6 +41,38 @@ pub(crate) fn measured(run: &SimulationRun, members: &[usize], digits: usize) ->
         .filter_map(|member| run.analyses.get(*member));
     values.extend(unlimited(analyses, &bounded, digits));
     values
+}
+
+/// What the values of a result are measured by.
+pub(crate) struct MeasuredBy {
+    /// The names of measurements, in small letters.
+    pub names: HashSet<String>,
+    /// The outputs of the test that a limit is on.
+    pub outputs: HashSet<SavedOutputId>,
+}
+
+/// What [`measured`] reads the values of `members` from.
+pub(crate) fn measured_by(run: &SimulationRun, members: &[usize]) -> MeasuredBy {
+    let receipt = run.prepared_receipt();
+    let limits = receipt.map_or(&[][..], |receipt| receipt.specifications());
+    let outputs = limits
+        .iter()
+        .filter_map(|limit| limit.definition()?.output)
+        .collect();
+    let analyses = members
+        .iter()
+        .filter_map(|member| run.analyses.get(*member));
+    let own = analyses
+        .flat_map(|analysis| &analysis.measurements)
+        .filter(|measurement| called(&measurement.name).is_some())
+        .map(|measurement| measurement.name.to_ascii_lowercase());
+    let limited = limits
+        .iter()
+        .map(|limit| limit.entry().measurement.to_ascii_lowercase());
+    MeasuredBy {
+        names: own.chain(limited).collect(),
+        outputs,
+    }
 }
 
 fn judged(run: &SimulationRun) -> Sheet {

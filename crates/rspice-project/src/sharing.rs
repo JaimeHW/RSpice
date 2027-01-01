@@ -9,11 +9,12 @@ use rspice_design::schematic::change::{Change, DrawnObject, Settings};
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::owned::Schematic;
 use rspice_formats::project_results::{
-    PersistedField, ProjectAnalysisResult, ProjectSimulationRun,
+    KeptResult, PersistedField, ProjectAnalysisResult, ProjectSimulationRun,
 };
 use rspice_model_library::{ModelSourceAuthority, is_portable_absolute_path};
-use rspice_results::visualization_document::KeptRun;
-use rspice_vocabulary::product::{ContentDigest, DatasetId};
+use rspice_results::analysis_payload::AnalysisResultPayload;
+use rspice_results::visualization_document::{KeptNames, KeptRun, SavedPane, WorkingViewSource};
+use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, DatasetId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -51,8 +52,25 @@ impl ProjectFile {
         let results = std::mem::take(&mut self.simulation_results);
         *self = files_by_name(self)?;
         self.simulation_results = results;
+        let mut decks = OneFolder::default();
+        let mut renamed = HashMap::new();
         for run in self.simulation_results.runs.iter_mut() {
+            let deck = run.facts.as_ref().map(|facts| facts.deck.clone());
             leave_this_computer(run)?;
+            if let Some(facts) = &mut run.facts
+                && let Some(deck) = deck.filter(|deck| !deck.is_empty())
+            {
+                facts.deck = decks.name(Path::new(&deck));
+                renamed.insert(
+                    WorkingViewSource::of_deck(&deck),
+                    WorkingViewSource::of_deck(&facts.deck),
+                );
+            }
+        }
+        for view in &mut self.workspace.visualization_documents {
+            if let Some(source) = view.working_view().and_then(|held| renamed.get(&held)) {
+                view.follow_renamed_deck(*source);
+            }
         }
         Ok(())
     }
@@ -76,30 +94,46 @@ impl ProjectFile {
         }
     }
 
-    /// Keeps the results `keep` answers for, with the views of them, and
-    /// nothing a run says of itself besides.
+    /// Keeps of each result what `keep` answers, with the views of it, and
+    /// nothing a run says of itself besides. A document that somebody saved
+    /// keeps only its `panes`.
     pub fn keep_results(
         &mut self,
-        keep: impl Fn(&ProjectSimulationRun, &ProjectAnalysisResult) -> bool,
+        keep: impl Fn(&ProjectSimulationRun, &ProjectAnalysisResult) -> Option<KeptResult>,
+        panes: &HashSet<SavedPane>,
     ) -> Result<(), String> {
         let results = &mut *self.simulation_results;
         results.runs.left_out.clear();
         results.executed_decks = Default::default();
         results.imported_transient_checkpoints = Default::default();
+        let mut reduced = HashSet::new();
         for run in results.runs.iter_mut() {
-            let kept: Vec<bool> = (run.analyses.iter())
+            let kept: Vec<Option<KeptResult>> = (run.analyses.iter())
                 .map(|analysis| keep(run, analysis))
                 .collect();
             run.note.clear();
-            if kept.iter().all(|kept| *kept) {
+            let is_whole = kept.iter().all(Option::is_some);
+            let mut has_all_signals = true;
+            let mut kept = kept.into_iter();
+            run.analyses
+                .retain_mut(|analysis| match kept.next().flatten() {
+                    Some(KeptResult::Signals(signals)) => {
+                        if analysis.keep_signals(&signals) {
+                            has_all_signals = false;
+                            reduced.extend(ids(analysis));
+                        }
+                        true
+                    }
+                    Some(KeptResult::Whole) => true,
+                    None => false,
+                });
+            if is_whole && has_all_signals || run.analyses.is_empty() {
                 continue;
             }
-            let mut kept = kept.into_iter();
-            run.analyses.retain(|_| kept.next().unwrap_or(false));
-            if !run.analyses.is_empty() {
+            if !is_whole {
                 forget_left_out_tasks(run);
-                rspice_formats::project_results::seal_project_result_digests(run)?;
             }
+            rspice_formats::project_results::seal_project_result_digests(run)?;
         }
         results.runs.retain(|run| !run.analyses.is_empty());
         let held: HashSet<_> = (results.runs.iter())
@@ -115,9 +149,11 @@ impl ProjectFile {
             (results.active_run_stable_id, results.active_dataset_id) = ids.unwrap_or_default();
             results.active_analysis_sequence = None;
         }
-        let kept: HashMap<DatasetId, KeptRun> = results.runs.iter().filter_map(kept_run).collect();
+        let kept: HashMap<DatasetId, KeptRun> = (results.runs.iter())
+            .filter_map(|run| kept_run(run, &reduced))
+            .collect();
         (self.workspace.visualization_documents)
-            .retain_mut(|view| view.keep_analyses(&kept).unwrap_or(false));
+            .retain_mut(|view| view.keep_results(&kept, panes).unwrap_or(false));
         self.result_signal_sets.clear();
         Ok(())
     }
@@ -243,25 +279,61 @@ pub fn result_for_another_person(run: &mut ProjectSimulationRun) -> Result<(), P
     leave_this_computer(run)
 }
 
-/// The run as the views of it read it.
-fn kept_run(run: &ProjectSimulationRun) -> Option<(DatasetId, KeptRun)> {
+/// The analysis that made a result, and the one of the test it stands for.
+fn ids(result: &ProjectAnalysisResult) -> impl Iterator<Item = AnalysisInstanceId> + use<> {
+    let from = result.provenance.as_ref();
+    let made = from.map(|from| from.source_instance_id);
+    let authored = from.and_then(|from| from.authored_source_instance_id);
+    made.into_iter().chain(authored)
+}
+
+/// The run as the views of it read it. `reduced` are the analyses that lost
+/// some of their signals.
+fn kept_run(
+    run: &ProjectSimulationRun,
+    reduced: &HashSet<AnalysisInstanceId>,
+) -> Option<(DatasetId, KeptRun)> {
     let PersistedField::Value(content_digest) = run.dataset_content_digest else {
         return None;
     };
-    let analyses = (run.analyses.iter())
-        .filter_map(|analysis| analysis.provenance.as_ref())
-        .flat_map(|from| {
-            let authored = from.authored_source_instance_id;
-            std::iter::once(from.source_instance_id).chain(authored)
-        })
-        .collect();
+    let mut names: HashMap<AnalysisInstanceId, HashSet<String>> = HashMap::new();
+    for result in &run.analyses {
+        for id in ids(result).filter(|id| reduced.contains(id)) {
+            names.entry(id).or_default().extend(signals_of(result));
+        }
+    }
+    let signals = names.into_iter();
     Some((
         run.dataset_id?,
         KeptRun {
             content_digest,
-            analyses,
+            analyses: run.analyses.iter().flat_map(ids).collect(),
+            signals: signals
+                .map(|(id, names)| (id, KeptNames::new(names)))
+                .collect(),
         },
     ))
+}
+
+/// The names that a view knows the signals of `result` by.
+fn signals_of(result: &ProjectAnalysisResult) -> Vec<String> {
+    let columns = result.waveforms.iter().map(|column| column.name.clone());
+    let mut names: Vec<String> = columns.collect();
+    if let Some(AnalysisResultPayload::TransientEvents {
+        digital_traces,
+        real_traces,
+        digital_buses,
+        ..
+    }) = result.result_payload.as_ref()
+    {
+        names.extend((digital_traces.iter()).map(|trace| format!("D({})", trace.node_name)));
+        names.extend((real_traces.iter()).map(|trace| format!("E({})", trace.node_name)));
+        for bus in digital_buses {
+            names.push(format!("D({})", bus.name));
+            names.push(format!("D({}[{}:{}])", bus.name, bus.msb, bus.lsb));
+        }
+    }
+    names
 }
 
 /// `held` with every file it names in a text named without its folders.
@@ -336,7 +408,12 @@ struct OneFolder {
 
 impl OneFolder {
     fn place(&mut self, path: &Path) -> PathBuf {
-        let name = match self.names.get(path) {
+        let name = self.name(path);
+        PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}"))
+    }
+
+    fn name(&mut self, path: &Path) -> String {
+        match self.names.get(path) {
             Some(name) => name.clone(),
             None => {
                 let given = file_name(&path.to_string_lossy()).to_owned();
@@ -349,8 +426,7 @@ impl OneFolder {
                 self.names.insert(path.to_path_buf(), name.clone());
                 name
             }
-        };
-        PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}"))
+        }
     }
 }
 

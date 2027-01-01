@@ -20,6 +20,7 @@ pub(crate) mod listed;
 mod operating_point;
 mod planes;
 mod roots;
+pub(crate) mod shown;
 mod spectra;
 mod strips;
 mod tables;

@@ -23,7 +23,7 @@ pub use edits::*;
 pub use family::*;
 pub use query::*;
 pub use run_source::*;
-pub use sharing::KeptRun;
+pub use sharing::{KeptNames, KeptRun, SavedPane};
 pub use strips::*;
 pub use trace_style::*;
 pub use undo::ViewStep;

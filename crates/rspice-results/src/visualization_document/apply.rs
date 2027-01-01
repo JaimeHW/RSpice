@@ -2036,6 +2036,27 @@ impl VisualizationDocument {
         }
     }
 
+    /// Take out the traces `trace_ids`, in that order, and everything that
+    /// reads one.
+    pub(super) fn remove_traces_cascade(
+        &mut self,
+        trace_ids: Vec<TraceId>,
+        revision: ObjectRevision,
+        tombstoned: &mut Vec<EntityRef>,
+    ) {
+        let mut dependents = self.trace_dependents();
+        let mut removal = Removal::default();
+        for id in trace_ids {
+            let readers = dependents.remove(&id).unwrap_or_default();
+            for entity in readers.into_iter().chain([EntityRef::Trace(id)]) {
+                if removal.gone.insert(entity) {
+                    removal.order.push(entity);
+                }
+            }
+        }
+        self.take_out(removal, revision, tombstoned);
+    }
+
     /// Take out the panes `pane_ids`, in that order, and everything on
     /// them: each list is passed once for them all.
     pub(super) fn remove_panes_cascade(
@@ -2822,7 +2843,10 @@ impl VisualizationDocument {
     }
 
     /// Drop the event-lane rows `keep` rejects, and any order left empty.
-    fn retain_event_lanes(&mut self, keep: impl Fn(&EventLaneOrder, &EventLaneRef) -> bool) {
+    pub(super) fn retain_event_lanes(
+        &mut self,
+        keep: impl Fn(&EventLaneOrder, &EventLaneRef) -> bool,
+    ) {
         for order in self.event_lane_orders.edit().iter_mut() {
             let held = std::mem::take(&mut order.lanes);
             order.lanes = held.into_iter().filter(|lane| keep(order, lane)).collect();

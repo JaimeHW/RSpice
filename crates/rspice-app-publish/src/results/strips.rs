@@ -34,6 +34,14 @@ use super::curves::{Picture, Sheaves, axis, colour};
 use super::{Drawn, Writer};
 use crate::BuildError;
 
+/// The curves of the analysis `view` shows, among those of its run.
+pub(super) fn shown_model<'a>(
+    view: &SheetView,
+    models: &'a [StripModel],
+) -> Option<&'a StripModel> {
+    (models.iter()).find(|model| model.analysis_index == view.analysis)
+}
+
 /// The graphs of the analysis `view` shows.
 pub(super) async fn strips(
     view: &SheetView,
@@ -41,9 +49,7 @@ pub(super) async fn strips(
     expressions: &[ResolvedExpr],
     out: &mut Writer<'_>,
 ) -> Result<Drawn, BuildError> {
-    let model = models
-        .iter()
-        .find(|model| model.analysis_index == view.analysis)
+    let model = shown_model(view, models)
         .ok_or_else(|| BuildError::nothing("The analysis has no curves."))?;
     let session = &*view.session;
     let shown = |slot: usize| -> PlotView {
@@ -480,7 +486,7 @@ pub(super) async fn network(
 }
 
 /// Whether `name` is an S-parameter: `S21`, `S(2,1)`, `S2_1`.
-fn is_parameter(name: &str) -> bool {
+pub(super) fn is_parameter(name: &str) -> bool {
     name.strip_prefix(['S', 's']).is_some_and(|ports| {
         ports.starts_with(|first: char| first.is_ascii_digit() || first == '(')
     })

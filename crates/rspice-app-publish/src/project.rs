@@ -1,15 +1,21 @@
-//! The project file on the page: a copy that holds what is ticked.
+//! The project file on the page: a copy that holds what the page shows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rspice_design::deck::DeckSource;
-use rspice_formats::project_results::TextWithSamples;
+use rspice_formats::project_results::{
+    KeptResult, PersistedField, ProjectSimulationRun, TextWithSamples, seal_project_result_digests,
+};
 use rspice_project::publication::PageChoices;
 use rspice_project::{ProjectFile, ProjectModelLibrary};
 use rspice_publication::format::BasedOn;
+use rspice_results::analysis_payload::AnalysisResultPayload;
+use rspice_results::events::points::{EventPoint, EventPoints};
 
 use crate::BuildError;
 use crate::contents::Contents;
+use crate::results::Progress;
+use crate::results::shown::Reads;
 use crate::texts::Origin;
 
 /// The longest project file that RSpice opens from a page, in bytes before
@@ -23,29 +29,26 @@ pub(crate) struct Reduced {
     pub refused: Vec<(String, String)>,
 }
 
-/// Writes the reduced project. `address` is where the page will be, when it
-/// is known: a copy that someone downloads says what it is based on.
-pub(crate) fn write(
+/// Writes the reduced project, with what the page `reads` of the results.
+/// `address` is where the page will be, when it is known: a copy that someone
+/// downloads says what it is based on.
+pub(crate) async fn write(
     contents: &Contents,
     choices: &PageChoices,
+    reads: &Reads,
     address: Option<&str>,
+    progress: &Progress,
 ) -> Result<Reduced, BuildError> {
     let mut file = contents.file.clone();
     let failed = |error: String| BuildError::Project(error);
     leave_out_texts(contents, choices, &mut file).map_err(failed)?;
-    let runs = &contents.model.simulation.retained.runs;
-    let kept: HashSet<_> = contents
-        .ticked_results(choices)
-        .flat_map(|result| {
-            let run = &runs[result.run];
-            let members = result.members.iter();
-            members.map(|member| (run.dataset_id, run.analyses[*member].id))
-        })
-        .collect();
-    file.keep_results(|run, analysis| {
-        run.dataset_id
-            .is_some_and(|dataset| kept.contains(&(dataset, analysis.id)))
-    })
+    for run in file.simulation_results.runs.iter_mut() {
+        bring_in_events(run, reads, progress).await?;
+    }
+    file.keep_results(
+        |run, analysis| reads.of(run.dataset_id?, analysis.id),
+        reads.panes(),
+    )
     .map_err(failed)?;
     file.leave_this_computer()
         .map_err(|error| failed(error.to_string()))?;
@@ -63,6 +66,65 @@ pub(crate) fn write(
         text,
         refused: refused.collect(),
     })
+}
+
+/// Puts the events of `run` that the page reads into the project. It names the
+/// file on this computer that has them, which nobody else gets.
+async fn bring_in_events(
+    run: &mut ProjectSimulationRun,
+    reads: &Reads,
+    progress: &Progress,
+) -> Result<(), BuildError> {
+    let Some(dataset) = run.dataset_id else {
+        return Ok(());
+    };
+    let mut is_changed = false;
+    for analysis in &mut run.analyses {
+        let Some(kept) = reads.of(dataset, analysis.id) else {
+            continue;
+        };
+        let is_kept = |name: String| match &kept {
+            KeptResult::Whole => true,
+            KeptResult::Signals(signals) => signals.holds(&name),
+        };
+        if let PersistedField::Value(AnalysisResultPayload::TransientEvents {
+            digital_traces,
+            real_traces,
+            ..
+        }) = &mut analysis.result_payload
+        {
+            for trace in digital_traces {
+                if is_kept(format!("D({})", trace.node_name)) {
+                    is_changed |= bring_in(&mut trace.points, progress).await?;
+                }
+            }
+            for trace in real_traces {
+                if is_kept(format!("E({})", trace.node_name)) {
+                    is_changed |= bring_in(&mut trace.points, progress).await?;
+                }
+            }
+        }
+    }
+    if is_changed {
+        seal_project_result_digests(run).map_err(BuildError::Project)?;
+    }
+    Ok(())
+}
+
+/// Whether `points` were somewhere else.
+async fn bring_in<P: EventPoint>(
+    points: &mut EventPoints<P>,
+    progress: &Progress,
+) -> Result<bool, BuildError> {
+    if !points.is_stored() {
+        return Ok(false);
+    }
+    let all = || {
+        let all = points.around(f64::NEG_INFINITY, f64::INFINITY, |_, _| false);
+        all.map_err(|failure| failure.cause)
+    };
+    *points = progress.read(all).await?.into();
+    Ok(true)
 }
 
 /// Takes the files that are not ticked out of the project, and puts the ones

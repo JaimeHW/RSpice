@@ -85,9 +85,7 @@ pub(super) async fn samples(
     models: &[StripModel],
     out: &mut Writer<'_>,
 ) -> Result<Vec<Drawn>, BuildError> {
-    let model = models
-        .iter()
-        .find(|model| model.analysis_index == view.analysis)
+    let model = super::strips::shown_model(view, models)
         .ok_or_else(|| BuildError::nothing("The analysis has no curves."))?;
     let mut groups: Vec<(&Column, Vec<TableColumn>, Vec<Column>)> = Vec::new();
     for trace in model

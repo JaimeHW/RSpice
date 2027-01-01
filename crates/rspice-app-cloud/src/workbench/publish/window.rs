@@ -631,7 +631,7 @@ fn draw(
     if others.is_empty() {
         form.confirmed = false;
         rows.derived(
-            "The project file holds only what is ticked here. It has no folder names from this \
+            "The project file holds only what the page shows. It has no folder names from this \
              computer.",
         );
     } else {

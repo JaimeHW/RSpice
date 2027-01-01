@@ -207,6 +207,37 @@ impl DcSweepEvidence {
             self.selection = DcCurveSelection::Saved(retained);
         }
     }
+
+    /// Keeps the curves whose names `keeps` answers for, and the quantities
+    /// that have one. Answers the new place of each quantity. The evidence of
+    /// a sweep that keeps none is none.
+    pub fn keep_curves(&mut self, keeps: impl Fn(&str) -> bool) -> Vec<Option<usize>> {
+        let mut curves: Vec<DcCurveIndex> = self
+            .curve_indices()
+            .filter(|curve| keeps(&self.trace_name(&self.quantities[curve.quantity], curve.member)))
+            .collect();
+        let has_curve: HashSet<usize> = curves.iter().map(|curve| curve.quantity).collect();
+        let mut next = 0..;
+        let places: Vec<Option<usize>> = (0..self.quantities.len())
+            .map(|quantity| has_curve.contains(&quantity).then(|| next.next())?)
+            .collect();
+        let mut quantity = 0..;
+        self.quantities.retain(|_| {
+            quantity
+                .next()
+                .is_some_and(|place| has_curve.contains(&place))
+        });
+        for curve in &mut curves {
+            curve.quantity = places[curve.quantity].unwrap_or_default();
+        }
+        self.selection = if curves.len() == self.quantities.len() * self.member_count() {
+            DcCurveSelection::All
+        } else {
+            DcCurveSelection::Saved(curves)
+        };
+        places
+    }
+
     pub fn member_count(&self) -> usize {
         match &self.family {
             DcSweepFamily::Single => 1,
