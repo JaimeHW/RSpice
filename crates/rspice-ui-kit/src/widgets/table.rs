@@ -1427,6 +1427,8 @@ pub struct DataTable<'a> {
     /// The open cell's field holds its words as the cell shows them.
     edits_as_read: bool,
     editor_refusal: Option<&'a str>,
+    /// The height of the line that says it, under its row's cells.
+    refusal_room: f32,
     state: Option<&'a mut TableState>,
     keys: Option<&'a [RowKey]>,
     frozen: usize,
@@ -1903,6 +1905,7 @@ impl<'a> DataTable<'a> {
             editing_hint: None,
             edits_as_read: false,
             editor_refusal: None,
+            refusal_room: 0.0,
             state: None,
             keys: None,
             frozen: 0,
@@ -2049,11 +2052,11 @@ impl<'a> DataTable<'a> {
     }
 
     /// Why the text in the open cell was refused, when it was: the field
-    /// stays open with the text, as wide as the text and ringed in the
-    /// error's colour, and the problem mark and the sentence follow it on
-    /// the row's line to the table's right edge, in place of the row's later
-    /// cells. A sentence that does not fit is cut, and its hover says it
-    /// whole. The page passes it only while the text is the one refused.
+    /// stays open with the text, ringed in the error's colour, and the
+    /// problem mark and the sentence stand under the row's cells, in a line
+    /// as wide as the table, which the row grows by. A sentence longer than
+    /// the line wraps under itself, so all of it is read. The page passes it
+    /// only while the text is the one refused.
     pub fn editor_refusal(mut self, refusal: Option<&'a str>) -> Self {
         self.editor_refusal = refusal.filter(|refusal| !refusal.is_empty());
         self
@@ -2610,10 +2613,23 @@ impl<'a> DataTable<'a> {
         // A band is a line tall; a row, the page's height for its rows.
         let band_line_h = row_h;
         let row_h = self.row_height.unwrap_or(row_h);
+        // The row of a refused cell has the line that says why under its
+        // cells.
+        let mut tall = std::borrow::Cow::Borrowed(self.tall_rows);
+        if let (Some(open), Some(reason)) = (&editor, self.editor_refusal) {
+            let words = self.refusal_words(ui, 0.0, available.max(1.0));
+            self.refusal_room =
+                crate::widgets::form::RefusalLine::new(ui, words.span(), reason).height();
+            let own = tall
+                .iter()
+                .find(|(row, _)| *row == open.row)
+                .map_or(row_h, |(_, height)| *height);
+            tall.to_mut().insert(0, (open.row, own + self.refusal_room));
+        }
         let heights = LineHeightsOf {
             band: band_line_h,
             row: row_h,
-            tall: self.tall_rows,
+            tall: &tall,
         };
         let pinned_tops = LineTops::new(pinned_lines, heights);
         let tops = LineTops::new(lines, heights);

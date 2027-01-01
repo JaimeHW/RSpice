@@ -195,13 +195,6 @@ const LEAD_MARK_RADIUS: f32 = 8.0;
 const LEAD_ICON_SIDE: f32 = 14.0;
 const LEAD_ICON_GAP: f32 = 6.0;
 
-/// What a refused text's field holds beyond its words: the field's own
-/// margins and room for the caret after the last letter.
-const REFUSED_FIELD_SLACK: f32 = 22.0;
-
-/// The narrowest a refused text's field becomes, so a short or empty text
-/// still has a field to type in.
-const REFUSED_FIELD_MIN: f32 = 56.0;
 /// The unsaved dot after a cell's words: the document tab's, its gap from
 /// the words, and the room the two take.
 const UNSAVED_RADIUS: f32 = 3.0;
@@ -410,17 +403,52 @@ fn drag_chip(ui: &Ui, cells: &[Cell]) {
 }
 
 /// Where a row's note stands: the noted cell, where its words were painted,
-/// and whether its column is the table's last. For an open cell whose text
-/// was refused, `words` is its field, which the ring follows exactly.
+/// and whether its column is the table's last.
 #[derive(Clone, Copy)]
 struct Noted {
     cell: Rect,
     words: Rect,
     last: bool,
-    field: bool,
 }
 
 impl DataTable<'_> {
+    /// Where the words of a refused cell's reason stand in a table drawn
+    /// from `left`, `width` wide: from where its first column's words start
+    /// to where its last column's may end, whichever columns are in view.
+    pub(super) fn refusal_words(&self, ui: &Ui, left: f32, width: f32) -> egui::Rangef {
+        let bar = if self.panel == PanelFit::EveryRow {
+            0.0
+        } else {
+            scroll_room(ui)
+        };
+        let end = left + width - TABLE_EDGE_INSET.max(self.edge) - bar;
+        let start = left + self.edge.max(self.lead_gutter);
+        egui::Rangef::new(start, end.max(start))
+    }
+
+    /// The open cell's field ringed in the error's colour, and the line
+    /// under its row's cells that says why its text was refused.
+    fn paint_refusal(&self, ui: &Ui, index: usize, room: Rect, field: Rect, reason: &str) {
+        let t = Tokens::get(ui.ctx());
+        ui.painter().rect_stroke(
+            field,
+            t.radius,
+            egui::Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+        let words = self.refusal_words(ui, room.left(), room.width());
+        let response = ui.interact(
+            room.intersect(ui.clip_rect()),
+            ui.id().with((self.id, "refusal", index)),
+            Sense::hover(),
+        );
+        crate::widgets::form::RefusalLine::new(ui, words.span(), reason).paint(
+            ui,
+            pos2(words.min, room.top()),
+            &response,
+        );
+    }
+
     /// A row's note about one of its cells, on the row's own line: the
     /// cell's words ringed in the error's colour, as a refused field is,
     /// then past them the error's mark and the sentence in the interface's
@@ -432,20 +460,11 @@ impl DataTable<'_> {
         let t = Tokens::get(ui.ctx());
         let side = crate::widgets::PROBLEM_MARK_SIDE;
         let advance = crate::widgets::PROBLEM_MARK_ADVANCE;
-        let Noted {
-            cell,
-            words,
-            last,
-            field,
-        } = noted;
-        let ring = if field {
-            words
-        } else {
-            Rect::from_min_max(
-                pos2(words.left() - CELL_PAD * 0.5, cell.top() + 3.0),
-                pos2(words.right() + CELL_PAD * 0.5, cell.bottom() - 3.0),
-            )
-        };
+        let Noted { cell, words, last } = noted;
+        let ring = Rect::from_min_max(
+            pos2(words.left() - CELL_PAD * 0.5, cell.top() + 3.0),
+            pos2(words.right() + CELL_PAD * 0.5, cell.bottom() - 3.0),
+        );
         ui.painter().rect_stroke(
             ring,
             t.radius,
@@ -670,23 +689,19 @@ impl DataTable<'_> {
                 egui::StrokeKind::Inside,
             );
         }
-        let y = rect.y_range();
+        // Why the open cell's text was refused stands under the row's cells.
+        let refused = editor.as_deref().and(self.editor_refusal);
+        let y = match refused {
+            Some(_) => egui::Rangef::new(rect.top(), rect.bottom() - self.refusal_room),
+            None => rect.y_range(),
+        };
         // The row's note, if it has one: the column it is about, by the
         // page's order, and the sentence; and where that cell's words stand.
-        // An open cell whose text was refused carries the row's note in
-        // place of any other: about its own column, and running over the
-        // row's later cells, which wait until the field closes.
-        let refused = editor
-            .as_deref()
-            .zip(self.editor_refusal)
-            .map(|(open, refusal)| (self.page_column(open.column), refusal));
-        let note = refused.or_else(|| {
-            self.notes
-                .iter()
-                .find(|(row, _, _)| *row == index)
-                .map(|(_, column, sentence)| (*column, sentence.as_str()))
-        });
-        let refused_column = refused.and(editor.as_deref().map(|open| open.column));
+        let note = self
+            .notes
+            .iter()
+            .find(|(row, _, _)| *row == index)
+            .map(|(_, column, sentence)| (*column, sentence.as_str()));
         let mut noted: Option<Noted> = None;
         // The marks that join the row to the rows beside it, drawn after its
         // rule: each with its room and the cell's clip.
@@ -710,9 +725,6 @@ impl DataTable<'_> {
             else {
                 continue;
             };
-            if refused_column.is_some_and(|open| column_index > open) {
-                continue;
-            }
             let (cell_rect, region) = view.cell(geometry, column_index, y);
             let mut clip = region.intersect(ui.clip_rect());
             if let Some(wash) = cell.wash {
@@ -889,40 +901,14 @@ impl DataTable<'_> {
                     Some(lead) => format!("{lead} {}", column.head),
                     None => column.head.clone(),
                 };
-                let edit_font = if self.edits_as_read {
-                    font
+                let (edit_font, field) = if self.edits_as_read {
+                    (font, cell_rect.with_min_x(span.min - CELL_PAD))
                 } else {
-                    theme::mono(tokens::FS_0, FontWeight::Regular)
-                };
-                // A refused text keeps its field, as wide as the text, and
-                // the note takes the room after it.
-                let field = match refused {
-                    Some(_) => {
-                        let text = ui
-                            .painter()
-                            .layout_no_wrap(open.text.clone(), edit_font.clone(), t.color.text)
-                            .size()
-                            .x;
-                        let width = (text + REFUSED_FIELD_SLACK).clamp(
-                            REFUSED_FIELD_MIN.min(after_lead.width()),
-                            after_lead.width(),
-                        );
-                        after_lead.with_max_x(after_lead.min.x + width)
-                    }
-                    None if self.edits_as_read => cell_rect.with_min_x(span.min - CELL_PAD),
-                    None => after_lead,
+                    (theme::mono(tokens::FS_0, FontWeight::Regular), after_lead)
                 };
                 let (outcome, onward) =
                     self.edit_cell(ui, (index, &name), (column, edit_font), field, clip, open);
                 open_field = Some(field.intersect(clip));
-                if refused.is_some() {
-                    noted = Some(Noted {
-                        cell: cell_rect,
-                        words: field.shrink(1.0),
-                        last: true,
-                        field: true,
-                    });
-                }
                 answered.edited = outcome;
                 match onward.map(|onward| (onward, next_editable(cells, column_index, onward))) {
                     Some((_, Some(next))) => answered.edit = Some(next),
@@ -1064,7 +1050,6 @@ impl DataTable<'_> {
                     cell: cell_rect,
                     words: words.landed,
                     last: column_index + 1 == self.columns.len(),
-                    field: false,
                 });
             }
             if let Some(meter) = cell.meter.filter(|_| painted.is_some()) {
@@ -1150,7 +1135,8 @@ impl DataTable<'_> {
                 (true, None) => Some(whole()),
                 (false, hint) => hint.clone(),
             };
-            if let Some(tip) = tip {
+            // A tip would stand over the reason under a refused row.
+            if let Some(tip) = tip.filter(|_| refused.is_none()) {
                 let shown = cell_rect.intersect(clip);
                 let cell_response =
                     cell_response.unwrap_or_else(|| ui.interact(shown, cell_id, Sense::hover()));
@@ -1211,10 +1197,14 @@ impl DataTable<'_> {
             );
         }
         // A cell open for entry, or with no words, has its field or nothing
-        // to follow: its note waits until it shows its words again, unless
-        // the note is why the field's own text was refused.
+        // to follow: its note waits until it shows its words again.
         if let (Some((_, sentence)), Some(noted)) = (note, noted) {
             self.paint_note(ui, index, rect, noted, sentence);
+        }
+        if let (Some(reason), Some(field)) = (refused, open_field) {
+            let room =
+                Rect::from_x_y_ranges(view.left..=view.left + view.width, y.max..=rect.bottom());
+            self.paint_refusal(ui, index, room, field.shrink(1.0), reason);
         }
         // A right-click on what takes a press of its own, an editable cell, a
         // check box, a twist or the selection mark, still asks for the row's

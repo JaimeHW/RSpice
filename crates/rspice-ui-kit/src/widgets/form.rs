@@ -205,44 +205,70 @@ pub fn grid_field_refusal(ui: &mut Ui, reason: &str) {
 
 /// The problem's mark and `reason` over `words`, in a line `width` wide.
 fn refusal_line(ui: &mut Ui, words: egui::Rangef, width: f32, reason: &str) {
-    use super::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
-    let reason = without_system_codes(reason);
-    let reason = reason.as_ref();
-    let t = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let left = words.min;
-    let wrap = (words.span() - PROBLEM_MARK_ADVANCE).max(1.0);
-    let galley = ui
-        .painter()
-        .layout(reason.to_owned(), font.clone(), t.color.err, wrap);
-    let one_line = ui
-        .painter()
-        .layout_no_wrap("Ag".to_owned(), font, t.color.err)
-        .size()
-        .y;
-    // As much air over the words as under them, the air of a compact row.
-    let lead = tokens::FORM_ROW_GAP;
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(width, galley.size().y + 2.0 * lead),
-        egui::Sense::hover(),
-    );
-    let top = rect.top() + lead;
-    let mark = egui::Rect::from_center_size(
-        egui::pos2(left + PROBLEM_MARK_SIDE * 0.5, top + one_line * 0.5),
-        vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
-    );
-    paint_problem_mark(ui.painter(), mark, Problem::Failure);
-    ui.painter().galley(
-        egui::pos2(left + PROBLEM_MARK_ADVANCE, top),
-        galley,
-        t.color.err,
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, reason));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Status);
-        node.set_label(reason);
-        node.set_live(egui::accesskit::Live::Polite);
-    });
+    let line = RefusalLine::new(ui, words.span(), reason);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, line.height()), egui::Sense::hover());
+    line.paint(ui, egui::pos2(words.min, rect.top()), &response);
+}
+
+/// The line under a refused field, laid out before its place is known: a
+/// table makes room for it in the row that holds the field.
+pub(super) struct RefusalLine {
+    reason: String,
+    galley: std::sync::Arc<egui::Galley>,
+    /// The height of its first line, which the mark stands on.
+    first_line: f32,
+}
+
+impl RefusalLine {
+    /// As much air over the words as under them, the air of a compact row.
+    const AIR: f32 = tokens::FORM_ROW_GAP;
+
+    /// The problem's mark and `reason` in `width`, wrapped under itself.
+    pub(super) fn new(ui: &Ui, width: f32, reason: &str) -> Self {
+        let reason = without_system_codes(reason).into_owned();
+        let ink = Tokens::get(ui.ctx()).color.err;
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let wrap = (width - super::PROBLEM_MARK_ADVANCE).max(1.0);
+        let galley = ui.painter().layout(reason.clone(), font.clone(), ink, wrap);
+        let first_line = ui
+            .painter()
+            .layout_no_wrap("Ag".to_owned(), font, ink)
+            .size()
+            .y;
+        Self {
+            reason,
+            galley,
+            first_line,
+        }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.galley.size().y + 2.0 * Self::AIR
+    }
+
+    /// Paint it from `at`, its room's top left corner, and have `response`,
+    /// the room's, say it.
+    pub(super) fn paint(self, ui: &Ui, at: egui::Pos2, response: &Response) {
+        use super::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
+        let top = at.y + Self::AIR;
+        let mark = egui::Rect::from_center_size(
+            egui::pos2(at.x + PROBLEM_MARK_SIDE * 0.5, top + self.first_line * 0.5),
+            vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
+        );
+        paint_problem_mark(ui.painter(), mark, Problem::Failure);
+        ui.painter().galley(
+            egui::pos2(at.x + PROBLEM_MARK_ADVANCE, top),
+            self.galley,
+            Tokens::get(ui.ctx()).color.err,
+        );
+        let reason = self.reason;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &reason));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Status);
+            node.set_label(reason);
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+    }
 }
 
 /// A mono well `width` wide with `unit` inside its trailing edge, at the
