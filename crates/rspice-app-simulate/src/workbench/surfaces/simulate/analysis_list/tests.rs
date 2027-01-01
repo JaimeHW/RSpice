@@ -796,3 +796,69 @@ fn a_monte_carlo_run_is_scoped_to_points_not_to_their_trials() {
         format!("Chosen: 1 of {}", points.len())
     );
 }
+
+/// An AC that runs at times of a transient runs at those of the transient
+/// pasted with it, wherever that stands, and keeps its own where the test has
+/// it; pasted alone into another test, it asks for one.
+#[test]
+fn a_pasted_analysis_runs_at_the_transient_pasted_with_it() {
+    use rspice_simulation_contract::small_signal_at::SmallSignalAt;
+
+    let mut harness = SimulateTestHost::harness();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let (ac, _) = plan.insert(AnalysisKind::Ac).expect("AC inserts");
+    let (transient, _) = plan
+        .insert(AnalysisKind::Transient)
+        .expect("transient inserts");
+    plan.edit(ac, |draft| {
+        *draft.small_signal_at_mut().expect("an AC reads a state") =
+            SmallSignalAt::TransientTimes {
+                transient: Some(transient),
+                times: "1m".to_owned(),
+            };
+    })
+    .expect("the AC runs at the transient");
+
+    // What the last AC of the open test runs at, and its last transient.
+    let read = |model: &Model| {
+        let plan = model.sim_setup.stable_analysis_plan().expect("stable plan");
+        let last = |kind| {
+            plan.instances()
+                .iter()
+                .rev()
+                .find(|instance| instance.kind() == kind)
+                .expect("the analysis was pasted")
+        };
+        let (at, times) = last(AnalysisKind::Ac)
+            .draft()
+            .small_signal_at()
+            .and_then(SmallSignalAt::transient_times)
+            .expect("it runs at times");
+        assert_eq!(times, "1m");
+        (at, last(AnalysisKind::Transient).id())
+    };
+
+    clipboard::copy_analyses(&mut harness.cx(), &[ac]);
+    let alone = harness.state.analysis_list.clipboard.clone();
+    clipboard::paste_analyses(&mut harness.cx());
+    assert_eq!(read(&harness.model).0, Some(transient), "the test has it");
+
+    clipboard::copy_analyses(&mut harness.cx(), &[ac, transient]);
+    clipboard::paste_analyses(&mut harness.cx());
+    let (at, pasted) = read(&harness.model);
+    assert_ne!(pasted, transient);
+    assert_eq!(at, Some(pasted));
+
+    harness.model.add_test("other").expect("a test is added");
+    clipboard::paste_analyses(&mut harness.cx());
+    let (at, pasted) = read(&harness.model);
+    assert_eq!(at, Some(pasted), "both came into the other test");
+
+    harness.state.analysis_list.clipboard = alone;
+    clipboard::paste_analyses(&mut harness.cx());
+    assert_eq!(read(&harness.model).0, None, "it came alone");
+}

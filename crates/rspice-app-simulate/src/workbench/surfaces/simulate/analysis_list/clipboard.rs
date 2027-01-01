@@ -8,6 +8,9 @@ use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
 /// and nothing that ties it to the test it came from.
 #[derive(Debug, Clone)]
 pub(in crate::workbench::surfaces::simulate) struct CopiedAnalysis {
+    /// Which analysis it is a copy of, for another copied with it that runs
+    /// at its times.
+    of: AnalysisInstanceId,
     draft: AnalysisDraft,
     /// The name it was given; `None` when it was shown by its kind.
     name: Option<String>,
@@ -33,6 +36,7 @@ pub(super) fn copy_analyses(
         .iter()
         .filter(|instance| ids.contains(&instance.id()))
         .map(|instance| CopiedAnalysis {
+            of: instance.id(),
             draft: instance.draft().clone(),
             name: instance.name().map(str::to_owned),
             enabled: instance.enabled(),
@@ -73,29 +77,20 @@ fn free_name(
 /// Paste what was copied at the end of the open test's plan, as one step of
 /// the setup's Undo. An analysis that uses another is bound to the nearest
 /// one before it that it can use, which is the one pasted with it when they
-/// were copied together. Points chosen in another test's run set are not
-/// this test's: such an analysis runs at all points here.
+/// were copied together. One that runs at times of a transient runs at those
+/// of the transient pasted with it, else at those of its own where the test
+/// has it, else it asks for one. Points chosen in another test's run set are
+/// not this test's: such an analysis runs at all points here.
 pub(super) fn paste_analyses(cx: &mut Cx<'_, SimulateFeature>) {
     let copied = cx.state.analysis_list.clipboard.clone();
     if copied.is_empty() {
         return;
     }
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
-    let mut pasted = Vec::new();
-    let mut failure = None;
-    for analysis in &copied {
-        let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-            Ok(plan) => paste_one(plan, analysis),
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(id) => pasted.push(id),
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
-        }
-    }
+    let (pasted, failure) = match cx.model.sim_setup.stable_analysis_plan_mut() {
+        Ok(plan) => paste_all(plan, &copied),
+        Err(error) => (Vec::new(), Some(error)),
+    };
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
     if let Some(last) = pasted.last() {
@@ -128,10 +123,52 @@ pub(super) fn paste_refusal(
     plan: &crate::simulation::plan::SimulationPlan,
     copied: &[CopiedAnalysis],
 ) -> Option<String> {
-    let mut copy = plan.clone();
-    copied
-        .iter()
-        .find_map(|analysis| paste_one(&mut copy, analysis).err())
+    paste_all(&mut plan.clone(), copied).1
+}
+
+/// A refusal names the analyses in the plan it was refused against.
+fn fail(
+    plan: &crate::simulation::plan::SimulationPlan,
+    error: &rspice_simulation_contract::plan_model::AnalysisPlanError,
+) -> String {
+    rspice_simulation_contract::plan_dependency::error_sentence(plan, error)
+}
+
+/// Add the copied analyses to the end of `plan`, up to the first that is
+/// refused. Returns those added, and why the next was not.
+fn paste_all(
+    plan: &mut crate::simulation::plan::SimulationPlan,
+    copied: &[CopiedAnalysis],
+) -> (Vec<AnalysisInstanceId>, Option<String>) {
+    let mut pasted = Vec::with_capacity(copied.len());
+    for analysis in copied {
+        match paste_one(plan, analysis) {
+            Ok(id) => pasted.push(id),
+            Err(error) => return (pasted, Some(error)),
+        }
+    }
+    // A transient can stand after the analysis that runs at its times.
+    for (analysis, id) in copied.iter().zip(&pasted) {
+        let Some((Some(transient), _)) = analysis
+            .draft
+            .small_signal_at()
+            .and_then(|at| at.transient_times())
+        else {
+            continue;
+        };
+        let Some(own) = copied.iter().position(|other| other.of == transient) else {
+            continue;
+        };
+        let edited = plan.edit(*id, |draft| {
+            if let Some(at) = draft.small_signal_at_mut() {
+                at.choose_transient(pasted[own]);
+            }
+        });
+        if let Err(error) = edited {
+            return (pasted, Some(fail(plan, &error)));
+        }
+    }
+    (pasted, None)
 }
 
 /// Add one copied analysis to the end of `plan`.
@@ -139,18 +176,14 @@ fn paste_one(
     plan: &mut crate::simulation::plan::SimulationPlan,
     analysis: &CopiedAnalysis,
 ) -> Result<AnalysisInstanceId, String> {
-    // A refusal names the analyses in the plan it was refused against.
-    fn fail(
-        plan: &crate::simulation::plan::SimulationPlan,
-        error: &rspice_simulation_contract::plan_model::AnalysisPlanError,
-    ) -> String {
-        rspice_simulation_contract::plan_dependency::error_sentence(plan, error)
-    }
     let kind = analysis.draft.kind();
     let (id, _) = plan
         .insert_at(kind, plan.instances().len())
         .map_err(|error| fail(plan, &error))?;
-    let draft = analysis.draft.clone();
+    let mut draft = analysis.draft.clone();
+    if let Some(at) = draft.small_signal_at_mut() {
+        at.follow_transient(|transient| plan.instance(transient).map(|held| held.id()));
+    }
     plan.edit(id, move |held| *held = draft)
         .map_err(|error| fail(plan, &error))?;
     if let Some(name) = &analysis.name {
