@@ -288,9 +288,9 @@ fn the_excitations_route_walks_the_whole_design_once_a_frame() {
 }
 
 /// The Run Set route expands the declared space when it changes, not on every
-/// frame: two frames with nothing edited between them expand it once, and an
-/// edit to an axis expands it again. Drawing 10,000 points expanded them on
-/// every frame for more than a second each.
+/// frame: two frames with nothing edited between them expand and check it
+/// once, and an edit to an axis expands it again. Drawing 10,000 points
+/// expanded them on every frame for more than a second each.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_run_set_route_expands_its_space_again_only_when_it_changes() {
@@ -334,6 +334,7 @@ fn the_run_set_route_expands_its_space_again_only_when_it_changes() {
         1,
         "two frames with nothing edited expand the space once"
     );
+    assert_eq!(count(Derivation::RunSetValidation), 1, "and check it once");
 
     let temperature = app
         .state

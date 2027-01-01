@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
     MonteCarloSample, RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind,
-    RunSetError, RunSetState, RunSetTargets, RunSetValidation, WrittenValues,
+    RunSetError, RunSetState, RunSetTargets, WrittenValues,
 };
 use rspice_vocabulary::quantity::UiNumberLocale;
 
@@ -35,8 +35,8 @@ use rspice_ui_kit::input::paste;
 use super::super::participation::PlanParticipation;
 use super::super::workflows::unique_copy_name;
 use super::{
-    RunSetEdit, SupplyLevels, commit_edit, commit_one, leaves_an_analysis_nowhere,
-    leaves_an_analysis_nowhere_against, run_set_targets,
+    BoxRefusals, RunSetEdit, RunSetFrame, SupplyLevels, commit_edit, commit_one,
+    leaves_an_analysis_nowhere, run_set_targets,
 };
 
 const TABLE_ID: &str = "workbench.simulate.run_set.axes";
@@ -239,55 +239,29 @@ fn axis_at(state: &RunSetState, row: usize) -> Option<&RunSetDimension> {
 /// corner's first, and a paired row's that does not match the rows it is
 /// paired with, which reads in its row after its values; and the design's
 /// digest as it stands, which a corner holding a trial is judged against.
-#[derive(Default)]
 struct Problems<'v> {
+    /// Why pressing a row's box, or a corner's, would leave an analysis
+    /// running nowhere.
+    boxes: &'v BoxRefusals,
     axes: HashMap<&'v str, &'v RunSetError>,
     corners: HashMap<&'v str, &'v str>,
     unpaired: Vec<(&'v str, &'v str)>,
     design: Option<ContentDigest>,
-    /// Why flipping an axis's box, or a corner's, would leave an analysis
-    /// running nowhere, by its id.
-    axis_flips: HashMap<String, String>,
-    corner_flips: HashMap<String, String>,
     /// The sections the test reads on each row left to it, by row.
     test_sections: Vec<(String, String)>,
 }
 
-impl Problems<'_> {
-    /// Each axis's and each corner's box tried flipped on a copy of the run
-    /// set, when an analysis is scoped to points.
-    fn with_flips(mut self, model: &Model) -> Self {
-        if !super::super::participation::any_scoped_to_points(model) {
-            return self;
-        }
-        let state = &model.sim_setup.run_set;
-        let targets = run_set_targets(model);
-        for axis in &state.dimensions {
-            let flip = RunSetAction::SetEnabled {
-                id: axis.id.clone(),
-                enabled: !axis.enabled,
-            };
-            if let Some(why) = leaves_an_analysis_nowhere_against(model, &targets, [flip]) {
-                self.axis_flips.insert(axis.id.clone(), why);
-            }
-        }
-        for corner in &state.corners {
-            let flip = RunSetAction::SetCornerEnabled {
-                id: corner.id.clone(),
-                enabled: !corner.enabled,
-            };
-            if let Some(why) = leaves_an_analysis_nowhere_against(model, &targets, [flip]) {
-                self.corner_flips.insert(corner.id.clone(), why);
-            }
-        }
-        self
-    }
-}
-
 impl<'v> Problems<'v> {
-    fn of(validation: &'v RunSetValidation) -> Self {
-        let mut problems = Self::default();
-        for error in &validation.errors {
+    fn of(frame: &'v RunSetFrame) -> Self {
+        let mut problems = Self {
+            boxes: &frame.boxes,
+            axes: HashMap::new(),
+            corners: HashMap::new(),
+            unpaired: Vec::new(),
+            design: None,
+            test_sections: Vec::new(),
+        };
+        for error in &frame.validation.errors {
             match (&error.corner_id, &error.dimension_id) {
                 (Some(corner), _) => {
                     problems
@@ -549,7 +523,7 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                     .sample
                     .as_ref()
                     .filter(|sample| sample.circuit_changed(problems.design));
-                let flip = problems.corner_flips.get(&corner.id).cloned();
+                let flip = problems.boxes.corners.get(&corner.id).cloned();
                 match (problems.corners.get(corner.id.as_str()), changed) {
                     (Some(why), _) if !unread => Cell::problem("", Problem::Failure)
                         .check(corner.enabled)
@@ -600,7 +574,7 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             let mut cells = vec![
                 Cell::empty()
                     .check(dimension.enabled)
-                    .check_refused(problems.axis_flips.get(&dimension.id).cloned()),
+                    .check_refused(problems.boxes.axes.get(&dimension.id).cloned()),
                 mark,
                 dim(Cell::text(dimension.name.clone()).editable()),
                 dim(kind_cell(dimension)),
@@ -720,7 +694,7 @@ enum Act {
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
-    validation: &RunSetValidation,
+    frame: &RunSetFrame,
     design: Option<ContentDigest>,
 ) {
     forget_what_is_gone(cx);
@@ -728,9 +702,8 @@ pub(super) fn show(
     let problems = Problems {
         design,
         test_sections: super::test_sections(cx.model),
-        ..Problems::of(validation)
-    }
-    .with_flips(cx.model);
+        ..Problems::of(frame)
+    };
     let rows = rows(state);
     let page = &mut cx.state.run_set.axes;
 

@@ -42,6 +42,7 @@ mod session_start;
 mod shared_drawing;
 mod sheet_catalog;
 mod sheet_move;
+mod swept_rows;
 mod symbol_context;
 mod table_files;
 mod touchstone_files;
@@ -73,6 +74,7 @@ pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, Shar
 #[cfg(any(test, feature = "test-support"))]
 pub use model_files_on_disk::MODEL_FILE_HASHES;
 pub use model_files_on_disk::{ModelFilesLook, ModelFilesOnDisk};
+pub use nominal_point::TestContentKey;
 pub(crate) use part_definition::model_library_chosen;
 pub use part_definition::{PartDefinition, definitions_on_sheet};
 pub use plan_model_files::PlanModelOrigin;
@@ -82,6 +84,7 @@ pub use rspice_project::{SizeBinEdit, UnsavedModelEdit};
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
 pub use schematic_sync::SheetSteps;
+pub use swept_rows::SweptRows;
 pub use veriloga_compile::{
     CompileRecordInputs, compile_project_bundle_receipt, compile_record,
     diagnostic_capacity_failure, receipt_from_report, record_starter_compile, recorded_findings,
@@ -203,6 +206,9 @@ pub struct Model {
     /// The open test's nominal point, read again only when what decides it
     /// moves.
     nominal_memo: nominal_point::NominalMemo,
+    /// What the open test's rows and corners make, read again only when the
+    /// test moves.
+    swept_rows_memo: swept_rows::SweptRowsMemo,
     /// The sections a run reads together that define one card two ways, as
     /// last read, and what they were read from. Runtime only.
     section_clashes_memo: section_clashes::SectionClashesMemo,

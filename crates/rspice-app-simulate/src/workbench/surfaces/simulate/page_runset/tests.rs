@@ -887,6 +887,81 @@ fn a_sheet_line_that_does_not_read_is_named_and_nothing_lands() {
     assert!(!reason.contains("dimension-"), "no id: {reason}");
 }
 
+/// A box that would leave an analysis running nowhere is found once for each
+/// change of the rows or of the points the analysis runs at, and none of them
+/// expands the points again: a frame with nothing changed derives nothing.
+#[test]
+fn a_frame_with_nothing_changed_expands_and_checks_nothing_again() {
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+    use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    let keys = RunSetFrame::resolve(&harness.model)
+        .points()
+        .expect("the run set expands")
+        .rows
+        .iter()
+        .map(|row| row.key.clone())
+        .collect::<Vec<_>>();
+    let choose = |harness: &mut FeatureHarness<SimulateFeature>, keys: &[String]| {
+        let plan = harness
+            .model
+            .sim_setup
+            .analysis_plan
+            .as_mut()
+            .expect("a plan");
+        let id = plan.instances()[0].id();
+        plan.set_enabled(id, true).expect("it switches on");
+        plan.set_run_at(id, AnalysisRunAt::SelectedPoints(keys.to_vec()))
+            .expect("it takes points");
+    };
+    choose(&mut harness, &keys[..1]);
+    let row = axis_named(&harness, "Temperature");
+
+    let mut memo = RunSetExpansionMemo::default();
+    reset();
+    let frame = RunSetFrame::resolve_with(&harness.model, &mut memo);
+    assert!(
+        frame.boxes.axes[&row].contains("every point"),
+        "the row's box takes away all the points it runs at"
+    );
+    assert_eq!(frame.boxes.points.keys().collect::<Vec<_>>(), [&keys[0]]);
+    let again = RunSetFrame::resolve_with(&harness.model, &mut memo);
+    assert!(Arc::ptr_eq(&frame.boxes, &again.boxes));
+    assert_eq!(
+        (
+            count(Derivation::SpaceExpansion),
+            count(Derivation::RunSetValidation)
+        ),
+        (1, 1)
+    );
+
+    choose(&mut harness, &keys[..2]);
+    let frame = RunSetFrame::resolve_with(&harness.model, &mut memo);
+    assert!(frame.boxes.points.is_empty(), "one of two may be cleared");
+    assert!(frame.boxes.axes.contains_key(&row));
+
+    // The check reads the design too: what a row sets may be gone from it.
+    let plan = harness.model.sim_setup.analysis_plan.as_mut();
+    let plan = plan.expect("a plan");
+    let id = plan.instances()[0].id();
+    plan.set_run_at(id, AnalysisRunAt::AllPoints)
+        .expect("it runs at every point");
+    add_row(&mut harness.cx(), AddRow::Supply("VCC".to_owned()));
+    assert_eq!(state(&harness).dimensions.len(), 2, "the row is added");
+    let frame = RunSetFrame::resolve_with(&harness.model, &mut memo);
+    assert!(frame.validation.is_ready(), "{:?}", frame.validation.errors);
+    harness
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .retain(|part| part.name != "VCC");
+    let frame = RunSetFrame::resolve_with(&harness.model, &mut memo);
+    assert!(!frame.validation.is_ready(), "the source is gone");
+}
+
 /// Every point pressed off at once is one edit and one step of Undo.
 #[test]
 fn ten_thousand_points_are_every_one_listed_and_the_41st_can_be_cleared() {

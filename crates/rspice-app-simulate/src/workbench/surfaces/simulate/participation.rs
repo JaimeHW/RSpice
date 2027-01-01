@@ -617,19 +617,15 @@ pub(super) fn any_scoped_to_points(model: &Model) -> bool {
 /// The points the run set makes that are the last an enabled analysis is
 /// scoped to: clearing one's box would leave that analysis running nowhere.
 pub(super) fn last_scoped_points(model: &Model) -> HashSet<String> {
-    if !any_scoped_to_points(model) {
-        return HashSet::new();
-    }
-    let Some(points) = run_set::resolve_space(&model.sim_setup.run_set) else {
-        return HashSet::new();
-    };
-    let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
     let mut last = HashSet::new();
+    let Some(declared) = run_set::PointKeys::declared(&model.sim_setup.run_set) else {
+        return last;
+    };
     for instance in model.sim_setup.enabled_analysis_instances() {
         let AnalysisRunAt::SelectedPoints(keys) = instance.run_at() else {
             continue;
         };
-        let mut kept = keys.iter().filter(|key| declared.contains(*key));
+        let mut kept = keys.iter().filter(|key| declared.runs(key));
         if let (Some(only), None) = (kept.next(), kept.next()) {
             last.insert(only.clone());
         }
@@ -645,14 +641,14 @@ pub(super) fn reconcile_selections_in(
     after: &run_set::RunSetState,
 ) -> Result<Vec<PendingPrune>, String> {
     // A selection names points of the declared space, which a Monte Carlo
-    // run draws its trials at, never the trials themselves.
-    let Some(points) = run_set::resolve_space(after) else {
+    // run draws its trials at, never the trials themselves. Its points are
+    // looked up by their keys: the space is not expanded.
+    let Some(declared) = run_set::PointKeys::declared(after) else {
         // A space that does not expand exactly names no points, so there is
         // nothing to judge a selection against. The Run Set page already
         // refuses such a declaration on its own terms.
         return Ok(Vec::new());
     };
-    let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
 
     let mut prunes = Vec::new();
     let Some(plan) = model.sim_setup.analysis_plan.as_ref() else {
@@ -663,7 +659,7 @@ pub(super) fn reconcile_selections_in(
             continue;
         };
         let (kept, dropped): (Vec<String>, Vec<String>) =
-            keys.iter().cloned().partition(|key| declared.contains(key));
+            keys.iter().cloned().partition(|key| declared.runs(key));
         if dropped.is_empty() {
             continue;
         }

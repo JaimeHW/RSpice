@@ -574,10 +574,14 @@ fn modes_runs(model: &Model) -> Vec<(RunMode, Result<String, String>)> {
 /// line says rather than name a sweep.
 fn mode_line(model: &Model, mode: RunMode, runs: &Result<String, String>) -> (String, bool) {
     match runs {
-        Ok(_) if mode == RunMode::SweepsAndCorners && single_run(&model.sim_setup.run_set) => (
-            format!("{SINGLE_RUN} \u{00b7} {}", nominal_point(model)),
-            false,
-        ),
+        Ok(_)
+            if mode == RunMode::SweepsAndCorners && single_run(model, &model.sim_setup.run_set) =>
+        {
+            (
+                format!("{SINGLE_RUN} \u{00b7} {}", nominal_point(model)),
+                false,
+            )
+        }
         Ok(runs) => (format!("{} \u{00b7} {runs}", mode.label()), false),
         Err(why) => (format!("{} \u{00b7} {why}", mode.label()), true),
     }
@@ -593,7 +597,7 @@ pub(in crate::workbench) const SINGLE_RUN: &str = "Single run";
 /// not run the open test in its mode is the chip's to say.
 pub(in crate::workbench) fn test_run_words(model: &Model, run_set: &RunSetState) -> String {
     let mode = run_set.mode;
-    if mode == RunMode::SweepsAndCorners && single_run(run_set) {
+    if mode == RunMode::SweepsAndCorners && single_run(model, run_set) {
         SINGLE_RUN.to_owned()
     } else {
         format!("{}, {}", mode.label(), mode_size(model, run_set, mode))
@@ -624,15 +628,17 @@ fn mode_size(model: &Model, run_set: &RunSetState, mode: RunMode) -> String {
                 None => counted(setup.trials as usize, "trial", "trials"),
             }
         }
-        RunMode::SweepsAndCorners if single_run(run_set) => "single run".to_owned(),
-        RunMode::SweepsAndCorners => counted(configured_pvt_count(run_set), "point", "points"),
+        RunMode::SweepsAndCorners if single_run(model, run_set) => "single run".to_owned(),
+        RunMode::SweepsAndCorners => {
+            counted(configured_pvt_count(model, run_set), "point", "points")
+        }
     }
 }
 
 /// Whether a corners-and-sweeps Run of `run_set` runs one point, on no
 /// model file's or temperature row: the nominal point.
-fn single_run(run_set: &RunSetState) -> bool {
-    configured_pvt_count(run_set) == 1
+fn single_run(model: &Model, run_set: &RunSetState) -> bool {
+    configured_pvt_count(model, run_set) == 1
         && run_set
             .enabled_dimension_of(RunSetDimensionKind::ModelSection)
             .is_none()
@@ -1895,13 +1901,17 @@ pub(in crate::workbench) fn deck_chip(
     pressed
 }
 
-fn configured_pvt_count(run_set: &RunSetState) -> usize {
+fn configured_pvt_count(model: &Model, run_set: &RunSetState) -> usize {
     // The run set expands every enabled analysis, so its point count is the
     // whole PVT count; no analysis draft adds points of its own. Corners &
     // sweeps' own points, whichever mode Run uses.
-    crate::workbench::surfaces::simulate::page_runset::swept(run_set)
-        .point_count()
-        .max(1)
+    let points = if std::ptr::eq(run_set, &model.sim_setup.run_set) {
+        // The open test's, which the model keeps from frame to frame.
+        model.swept_rows().points
+    } else {
+        crate::workbench::surfaces::simulate::page_runset::swept(run_set).point_count()
+    };
+    points.max(1)
 }
 
 #[cfg(test)]
@@ -2168,6 +2178,29 @@ mod tests {
         );
     }
 
+    /// The chip is drawn on every frame, and checks the rows of Corners &
+    /// sweeps once for each change of the test.
+    #[test]
+    fn the_chip_checks_the_rows_once_for_each_change_of_the_test() {
+        use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+
+        let mut model = Model::session_start();
+        model.sim_setup.run_set = RunSetState::pvt_fixture();
+        let chip = |model: &Model| {
+            run_config_chip_copy(model, &modes_runs(model), &ChipState::Idle).summary
+        };
+        reset();
+        let first = chip(&model);
+        assert_eq!(chip(&model), first);
+        assert_eq!(count(Derivation::RunSetValidation), 1);
+
+        for row in &mut model.sim_setup.run_set.dimensions {
+            row.enabled = false;
+        }
+        assert_ne!(chip(&model), first);
+        assert_eq!(count(Derivation::RunSetValidation), 2);
+    }
+
     /// A test's row in the tests list words how the test runs as the chip's
     /// line does, without the point a single run runs at: both read it from
     /// one place.
@@ -2223,6 +2256,6 @@ mod tests {
                 base_analysis: CornerBaseAnalysis::Op,
             });
 
-        assert_eq!(configured_pvt_count(&model.sim_setup.run_set), 6);
+        assert_eq!(configured_pvt_count(&model, &model.sim_setup.run_set), 6);
     }
 }

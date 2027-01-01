@@ -12,6 +12,7 @@
 //! and which of the three Run uses; those pages draw from here, and each
 //! page edits its part whichever mode Run uses.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::Ui;
@@ -20,6 +21,7 @@ use crate::simulation::plan::AnalysisKind;
 use crate::state::SimulationPage;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
+use crate::workbench::app_state::model::TestContentKey;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
@@ -72,7 +74,7 @@ impl RunSetPage {
     /// read one expansion, made again only when what it was made from
     /// changes.
     pub(super) fn participation(&mut self, model: &Model) -> Arc<PlanParticipation> {
-        Arc::clone(&self.memo.expansion(model).participation)
+        Arc::clone(&self.memo.read(model).expansion.participation)
     }
 }
 
@@ -96,7 +98,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     show_page(ui, cx, |ui, cx| {
         let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
         let design = trial_design_of(cx.model);
-        axes::show(ui, cx, &frame.validation, design);
+        axes::show(ui, cx, &frame, design);
         let supplies =
             axes::supply_facts(&cx.model.sim_setup.run_set, &frame.expansion.participation);
         let warnings = frame.validation.warnings.iter();
@@ -220,19 +222,9 @@ pub(crate) fn fix_page(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) -> Simul
 /// it is about, where it names one. The check reads the rows alone, not the
 /// design's sources and variables they name, which the check before a run
 /// reads: that walks the whole design, too much for a line the toolbar draws
-/// on every frame.
+/// whichever page is open.
 fn corners_refusal(model: &Model) -> Option<(String, Option<String>)> {
-    let state = swept(&model.sim_setup.run_set);
-    let validation = run_set::validate_for_plan(
-        &state,
-        &enabled_analysis_kinds(model),
-        None,
-        &run_set::RunSetTargets {
-            machine: machine_here(),
-            ..run_set::RunSetTargets::unchecked()
-        },
-    );
-    let error = validation.errors.into_iter().next()?;
+    let error = model.swept_rows().refusal.clone()?;
     let words = error
         .short
         .map_or_else(|| first_clause(&error.message), str::to_owned);
@@ -319,14 +311,70 @@ fn trial_design_of(model: &Model) -> Option<crate::product::ContentDigest> {
         .flatten()
 }
 
-/// Everything one frame of the page derives, derived once.
-///
-/// The expansion is kept between frames, keyed on everything it was made
-/// from ([`RunSetExpansionMemo`]); the validation, which costs the size of
-/// the declaration, is made every frame.
+/// Everything one frame of the page derives, derived once and kept between
+/// frames until what it was made from changes ([`RunSetExpansionMemo`]).
+#[derive(Clone)]
 pub struct RunSetFrame {
     expansion: Arc<RunSetExpansion>,
-    pub validation: RunSetValidation,
+    /// The run set checked against the plan and the design.
+    pub validation: Arc<RunSetValidation>,
+    boxes: Arc<BoxRefusals>,
+}
+
+/// Why pressing a box would leave an analysis running nowhere, by what the
+/// box is of: a row's and a corner's by its id, a point's by its key. Empty
+/// while no analysis is scoped to points.
+#[derive(Debug, Default)]
+struct BoxRefusals {
+    axes: HashMap<String, String>,
+    corners: HashMap<String, String>,
+    points: HashMap<String, String>,
+}
+
+impl BoxRefusals {
+    /// Each row's and each corner's box tried flipped, and the box of the
+    /// last point of an analysis cleared, on a copy of the run set.
+    fn of(model: &Model) -> Self {
+        if !super::participation::any_scoped_to_points(model) {
+            return Self::default();
+        }
+        let state = &model.sim_setup.run_set;
+        let refused = |action| leaves_an_analysis_nowhere(model, [action]);
+        Self {
+            axes: state
+                .dimensions
+                .iter()
+                .filter_map(|axis| {
+                    let why = refused(RunSetAction::SetEnabled {
+                        id: axis.id.clone(),
+                        enabled: !axis.enabled,
+                    })?;
+                    Some((axis.id.clone(), why))
+                })
+                .collect(),
+            corners: state
+                .corners
+                .iter()
+                .filter_map(|corner| {
+                    let why = refused(RunSetAction::SetCornerEnabled {
+                        id: corner.id.clone(),
+                        enabled: !corner.enabled,
+                    })?;
+                    Some((corner.id.clone(), why))
+                })
+                .collect(),
+            points: super::participation::last_scoped_points(model)
+                .into_iter()
+                .filter_map(|key| {
+                    let why = refused(RunSetAction::SwitchPoints {
+                        keys: vec![key.clone()],
+                        on: false,
+                    })?;
+                    Some((key, why))
+                })
+                .collect(),
+        }
+    }
 }
 
 /// What the page reads of the declared space, from one expansion of it.
@@ -419,14 +467,26 @@ impl ExpansionSource {
     }
 }
 
-/// The page's expansion, kept between frames until what it was made from
-/// changes: an expansion costs the size of the space, and drawing 10,000
-/// points expanded them again on every frame for more than a second.
+/// The page's expansion and what is read from it, kept between frames until
+/// what they were made from changes: an expansion costs the size of the
+/// space, and drawing 10,000 points expanded them again on every frame for
+/// more than a second.
 #[derive(Clone, Default)]
 pub struct RunSetExpansionMemo {
-    held: Option<(ExpansionSource, Arc<RunSetExpansion>)>,
+    held: Option<HeldFrame>,
     /// How many expansions have been made.
     made: u64,
+}
+
+/// The last frame derived. The run set is checked against the design's own
+/// sources, variables and model files, so its check is made again when any of
+/// them moves; the expansion and the boxes only when what it is made from
+/// does.
+#[derive(Clone)]
+struct HeldFrame {
+    content: TestContentKey,
+    source: ExpansionSource,
+    frame: RunSetFrame,
 }
 
 impl std::fmt::Debug for RunSetExpansionMemo {
@@ -440,18 +500,40 @@ impl std::fmt::Debug for RunSetExpansionMemo {
 }
 
 impl RunSetExpansionMemo {
-    /// The expansion of `model`'s declared space: the one held, where
-    /// nothing it was made from has changed since.
-    fn expansion(&mut self, model: &Model) -> Arc<RunSetExpansion> {
-        if let Some((source, expansion)) = &self.held
-            && source.is_in(model)
-        {
-            return Arc::clone(expansion);
-        }
-        self.made += 1;
-        let expansion = Arc::new(RunSetExpansion::of(model, self.made));
-        self.held = Some((ExpansionSource::of(model), Arc::clone(&expansion)));
-        expansion
+    /// What `model`'s run set derives: what is held, where nothing it was
+    /// made from has changed since.
+    fn read(&mut self, model: &Model) -> &RunSetFrame {
+        let content = model.test_content_key();
+        let held = match self.held.take() {
+            Some(held) if held.content == content => held,
+            Some(held) if held.source.is_in(model) => {
+                let validation =
+                    plan_run_set_validation_from(model, &held.frame.expansion.workload);
+                HeldFrame {
+                    content,
+                    source: held.source,
+                    frame: RunSetFrame {
+                        validation: Arc::new(validation),
+                        ..held.frame
+                    },
+                }
+            }
+            _ => {
+                self.made += 1;
+                let expansion = RunSetExpansion::of(model, self.made);
+                let validation = plan_run_set_validation_from(model, &expansion.workload);
+                HeldFrame {
+                    content,
+                    source: ExpansionSource::of(model),
+                    frame: RunSetFrame {
+                        expansion: Arc::new(expansion),
+                        validation: Arc::new(validation),
+                        boxes: Arc::new(BoxRefusals::of(model)),
+                    },
+                }
+            }
+        };
+        &self.held.insert(held).frame
     }
 }
 
@@ -461,15 +543,10 @@ impl RunSetFrame {
         Self::resolve_with(model, &mut RunSetExpansionMemo::default())
     }
 
-    /// One frame's derivation, reading the expansion `memo` holds where it is
-    /// still the expansion of this space.
+    /// One frame's derivation, reading what `memo` holds where it is still
+    /// this run set's.
     pub fn resolve_with(model: &Model, memo: &mut RunSetExpansionMemo) -> Self {
-        let expansion = memo.expansion(model);
-        let validation = plan_run_set_validation_from(model, &expansion.workload);
-        Self {
-            expansion,
-            validation,
-        }
+        memo.read(model).clone()
     }
 
     /// Every point the axes and corners make, ticked or not; `None` where
@@ -651,19 +728,12 @@ pub(super) fn leaves_an_analysis_nowhere(
     if !super::participation::any_scoped_to_points(model) {
         return None;
     }
-    leaves_an_analysis_nowhere_against(model, &run_set_targets(model), actions)
-}
-
-/// [`leaves_an_analysis_nowhere`] against `targets`, worked out once for a
-/// control that tries several edits.
-pub(super) fn leaves_an_analysis_nowhere_against(
-    model: &Model,
-    targets: &run_set::RunSetTargets,
-    actions: impl IntoIterator<Item = RunSetAction>,
-) -> Option<String> {
+    // None of these edits names a variable, a source or a model file, so none
+    // is checked against the design's.
+    let targets = RunSetTargets::unchecked();
     let mut space = RunSetEdit {
         state: model.sim_setup.run_set.clone(),
-        targets,
+        targets: &targets,
     };
     for action in actions {
         space.apply(action).ok()?;
@@ -1033,9 +1103,10 @@ pub fn plan_run_set_validation(model: &Model) -> RunSetValidation {
 
 /// The same validation, against a workload the frame already priced.
 ///
-/// Validating is cheap per call — the point count is a product rather than a
-/// walk — but the exact queue cardinality it is given is not: that is the
-/// workload, and pricing one expands the declared space.
+/// The point count is a product rather than a walk, but every point switched
+/// off is looked up, the rows are checked against the design's sources, and
+/// the exact queue cardinality it is given is the workload, which pricing
+/// expands the declared space for.
 fn plan_run_set_validation_from(
     model: &Model,
     workload: &Result<super::workload::PlanWorkload, String>,

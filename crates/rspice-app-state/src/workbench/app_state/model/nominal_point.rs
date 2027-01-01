@@ -25,14 +25,15 @@ pub struct Nominal {
     pub sections: ModelSections,
 }
 
-/// The stamps of the project's content, the test and the model files, and the
-/// design the test simulates.
-type Read = ([u64; 3], Option<DesignProjectionKey>);
+/// What the open test is made of: the stamps of the project's content, the
+/// test and the model files, and the design the test simulates. Equal keys,
+/// equal answers from whatever is read of these alone.
+pub type TestContentKey = ([u64; 3], Option<DesignProjectionKey>);
 
 /// The nominal point last read, and what it was read from. Runtime only: a
 /// copy of the model reads its own.
 #[derive(Debug, Default)]
-pub(super) struct NominalMemo(RefCell<Option<(Read, Arc<Nominal>)>>);
+pub(super) struct NominalMemo(RefCell<Option<(TestContentKey, Arc<Nominal>)>>);
 
 impl Clone for NominalMemo {
     fn clone(&self) -> Self {
@@ -41,17 +42,23 @@ impl Clone for NominalMemo {
 }
 
 impl Model {
-    /// The nominal point of the open test, as its run marks it.
+    /// What the open test is made of as it stands.
     #[must_use]
-    pub fn nominal(&self) -> Arc<Nominal> {
-        let read = (
+    pub fn test_content_key(&self) -> TestContentKey {
+        (
             [
                 self.workspace.content.stamp(),
                 self.sim_setup.setup.content_stamp(),
                 self.model_library_manager.content_stamp(),
             ],
             self.plan_design_projection_key(),
-        );
+        )
+    }
+
+    /// The nominal point of the open test, as its run marks it.
+    #[must_use]
+    pub fn nominal(&self) -> Arc<Nominal> {
+        let read = self.test_content_key();
         if let Some((held, nominal)) = &*self.nominal_memo.0.borrow()
             && *held == read
         {

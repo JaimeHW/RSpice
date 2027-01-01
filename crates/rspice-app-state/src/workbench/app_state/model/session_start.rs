@@ -54,6 +54,7 @@ impl Model {
             table_files: Default::default(),
             sections_in_effect_memo: Default::default(),
             nominal_memo: Default::default(),
+            swept_rows_memo: Default::default(),
             section_clashes_memo: Default::default(),
             shared_names_memo: Default::default(),
             unsaved_pin_renames: Default::default(),
