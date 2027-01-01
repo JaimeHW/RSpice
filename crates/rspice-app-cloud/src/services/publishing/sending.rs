@@ -7,27 +7,25 @@
 //! see [`PendingVersion`].
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{StreamExt as _, stream};
 use rspice_cloud_client::IdempotencyKey;
 use rspice_cloud_client::contract::{
-    ArtifactKind, ArtifactState, CreateArtifactUploadRequest, CreatePublicationRequest,
-    PublicationVisibility,
+    ArtifactKind, CreatePublicationRequest, PublicationVisibility,
 };
 use rspice_project::publication::{PendingVersion, PublishedEntry};
 use rspice_publication::pack::Packed;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::services::pause::pause;
-use crate::services::server::{Failure, ON_ITS_WAY, Patience, Server, beside};
+use crate::services::saves::record::hexadecimal;
+use crate::services::server::{Failure, ON_ITS_WAY, Server, beside};
+use crate::services::uploads::{AT_ONCE, Flag, Progress, Upload};
 
-/// How many files are on their way at once.
-const AT_ONCE: usize = 4;
 /// How long the last request waits for the project to keep it. A window that
 /// is minimised draws no frame that could answer.
 const KEPT: Duration = Duration::from_secs(5);
@@ -94,8 +92,7 @@ struct Shared {
     /// The key of the last request. New files take a new one.
     key: Mutex<String>,
     stage: Mutex<Stage>,
-    sent: AtomicU64,
-    waiting: AtomicBool,
+    progress: Progress,
     stop: Flag,
     kept: Flag,
 }
@@ -109,36 +106,6 @@ struct File {
     size: u64,
     sha256: String,
     up: Option<Uuid>,
-}
-
-/// Something that happens once and that a task can wait for.
-#[derive(Default)]
-struct Flag {
-    set: AtomicBool,
-    notify: Notify,
-}
-
-impl Flag {
-    fn set(&self) {
-        self.set.store(true, Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    fn clear(&self) {
-        self.set.store(false, Ordering::Release);
-    }
-
-    async fn wait(&self) {
-        loop {
-            let next = self.notify.notified();
-            tokio::pin!(next);
-            next.as_mut().enable();
-            if self.set.load(Ordering::Acquire) {
-                return;
-            }
-            next.await;
-        }
-    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,8 +126,7 @@ impl Sending {
                 waiting: false,
             }),
             order,
-            sent: AtomicU64::new(0),
-            waiting: AtomicBool::new(false),
+            progress: Progress::default(),
             stop: Flag::default(),
             kept: Flag::default(),
         }));
@@ -206,9 +172,9 @@ impl Sending {
         let stage = locked(&self.0.stage).clone();
         match stage {
             Stage::Uploading { total, .. } => Stage::Uploading {
-                sent: self.0.sent.load(Ordering::Relaxed).min(total),
+                sent: self.0.progress.sent().min(total),
                 total,
-                waiting: self.0.waiting.load(Ordering::Relaxed),
+                waiting: self.0.progress.waiting(),
             },
             stage => stage,
         }
@@ -218,13 +184,7 @@ impl Sending {
 impl Shared {
     fn enter(&self, stage: Stage) {
         *locked(&self.stage) = stage;
-        self.draw();
-    }
-
-    fn draw(&self) {
-        if let Some(ctx) = &self.server.repaint {
-            ctx.request_repaint();
-        }
+        self.server.draw();
     }
 
     async fn send(&self) -> Stage {
@@ -247,7 +207,7 @@ impl Shared {
     fn start_over(&self) {
         locked(&self.files).clear();
         *locked(&self.key) = Uuid::new_v4().to_string();
-        self.sent.store(0, Ordering::Relaxed);
+        self.progress.sent.store(0, Ordering::Relaxed);
         self.kept.clear();
     }
 
@@ -294,7 +254,7 @@ impl Shared {
             .filter(|file| file.up.is_some())
             .map(|file| file.size)
             .sum();
-        self.sent.store(up, Ordering::Relaxed);
+        self.progress.sent.store(up, Ordering::Relaxed);
         let missing = (files.iter().enumerate())
             .filter(|(_, file)| file.up.is_none())
             .map(|(index, file)| async move { (index, self.upload_file(index, file).await) });
@@ -308,130 +268,24 @@ impl Shared {
 
     /// Bring one file up, and go on after a lost connection.
     async fn upload_file(&self, index: usize, file: &File) -> Result<Uuid, Failure> {
-        let mut key = file.key.clone();
-        let mut patience = Patience::of(ON_ITS_WAY);
-        loop {
-            let counted = Arc::new(Counted::default());
-            let failure = match self.try_file(&key, file, &counted).await {
-                Ok(id) => {
-                    self.waiting.store(false, Ordering::Relaxed);
-                    return Ok(id);
-                }
-                Err(failure) => failure,
-            };
-            // What did not arrive is sent again.
-            self.sent
-                .fetch_sub(counted.sent.swap(0, Ordering::Relaxed), Ordering::Relaxed);
-            let was_refused = counted.refused.load(Ordering::Relaxed);
-            match failure {
-                Failure::NoConnection => {
-                    self.waiting.store(true, Ordering::Relaxed);
-                    self.draw();
-                    // A slow connection that breaks again and again still gets
-                    // there. A storage that says no does not.
-                    if counted.moved.load(Ordering::Relaxed) && !was_refused {
-                        patience = Patience::of(ON_ITS_WAY);
-                    }
-                }
-                Failure::FilesGone => {
-                    key = Uuid::new_v4().to_string();
-                    locked(&self.files)[index].key.clone_from(&key);
-                }
-                failure => return Err(failure),
-            }
-            if !patience.goes_on().await {
-                return Err(match was_refused {
-                    true => Failure::Server,
-                    false => Failure::NoConnection,
-                });
-            }
-        }
-    }
-
-    async fn try_file(
-        &self,
-        key: &str,
-        file: &File,
-        counted: &Arc<Counted>,
-    ) -> Result<Uuid, Failure> {
-        let request = CreateArtifactUploadRequest {
+        let upload = Upload {
             kind: ArtifactKind::PublicationFile,
-            file_name: None,
-            content_type: "application/octet-stream".to_owned(),
-            content_length: file.size,
-            content_sha256: file.sha256.clone(),
+            size: file.size,
+            sha256: file.sha256.clone(),
         };
-        let key = IdempotencyKey::new(key).map_err(|_| Failure::Server)?;
-        let made = (self.server)
-            .ask(async |cloud, token| {
-                cloud
-                    .create_artifact_upload_idempotent(token, &key, &request)
-                    .await
+        let key = |used| {
+            if used == 0 {
+                return file.key.clone();
+            }
+            let key = Uuid::new_v4().to_string();
+            locked(&self.files)[index].key.clone_from(&key);
+            key
+        };
+        upload
+            .bring_up(&self.server, &self.progress, ON_ITS_WAY, key, async || {
+                Ok(Arc::new(self.bytes(file).clone()))
             })
-            .await?;
-        let id = made.artifact.id;
-        match made.artifact.state {
-            ArtifactState::Available => {
-                self.count(counted, file.size);
-                return Ok(id);
-            }
-            ArtifactState::Uploading if made.upload_url.is_some() => {}
-            _ => return Err(Failure::FilesGone),
-        }
-        self.waiting.store(false, Ordering::Relaxed);
-        let bytes = Arc::new(self.bytes(file).clone());
-        let (sent, watch) = tokio::sync::watch::channel(0);
-        let upload = self
-            .server
-            .cloud
-            .upload_artifact(&made, bytes, move |bytes| {
-                let _ = sent.send(bytes);
-            });
-        self.counting(upload, watch, counted)
             .await
-            .map_err(|error| {
-                log::info!("a file of a page was not uploaded: {error}");
-                let is_answer = error.status().is_some();
-                counted.refused.store(is_answer, Ordering::Relaxed);
-                Failure::NoConnection
-            })?;
-        self.count(counted, file.size);
-        (self.server)
-            .ask(async |cloud, token| cloud.complete_artifact_upload(token, id).await)
-            .await?;
-        Ok(id)
-    }
-
-    /// Wait for `upload` and count what it has sent.
-    async fn counting<T>(
-        &self,
-        upload: impl Future<Output = T>,
-        mut watch: tokio::sync::watch::Receiver<u64>,
-        counted: &Counted,
-    ) -> T {
-        tokio::pin!(upload);
-        let mut open = true;
-        loop {
-            tokio::select! {
-                biased;
-                end = &mut upload => return end,
-                changed = watch.changed(), if open => {
-                    open = changed.is_ok();
-                    let sent = *watch.borrow_and_update();
-                    self.count(counted, sent);
-                }
-            }
-        }
-    }
-
-    /// `sent` bytes of the file `counted` counts are up.
-    fn count(&self, counted: &Counted, sent: u64) {
-        let before = counted.sent.fetch_max(sent, Ordering::Relaxed);
-        if sent > before {
-            counted.moved.store(true, Ordering::Relaxed);
-            self.sent.fetch_add(sent - before, Ordering::Relaxed);
-            self.draw();
-        }
     }
 
     /// Make the page from the files.
@@ -461,16 +315,6 @@ impl Shared {
         self.enter(Stage::LastStep);
         ask_for(&self.server, &self.order.slug, &pending).await
     }
-}
-
-/// How one attempt to bring a file up went.
-#[derive(Default)]
-struct Counted {
-    /// The bytes that are up.
-    sent: AtomicU64,
-    moved: AtomicBool,
-    /// The storage answered, and did not take the file.
-    refused: AtomicBool,
 }
 
 /// Ask the server to make the version `pending`, or what it made of it.
@@ -505,14 +349,4 @@ pub(super) fn visibility(listed: bool) -> PublicationVisibility {
     } else {
         PublicationVisibility::Unlisted
     }
-}
-
-fn hexadecimal(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(2 * bytes.len()), |mut text, byte| {
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
 }

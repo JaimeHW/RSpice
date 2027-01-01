@@ -56,6 +56,7 @@ pub mod services {
     pub(crate) mod server;
     pub mod shared_page;
     pub mod update_check;
+    pub(crate) mod uploads;
 }
 
 pub mod workbench {

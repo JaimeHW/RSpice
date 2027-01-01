@@ -180,6 +180,13 @@ impl Server {
         self.access.now().filter(|now| now.is(self.person))
     }
 
+    /// Have the window draw what is new.
+    pub(crate) fn draw(&self) {
+        if let Some(ctx) = &self.repaint {
+            ctx.request_repaint();
+        }
+    }
+
     /// Where the pages are, without a slash at the end.
     pub(crate) fn origin(&self) -> &str {
         &self.origin
