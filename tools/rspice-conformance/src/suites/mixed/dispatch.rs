@@ -59,6 +59,7 @@ use rspice_simulation::netlist_preparation::{
 };
 use rspice_simulation::preparation::QueuedAnalysis;
 use rspice_simulation::results::SimulationResult;
+use rspice_simulation::transient_checkpoint::PublishedCheckpoints;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_vocabulary::product::AnalysisInstanceId;
 
@@ -429,6 +430,7 @@ fn headless_case(
                     );
                 }
             };
+            let kept = producer.resumed_checkpoints(&pending);
             let runner = match request.worker {
                 Some(web_dir) => {
                     let worker = match workers.pop() {
@@ -440,10 +442,13 @@ fn headless_case(
                             }
                         },
                     };
-                    TaskRun::Worker(worker_host::WorkerTask::start(worker, resolved, abort))
+                    TaskRun::Worker(worker_host::WorkerTask::start(
+                        worker, resolved, kept, abort,
+                    ))
                 }
                 None => {
                     let mut runner = runners.pop().unwrap_or_default();
+                    runner.keep_transient_checkpoints(kept);
                     if let Err(error) = runner.start_prepared(resolved, false) {
                         return fail(&mut active, &mut logs, result, simulation_error(&error));
                     }
@@ -675,7 +680,7 @@ impl TaskRun {
         }
     }
 
-    fn take_task_transient_checkpoints(&mut self) -> Vec<std::sync::Arc<[u8]>> {
+    fn take_task_transient_checkpoints(&mut self) -> PublishedCheckpoints {
         match self {
             Self::Native(runner) => runner.take_task_transient_checkpoints(),
             Self::Worker(task) => task.take_checkpoints(),

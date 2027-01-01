@@ -345,7 +345,13 @@ impl SimulationController {
         let streams = self.streams_live_for(&turn.saved_output_contracts);
         let mut runner = self.pool.runner_for_run_of(&self.runner);
         let clock = TaskClock::now(turn.instance_id);
-        let start = match Self::start_on(&mut runner, task, &self.execution_artifacts, streams) {
+        let start = match Self::start_on(
+            &mut runner,
+            task,
+            &self.execution_artifacts,
+            self.pending_analyses.iter().filter_map(PendingTask::queued),
+            streams,
+        ) {
             Ok((artifact_producer, periodic_carrier_hz)) => Ok(EarlyRun {
                 runner,
                 artifact_producer,
@@ -367,11 +373,14 @@ impl SimulationController {
 
     /// Resolve `task`'s needs from `artifacts` and start it on `runner`: the
     /// producer its result is passed on through, and the fundamental of the
-    /// periodic carrier it is solved against, when it has one.
-    pub(super) fn start_on(
+    /// periodic carrier it is solved against, when it has one. `waiting` are
+    /// the run's tasks still to start: a state they resume from is kept as
+    /// this one saves it.
+    pub(super) fn start_on<'a>(
         runner: &mut SimulationRunner,
         task: AuthorizedTaskDispatch,
         artifacts: &HashMap<crate::product::AnalysisInstanceId, ExecutionArtifactEnvelope>,
+        waiting: impl IntoIterator<Item = &'a AuthorizedTaskDispatch>,
         stream_transient_samples: bool,
     ) -> Result<(PreparedArtifactProducer, Option<f64>), Box<SimulationError>> {
         let dispatch = task
@@ -389,6 +398,7 @@ impl SimulationController {
             .periodic_state()
             .ok()
             .map(|state| state.operating_point().analysis().result.frequency);
+        runner.keep_transient_checkpoints(producer.resumed_checkpoints(waiting));
         runner
             .start_prepared(dispatch, stream_transient_samples)
             .map_err(Box::new)?;

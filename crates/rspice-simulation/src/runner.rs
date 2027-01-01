@@ -144,8 +144,11 @@ pub struct SimulationRunner {
     engine_log: Arc<Mutex<EngineLogQueue>>,
 
     transient_checkpoint: crate::transient_checkpoint::CheckpointQueue,
-    /// Every checkpoint image the current task published, in order.
+    /// The checkpoint images the current task published, of those another
+    /// analysis of its run resumes from.
     transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
+    /// Which images the next task keeps there.
+    wanted_checkpoints: crate::transient_checkpoint::PublishedCheckpoints,
     /// Which code the current task ran, recorded by every circuit it built.
     backends: rspice_core::backends::BackendRecorder,
     /// What the current task drew, recorded where each draw is made.
@@ -229,7 +232,8 @@ impl SimulationRunner {
             transient_samples: Arc::new(Mutex::new(LiveTransientQueue::default())),
             engine_log: Arc::new(Mutex::new(EngineLogQueue::default())),
             transient_checkpoint: Arc::new(Mutex::new(None)),
-            transient_checkpoint_log: Arc::new(Mutex::new(Vec::new())),
+            transient_checkpoint_log: Arc::default(),
+            wanted_checkpoints: Default::default(),
             backends: Default::default(),
             draws: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -505,11 +509,23 @@ impl SimulationRunner {
         }
     }
 
-    /// Every checkpoint image the last task published, in publication order:
-    /// for a transient with a checkpoint schedule, one per scheduled time it
-    /// reached. A resume bound to that transient is captured from these
+    /// Keep what `wanted` names of the states the next task saves, for the
+    /// analyses of its run that resume from them
+    /// ([`crate::execution_artifact::PreparedArtifactProducer::resumed_checkpoints`]).
+    pub fn keep_transient_checkpoints(
+        &mut self,
+        wanted: crate::transient_checkpoint::PublishedCheckpoints,
+    ) {
+        self.wanted_checkpoints = wanted;
+    }
+
+    /// The checkpoint images the last task published, of those it was asked to
+    /// keep ([`Self::keep_transient_checkpoints`]), leaving none for the next.
+    /// A resume bound to that transient is captured from these
     /// ([`crate::execution_artifact::PreparedArtifactProducer::capture_with_transient_checkpoints`]).
-    pub fn take_task_transient_checkpoints(&self) -> Vec<Arc<[u8]>> {
+    pub fn take_task_transient_checkpoints(
+        &self,
+    ) -> crate::transient_checkpoint::PublishedCheckpoints {
         std::mem::take(
             &mut *self
                 .transient_checkpoint_log
@@ -725,7 +741,8 @@ impl SimulationRunner {
         // Reset state
         self.source_locator = Default::default();
         self.take_transient_checkpoint();
-        self.take_task_transient_checkpoints();
+        self.transient_checkpoint_log =
+            Arc::new(Mutex::new(std::mem::take(&mut self.wanted_checkpoints)));
         self.backends = rspice_core::backends::BackendRecorder::new();
         self.draws = rspice_core::statistical_draws::DrawRecorder::new();
         self.abort_flag.store(false, Ordering::SeqCst);

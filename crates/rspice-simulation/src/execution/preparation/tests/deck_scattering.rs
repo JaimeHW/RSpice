@@ -69,6 +69,7 @@ fn run_deck(deck: &str) -> (Netlist, Vec<SimulationResult>) {
         let identity = task.instance_id();
         let dispatch = task.resolve_dependency_artifacts(&artifacts).unwrap();
         let producer = dispatch.artifact_producer().unwrap();
+        runner.keep_transient_checkpoints(producer.resumed_checkpoints(&pending));
         runner.start_prepared(dispatch, false).unwrap();
         let deadline = Instant::now() + Duration::from_secs(120);
         let result = loop {

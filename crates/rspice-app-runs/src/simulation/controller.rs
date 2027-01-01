@@ -1578,8 +1578,16 @@ impl SimulationController {
             TaskStart::Now(task) => {
                 let streams = self.streams_live();
                 let clock = task_pool::TaskClock::now(instance_id);
-                Self::start_on(&mut self.runner, task, &self.execution_artifacts, streams)
-                    .map(|started| (started, clock))
+                Self::start_on(
+                    &mut self.runner,
+                    task,
+                    &self.execution_artifacts,
+                    self.pending_analyses
+                        .iter()
+                        .filter_map(task_pool::PendingTask::queued),
+                    streams,
+                )
+                .map(|started| (started, clock))
             }
             TaskStart::Early(Ok(early)) => {
                 let finished = std::mem::replace(&mut self.runner, early.runner);

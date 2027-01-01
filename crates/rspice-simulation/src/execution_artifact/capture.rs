@@ -6,6 +6,7 @@ use super::{
 use crate::execution::AuthorizedTaskDispatch;
 use crate::prepared_dependency::{ExecutionArtifactError, ExecutionArtifactKind};
 use crate::results::SimulationResult;
+use crate::transient_checkpoint::PublishedCheckpoints;
 use rspice_simulation_contract::analysis_spec::{AnalysisSpec, PssMethod};
 use rspice_simulation_contract::config::AnalysisConfig;
 use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
@@ -76,18 +77,45 @@ impl PreparedArtifactProducer {
         result: &SimulationResult,
         consumers: impl IntoIterator<Item = &'a AuthorizedTaskDispatch>,
     ) -> Result<Option<ExecutionArtifactEnvelope>, ExecutionArtifactError> {
-        self.capture_with_transient_checkpoints(result, &[], consumers)
+        self.capture_with_transient_checkpoints(result, &Default::default(), consumers)
+    }
+
+    /// The states of this transient's schedule that `consumers` resume from,
+    /// by their place in it: those its runner keeps as they are published.
+    pub fn resumed_checkpoints<'a>(
+        &self,
+        consumers: impl IntoIterator<Item = &'a AuthorizedTaskDispatch>,
+    ) -> PublishedCheckpoints {
+        PublishedCheckpoints::keeping(
+            consumers
+                .into_iter()
+                .filter(|consumer| {
+                    consumer
+                        .dependency_bindings()
+                        .iter()
+                        .any(|binding| binding.producer_instance_id() == self.instance)
+                })
+                .filter_map(|consumer| consumer.spec_options().resume_at)
+                .filter_map(|time| self.place_of_checkpoint(time)),
+        )
+    }
+
+    /// Where `time` stands in the schedule this transient saves its state by.
+    fn place_of_checkpoint(&self, time: f64) -> Option<usize> {
+        self.checkpoint_times
+            .iter()
+            .position(|scheduled| scheduled.to_bits() == time.to_bits())
     }
 
     /// [`Self::capture`], with the checkpoint images this transient published
-    /// as it ran, in publication order
+    /// as it ran, of those it was asked to keep ([`Self::resumed_checkpoints`])
     /// ([`SimulationRunner::take_task_transient_checkpoints`](crate::runner::SimulationRunner::take_task_transient_checkpoints)).
     /// A resume bound to this transient takes the image captured at the time
     /// it names; one the run never reached is refused by that time.
     pub fn capture_with_transient_checkpoints<'a>(
         &self,
         result: &SimulationResult,
-        checkpoints: &[Arc<[u8]>],
+        checkpoints: &PublishedCheckpoints,
         consumers: impl IntoIterator<Item = &'a AuthorizedTaskDispatch>,
     ) -> Result<Option<ExecutionArtifactEnvelope>, ExecutionArtifactError> {
         let mut kind = None;
@@ -222,16 +250,12 @@ impl PreparedArtifactProducer {
                 resume_times.sort_by(f64::total_cmp);
                 resume_times.dedup_by(|a, b| a.to_bits() == b.to_bits());
                 for time in resume_times {
-                    let position = self
-                        .checkpoint_times
-                        .iter()
-                        .position(|scheduled| scheduled.to_bits() == time.to_bits())
-                        .ok_or_else(|| {
-                            invalid(format!(
-                                "a resume at {time:e} s names no checkpoint this transient schedules"
-                            ))
-                        })?;
-                    let image = checkpoints.get(position).ok_or_else(|| {
+                    let place = self.place_of_checkpoint(time).ok_or_else(|| {
+                        invalid(format!(
+                            "a resume at {time:e} s names no checkpoint this transient schedules"
+                        ))
+                    })?;
+                    let image = checkpoints.at(place).ok_or_else(|| {
                         invalid(format!(
                             "this transient published no checkpoint at {time:e} s for the resume bound to it: it ended before that time, or its images were not retained"
                         ))

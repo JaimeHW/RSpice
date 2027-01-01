@@ -464,6 +464,9 @@ fn transient_checkpoint_typed_noise_draft_runs_and_continues_the_same_realizatio
             .resolve_dependency_artifacts(&Default::default())
             .unwrap();
         let mut runner = crate::runner::SimulationRunner::new();
+        runner.keep_transient_checkpoints(
+            crate::transient_checkpoint::PublishedCheckpoints::keeping(0..3),
+        );
         runner.start_prepared(task, false).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let result = loop {
@@ -473,9 +476,9 @@ fn transient_checkpoint_typed_noise_draft_runs_and_continues_the_same_realizatio
             assert!(Instant::now() < deadline, "transient noise did not finish");
             std::thread::sleep(Duration::from_millis(1));
         };
-        let images: Vec<_> = runner
-            .take_task_transient_checkpoints()
-            .into_iter()
+        let published = runner.take_task_transient_checkpoints();
+        let images: Vec<_> = (0..3)
+            .filter_map(|place| published.at(place).cloned())
             .map(|bytes| TransientCheckpointEvidence::from_bytes(bytes).unwrap())
             .collect();
         (result, images)

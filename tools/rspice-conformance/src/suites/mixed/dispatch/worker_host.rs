@@ -27,6 +27,7 @@ use rspice_simulation::error::SimulationError;
 use rspice_simulation::execution::ResolvedTaskDispatch;
 use rspice_simulation::results::SimulationResult;
 use rspice_simulation::runner::worker_wire::{worker_wire_request, worker_wire_result};
+use rspice_simulation::transient_checkpoint::PublishedCheckpoints;
 
 /// The Node program that hosts the worker, beside this file.
 const HOST_SCRIPT: &str = concat!(
@@ -54,11 +55,12 @@ impl Frame {
 }
 
 /// What one task's run in the worker gave: its result, which code ran it,
-/// the transient states it streamed, and its engine log lines.
+/// the transient states it streamed that another task resumes from, and its
+/// engine log lines.
 struct WorkerRun {
     outcome: Result<SimulationResult, SimulationError>,
     backends: Option<ExecutionBackends>,
-    checkpoints: Vec<Arc<[u8]>>,
+    checkpoints: PublishedCheckpoints,
     log: Vec<String>,
 }
 
@@ -73,10 +75,11 @@ pub(super) struct WorkerTask {
 
 impl WorkerTask {
     /// Run `dispatch` in `worker` until it answers, `deadline` passes or the
-    /// task is aborted.
+    /// task is aborted. Of the states it streams, those `kept` names are kept.
     pub(super) fn start(
         mut worker: WorkerHost,
         dispatch: ResolvedTaskDispatch,
+        kept: PublishedCheckpoints,
         deadline: impl AbortSignal + 'static,
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -85,7 +88,7 @@ impl WorkerTask {
             cancelled: Arc::clone(&cancelled),
         };
         let thread = std::thread::spawn(move || {
-            let run = worker.run(dispatch, &abort);
+            let run = worker.run(dispatch, kept, &abort);
             (worker, run)
         });
         Self {
@@ -116,8 +119,8 @@ impl WorkerTask {
         Some(outcome)
     }
 
-    /// The transient states the finished task streamed.
-    pub(super) fn take_checkpoints(&mut self) -> Vec<Arc<[u8]>> {
+    /// The transient states kept of those the finished task streamed.
+    pub(super) fn take_checkpoints(&mut self) -> PublishedCheckpoints {
         self.run
             .as_mut()
             .map(|run| std::mem::take(&mut run.checkpoints))
@@ -240,13 +243,18 @@ impl WorkerHost {
 
     /// Run one task in the worker until it answers or `abort` fires; on
     /// abort the host is told to stop and the run ends `Aborted`.
-    fn run(&mut self, dispatch: ResolvedTaskDispatch, abort: &dyn AbortSignal) -> WorkerRun {
+    fn run(
+        &mut self,
+        dispatch: ResolvedTaskDispatch,
+        kept: PublishedCheckpoints,
+        abort: &dyn AbortSignal,
+    ) -> WorkerRun {
         self.next_id += 1;
         let id = self.next_id;
         let mut run = WorkerRun {
             outcome: Err(SimulationError::Aborted),
             backends: None,
-            checkpoints: Vec::new(),
+            checkpoints: kept,
             log: Vec::new(),
         };
         // The worker reports locations on the expanded deck it solved; they
@@ -312,7 +320,7 @@ impl WorkerHost {
                 "checkpoint" => {
                     let bytes = frame.blobs.into_iter().next().unwrap_or_default();
                     match request.transient_checkpoint(bytes) {
-                        Ok(checkpoint) => run.checkpoints.push(checkpoint),
+                        Ok(checkpoint) => run.checkpoints.publish(checkpoint),
                         Err(error) => {
                             // The browser host stops a worker whose
                             // checkpoint stream it cannot read.

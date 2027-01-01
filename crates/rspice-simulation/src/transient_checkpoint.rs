@@ -160,8 +160,48 @@ impl TransientCheckpointRequest {
 }
 
 pub type CheckpointQueue = Arc<Mutex<Option<Arc<[u8]>>>>;
-/// Every image one task published, in publication order.
-pub type CheckpointLog = Arc<Mutex<Vec<Arc<[u8]>>>>;
+/// The images one task published that its run asked to keep.
+pub type CheckpointLog = Arc<Mutex<PublishedCheckpoints>>;
+
+/// Which of the states a transient saves another analysis of its run resumes
+/// from, and those states once it has published them.
+///
+/// A transient may save its state thousands of times, and a state is the
+/// whole circuit's. The latest one is kept for a run that is stopped; past
+/// that, only what a later analysis reads is worth its memory.
+#[derive(Debug, Default)]
+pub struct PublishedCheckpoints {
+    /// Places in the task's schedule, as the images are published in it.
+    wanted: std::collections::BTreeSet<usize>,
+    published: usize,
+    kept: std::collections::BTreeMap<usize, Arc<[u8]>>,
+}
+
+impl PublishedCheckpoints {
+    /// Keep the images at the places `wanted` of the task's schedule.
+    #[must_use]
+    pub fn keeping(wanted: impl IntoIterator<Item = usize>) -> Self {
+        Self {
+            wanted: wanted.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The task published its next image.
+    pub fn publish(&mut self, bytes: Arc<[u8]>) {
+        if self.wanted.contains(&self.published) {
+            self.kept.insert(self.published, bytes);
+        }
+        self.published += 1;
+    }
+
+    /// The image at `place` of the schedule: `None` where the task ended
+    /// before it, or was not asked to keep it.
+    #[must_use]
+    pub fn at(&self, place: usize) -> Option<&Arc<[u8]>> {
+        self.kept.get(&place)
+    }
+}
 pub type CheckpointObserver = Arc<dyn Fn(&[u8]) -> Result<(), SimulationError> + Send + Sync>;
 pub(crate) type BorrowedObserver<'a> = dyn Fn(&[u8]) -> Result<(), SimulationError> + Sync + 'a;
 pub(crate) struct CheckpointExecution<'a> {
@@ -170,11 +210,11 @@ pub(crate) struct CheckpointExecution<'a> {
     pub observer: &'a BorrowedObserver<'a>,
 }
 
-/// Keep `bytes` as the latest image and append it to the task's log.
+/// Keep `bytes` as the latest image, and in the task's log where that wants it.
 pub(crate) fn publish_checkpoint(queue: &CheckpointQueue, log: &CheckpointLog, bytes: Arc<[u8]>) {
     log.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(Arc::clone(&bytes));
+        .publish(Arc::clone(&bytes));
     replace_checkpoint(queue, bytes);
 }
 
@@ -217,4 +257,32 @@ pub fn validate_worker_request_checkpoint_lengths(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ten thousand saved states leave the latest and the two that later
+    /// analyses resume from; a task asked for none keeps none.
+    #[test]
+    fn a_task_keeps_the_states_something_resumes_from_and_the_latest() {
+        let queue = CheckpointQueue::default();
+        let log: CheckpointLog = Arc::new(Mutex::new(PublishedCheckpoints::keeping([2, 9_000])));
+        let image = |place: u32| -> Arc<[u8]> { Arc::from(place.to_le_bytes().as_slice()) };
+        let held = (0..10_000).map(image).collect::<Vec<_>>();
+        for bytes in &held {
+            publish_checkpoint(&queue, &log, Arc::clone(bytes));
+        }
+        let kept = held
+            .iter()
+            .filter(|bytes| Arc::strong_count(bytes) > 1)
+            .count();
+        assert_eq!(kept, 3);
+        let log = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(log.at(2), Some(&held[2]));
+        assert_eq!(log.at(9_000), Some(&held[9_000]));
+        assert_eq!(log.at(3), None);
+        assert_eq!(queue.lock().unwrap().as_ref(), held.last());
+    }
 }
