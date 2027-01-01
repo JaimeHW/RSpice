@@ -42,6 +42,7 @@ mod stimulus_deck;
 mod test_choices_kept;
 mod test_stimuli;
 mod two_sections;
+mod unsaved_analyses;
 pub(in crate::feature_tests) mod unwritten_parts;
 mod waivers;
 

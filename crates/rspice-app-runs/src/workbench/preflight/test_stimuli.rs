@@ -141,7 +141,7 @@ pub(super) fn stimulus_facts(model: &Model) -> Option<String> {
 }
 
 /// `items` as a sentence lists them: "a", "a and b", "a, b and c".
-fn in_words(items: &[String]) -> String {
+pub(super) fn in_words(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [only] => only.clone(),

@@ -716,6 +716,9 @@ pub struct PreparedRunMetadata {
     /// What the target does with the run's tasks: "Up to 12 tasks at once".
     pub target: String,
     pub save_policy: &'static str,
+    /// The analyses the run solves and keeps no waveform of: the test saves
+    /// only its outputs, and none is read from them.
+    pub unsaved_analyses: Vec<AnalysisInstanceId>,
     pub model_identity_count: usize,
     pub advisories: Vec<String>,
     /// Exact complete source files read while sealing a manual deck. Empty for
@@ -2294,6 +2297,32 @@ impl PreparedRunSnapshot {
             .any(|task| matches!(task.task.spec, AnalysisSpec::SParameter { .. }))
     }
 
+    /// See [`PreparedRunMetadata::unsaved_analyses`], in the order they run.
+    fn unsaved_analyses(&self) -> Vec<AnalysisInstanceId> {
+        use rspice_simulation_contract::output_policy::OutputSelectionMode;
+
+        if self.save_policy.output_selection_mode() == OutputSelectionMode::SaveAll {
+            return Vec::new();
+        }
+        let read = self
+            .tasks
+            .iter()
+            .filter(|task| !task.saved_output_contracts.is_empty())
+            .map(|task| task.authored_instance_id)
+            .collect::<HashSet<_>>();
+        let mut unsaved = Vec::new();
+        for task in &self.tasks {
+            let analysis = task.authored_instance_id;
+            if !read.contains(&analysis)
+                && !unsaved.contains(&analysis)
+                && crate::output_contract::outputs_keep_its_waveforms(task.task.spec.run_type())
+            {
+                unsaved.push(analysis);
+            }
+        }
+        unsaved
+    }
+
     pub fn metadata(&self) -> PreparedRunMetadata {
         PreparedRunMetadata {
             snapshot_digest: self.digest,
@@ -2316,6 +2345,7 @@ impl PreparedRunSnapshot {
             pvt_point_count: self.pvt_points.len(),
             target: self.target.pool_words(),
             save_policy: self.save_policy.label(),
+            unsaved_analyses: self.unsaved_analyses(),
             model_identity_count: self.model_identities.len(),
             advisories: self.advisories.clone(),
             sealed_source_dependencies: self.sealed_source_dependencies.clone(),

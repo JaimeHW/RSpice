@@ -257,6 +257,14 @@ pub fn compile_saved_output_contracts<'a>(
     Ok(contracts)
 }
 
+/// Whether an analysis of `run_type` draws waveforms that an output can be
+/// read from, so a run that saves only its outputs keeps none of them
+/// without one. The values of an operating point are kept either way.
+pub(crate) fn outputs_keep_its_waveforms(run_type: AnalysisRunType) -> bool {
+    !matches!(run_type, AnalysisRunType::DcOp)
+        && output_kind_supports_run_type(SavedOutputKind::DerivedExpression, run_type)
+}
+
 fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunType) -> bool {
     match kind {
         SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression => match run_type

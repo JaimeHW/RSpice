@@ -516,7 +516,8 @@ fn signals(
         .count();
     row(ui, "Keep", None, |ui| {
         let chosen = usize::from(!all);
-        if let Some(picked) = choose(ui, "save.keep", &["All signals", "Selected only"], chosen) {
+        let modes = ["All signals", OutputSelectionMode::ExplicitOnly.label()];
+        if let Some(picked) = choose(ui, "save.keep", &modes, chosen) {
             *choice = Some(SaveChoice::Mode(if picked == 0 {
                 OutputSelectionMode::SaveAll
             } else {

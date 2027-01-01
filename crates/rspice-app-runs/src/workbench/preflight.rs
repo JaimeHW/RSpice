@@ -32,7 +32,7 @@ use crate::simulation::controller::{
 use crate::simulation::execution::PreparationError;
 use crate::simulation::{RunHost, SimulationController};
 use crate::state::{
-    PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
+    OutputSelectionMode, PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
     PreparedPreflightContract,
 };
 use rspice_app_state::workbench::app_state::design_checks::{CheckScope, WorkedOutDesignCheck};
@@ -582,6 +582,37 @@ pub(crate) fn prepared_advisory(message: String) -> PreflightAdvisory {
     }
 }
 
+/// That the run solves `analyses` and keeps no waveform of them: the test
+/// saves only its outputs, and none is read from these. It opens the
+/// Outputs page, where either is changed.
+fn unsaved_analyses(
+    model: &Model,
+    analyses: &[crate::product::AnalysisInstanceId],
+) -> Option<PreflightAdvisory> {
+    let plan = model.sim_setup.stable_analysis_plan().ok()?;
+    let names = plan
+        .instances()
+        .iter()
+        .enumerate()
+        .filter(|(_, instance)| analyses.contains(&instance.id()))
+        .filter_map(|(index, _)| plan.instance_list_label(index))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    let of_them = if names.len() == 1 { "its" } else { "their" };
+    Some(PreflightAdvisory {
+        message: format!(
+            "No output is read from {}. Save is set to {}, so the run keeps none of {of_them} \
+             waveforms.",
+            test_stimuli::in_words(&names),
+            OutputSelectionMode::ExplicitOnly.label()
+        ),
+        remediation: Some(PreflightRemediation::SavedOutput { name: None }),
+        about: ("unsaved-analyses", plan.id().to_string()),
+    })
+}
+
 /// What a prepared run's report authorizes, if the engine refuses nothing.
 /// Its target says how many of its tasks may solve at once: the machine's
 /// pool, no more than the reader's Simultaneous tasks.
@@ -707,6 +738,9 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
                     .into_iter()
                     .map(prepared_advisory),
             );
+            report
+                .advisories
+                .extend(unsaved_analyses(state.model(), &metadata.unsaved_analyses));
             // A run that needs more memory than is free is a warning the
             // report states with its numbers.
             report.advisories.extend(
