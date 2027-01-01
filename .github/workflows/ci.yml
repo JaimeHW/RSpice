@@ -526,7 +526,8 @@ jobs:
   test-linux-native:
     name: Test Verilog-A native JIT (Linux x64)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    # The core suites took 80 to 127 minutes across runners; the rest adds 35.
+    timeout-minutes: 180
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
