@@ -570,6 +570,17 @@ fn a_save_that_did_not_go_is_sent_again() {
     bench.press("Try again");
     let again = Ask::SendAgain(EachSave::WithResults);
     assert_eq!(bench.asked(), [again]);
+    // Without its results it is too large as well.
+    let mut too_large = too_large(1, 1);
+    too_large.here.as_mut().expect("a project").cloud = bench
+        .facts
+        .here
+        .as_ref()
+        .and_then(|here| here.cloud.clone());
+    let mut bench = versions_window(too_large);
+    bench.settle();
+    assert!(bench.node("Save without results").is_none());
+    assert!(bench.is_enabled("Try again"));
 
     let newer = NewerSave {
         number: 4,

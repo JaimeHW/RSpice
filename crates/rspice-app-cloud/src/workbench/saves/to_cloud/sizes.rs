@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use rspice_cloud_client::contract::StorageUse;
 
+use super::super::facts::free_in;
 use super::super::{Here, Sizes};
 use super::source;
 use crate::services::server::Answer;
@@ -44,9 +45,7 @@ impl Look {
             return;
         };
         // Nothing is said of the room before the server said how much it is.
-        let free = storage.map_or(u64::MAX, |storage| {
-            storage.limit_bytes.saturating_sub(storage.used_bytes)
-        });
+        let free = storage.map_or(u64::MAX, free_in);
         here.sizes = Some(Sizes {
             with_results: found.all.0,
             without_results: found.all.1,

@@ -17,6 +17,7 @@ use rspice_cloud_client::contract::{NewerSave, ProjectVersion};
 use rspice_cloud_live::Uuid;
 use rspice_project::cloud::CloudBinding;
 
+use super::facts::free_in;
 use super::{Account, Ask, AskedFor, Here, InCloud, LocalVersion, NotSent, Question, Saves};
 use crate::product::ContentDigest;
 use crate::services::cloud_account::CloudSessionPhase;
@@ -45,6 +46,8 @@ pub(super) struct ToCloud {
     sizes: sizes::Look,
     /// Whether something waited for the connection in the last frame.
     waited: bool,
+    /// The bytes that were free in the cloud in the last frame.
+    free: Option<u64>,
     /// Whether RSpice quits once everything is sent.
     quits: bool,
 }
@@ -69,6 +72,9 @@ struct Front {
     last: super::Sending,
     /// The question to the cloud whether another computer saved it.
     check: Option<Checking>,
+    /// Whether the last Save was sent without its results, as the person chose
+    /// for it alone.
+    without_results: bool,
     /// The version of another computer that the person saves over.
     over: Option<u32>,
     /// The version of another computer that the person wants here, once the
@@ -144,11 +150,14 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     follow_front(cx);
     settle_ways(cx, ctx);
     settle_check(cx);
-    if has_plan_again
-        && let Some(front) = &cx.own.saves.to_cloud.front
-        && front.had_no_plan()
+    let saves = &mut cx.own.saves;
+    let free = saves.facts.storage.map(free_in);
+    let more_room = free.filter(|_| free > saves.to_cloud.free);
+    saves.to_cloud.free = free;
+    if let Some(front) = &saves.to_cloud.front
+        && front.can_go_now(has_plan_again, more_room)
     {
-        let with_results = with_results(front.record.each_save);
+        let with_results = with_results(front.record.each_save) && !front.without_results;
         send_front(cx, with_results);
     }
     settle_question(&mut cx.own.saves);
@@ -200,12 +209,17 @@ impl Front {
         self.record.each_save.sends() || self.record.version.is_none()
     }
 
-    fn had_no_plan(&self) -> bool {
-        let why = match &self.last {
-            super::Sending::NotSent { why, .. } => Some(why),
-            _ => None,
-        };
-        why == Some(&NotSent::NoPlan)
+    /// Whether what was in the way of the last Save is gone: the plan allows it
+    /// again, or the cloud has `more_room` than before.
+    fn can_go_now(&self, has_plan_again: bool, more_room: Option<u64>) -> bool {
+        match &self.last {
+            super::Sending::NotSent { why, .. } => match why {
+                NotSent::NoPlan => has_plan_again,
+                NotSent::StorageFull { needs, .. } => more_room.is_some_and(|free| *needs <= free),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// The version of the cloud that the file is, or was before it changed.
@@ -575,6 +589,7 @@ fn open(cx: &mut Cx<'_, CloudFeature>, file: PathBuf, cloud: CloudBinding, who: 
         changes: saves.records.changes(),
         last: super::Sending::Quiet,
         check: None,
+        without_results: false,
         over: None,
         takes: None,
     });
@@ -659,6 +674,7 @@ fn not_sent(cx: &mut Cx<'_, CloudFeature>, order: &Order, size: u64, why: Why) {
         size,
     };
     front.last = not_sent_because(reason.clone(), &here);
+    front.without_results = !order.with_results;
     match why {
         Why::SavedElsewhere(cloud) => {
             front.over = None;

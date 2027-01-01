@@ -503,6 +503,18 @@ fn a_save_that_stays_here_goes_out_when_it_can() {
     computer.until("it is there", |computer| computer.is_done(2));
     assert_eq!(computer.version(2), computer.saved());
 
+    // Once the storage has room, it goes there by itself.
+    computer.cloud.set_room(1);
+    computer.ask(Ask::ReadProjects);
+    computer.draw();
+    computer.save();
+    computer.until("there is no room again", |computer| {
+        matches!(computer.not_sent(), Some(NotSent::StorageFull { .. }))
+    });
+    computer.cloud.set_room(1 << 30);
+    computer.ask(Ask::ReadProjects);
+    computer.until("it went by itself", |computer| computer.is_done(3));
+
     computer.cloud.set_plan(false);
     computer.draw();
     computer.save();
@@ -513,7 +525,7 @@ fn a_save_that_stays_here_goes_out_when_it_can() {
     computer.start_again();
     computer.frames(1);
     computer.until("it goes out with the next start", |computer| {
-        computer.is_done(3)
+        computer.is_done(4)
     });
 }
 

@@ -86,6 +86,11 @@ pub struct Sizes {
     pub too_much_without_results: u64,
 }
 
+/// The bytes that are free in `storage`.
+pub(super) fn free_in(storage: StorageUse) -> u64 {
+    storage.limit_bytes.saturating_sub(storage.used_bytes)
+}
+
 /// A project of this computer that is in the cloud.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InCloud {

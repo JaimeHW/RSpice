@@ -5,6 +5,7 @@ use egui::{Context, Ui};
 use rspice_cloud_client::contract::{Project, ProjectVersion};
 use rspice_cloud_live::Uuid;
 
+use super::super::facts::free_in;
 use super::super::{
     Account, Ask, AskedFor, EachSave, Facts, InCloud, Known, NotSent, Sending, Versions, title,
 };
@@ -202,7 +203,7 @@ fn buttons(
             [copy(can), go_back(can && has_plan && !is_newest)]
         }
         Row::Unsent(Sending::NotSent { why, .. }) => match why {
-            NotSent::StorageFull { .. } if each_save == EachSave::WithResults => {
+            NotSent::StorageFull { .. } if may_go_without_results(desk.facts, each_save) => {
                 let without = Act::SendAgain(EachSave::WithoutResults);
                 [again, Some(("Save without results", without, can))]
             }
@@ -215,6 +216,14 @@ fn buttons(
         },
         Row::Unsent(_) => [copy(false), go_back(false)],
     }
+}
+
+/// Whether a version that the cloud has no room for can go there without its
+/// results, as far as it is known.
+fn may_go_without_results(facts: &Facts, each_save: EachSave) -> bool {
+    let sizes = facts.here.as_ref().and_then(|here| here.sizes);
+    each_save == EachSave::WithResults
+        && sizes.is_none_or(|sizes| sizes.too_much_without_results == 0)
 }
 
 /// What is in the way of the next Save, or why the last change did not
@@ -238,10 +247,11 @@ fn note_words(facts: &Facts, front: Option<&InCloud>) -> Option<String> {
     match why {
         NotSent::StorageFull { needs, free } => {
             let whole = facts.storage.map_or(*needs, |storage| storage.limit_bytes);
-            let (needs, free) = words::needs_and_free(*needs, *free, whole);
-            let help = match front?.each_save {
-                EachSave::WithResults => "Delete older ones, or save without results.",
-                _ => "Delete older ones.",
+            let free = facts.storage.map_or(*free, free_in);
+            let (needs, free) = words::needs_and_free(*needs, free, whole);
+            let help = match may_go_without_results(facts, front?.each_save) {
+                true => "Delete older ones, or save without results.",
+                false => "Delete older ones.",
             };
             Some(format!(
                 "This version needs {needs}, and {free} is free. {help}"
