@@ -53,15 +53,46 @@ pub fn expressions_in(draft: &AnalysisDraft) -> Vec<String> {
     let mut copy = draft.clone();
     number_fields(&mut copy, &mut |_, text| {
         if holds_expression(text) {
-            expressions.extend(pieces(text).into_iter().flatten().filter_map(
-                |piece| match piece {
-                    Piece::Expression(expression) => Some(expression.to_owned()),
-                    Piece::Plain(_) => None,
-                },
-            ));
+            expressions.extend(expressions_of(text).into_iter().map(str::to_owned));
         }
     });
     expressions
+}
+
+/// Every expression `text` holds, without its braces; none where a brace has
+/// no partner.
+pub(crate) fn expressions_of(text: &str) -> Vec<&str> {
+    pieces(text)
+        .into_iter()
+        .flatten()
+        .filter_map(|piece| match piece {
+            Piece::Expression(expression) => Some(expression),
+            Piece::Plain(_) => None,
+        })
+        .collect()
+}
+
+/// `text` with each of its expressions that `rewrite` changes, or `None`
+/// where it changes none.
+pub(crate) fn with_expressions(
+    text: &str,
+    rewrite: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let mut changed = false;
+    let mut rewritten = String::with_capacity(text.len());
+    for piece in pieces(text).ok()? {
+        match piece {
+            Piece::Plain(plain) => rewritten.push_str(plain),
+            Piece::Expression(expression) => {
+                let after = rewrite(expression);
+                changed |= after.is_some();
+                rewritten.push('{');
+                rewritten.push_str(after.as_deref().unwrap_or(expression));
+                rewritten.push('}');
+            }
+        }
+    }
+    changed.then_some(rewritten)
 }
 
 /// Put braces around every expression `draft`'s number fields hold without
@@ -326,12 +357,12 @@ fn unpaired(text: &str) -> String {
     format!("A brace in {} has no partner.", text.trim())
 }
 
-type Visit<'v> = dyn FnMut(&'static str, &mut String) + 'v;
+pub(crate) type Visit<'v> = dyn FnMut(&'static str, &mut String) + 'v;
 
 /// Show `visit` every field of `draft` that holds a number or a list of
 /// numbers, with the label its form shows and its refusals name. A field that
 /// holds a name, a choice or an integer tuple is not one of them.
-fn number_fields(draft: &mut AnalysisDraft, visit: &mut Visit<'_>) {
+pub(crate) fn number_fields(draft: &mut AnalysisDraft, visit: &mut Visit<'_>) {
     match draft {
         AnalysisDraft::OperatingPoint(d) => visit("Temperature", &mut d.temperature),
         AnalysisDraft::Transient(d) => {

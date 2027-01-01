@@ -79,6 +79,7 @@ pub mod tran_checkpoint;
 pub use rspice_results::spice_value;
 pub mod stb_draft;
 pub mod study_measurement;
+pub mod variable_uses;
 pub mod worker_error;
 pub mod worker_events;
 pub mod worker_measurement;
