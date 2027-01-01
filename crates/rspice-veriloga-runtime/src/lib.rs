@@ -34,6 +34,7 @@ mod ground_reference;
 pub mod histories;
 pub mod integer;
 mod integration;
+mod integration_lte;
 mod integration_state;
 mod lanes;
 pub mod laplace;
@@ -114,6 +115,7 @@ pub use integration::{
     evaluate_generated_idtmod_derivative, evaluate_generated_idtmod_initial, idtmod_wrapped_value,
     rspice_eval_ddt, rspice_eval_idt,
 };
+pub use integration_lte::{IntegrationEstimate, IntegrationHistory};
 pub use integration_state::{GeneratedIdtModPersistentState, GeneratedIdtModState};
 pub use lanes::*;
 pub use limexp::*;

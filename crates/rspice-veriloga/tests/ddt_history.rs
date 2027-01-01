@@ -400,6 +400,9 @@ fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
     assert_eq!(saved, loaded);
     resumed.validate_checkpoint_state(&loaded).unwrap();
     resumed.apply_validated_checkpoint_state(&loaded);
+    assert_eq!(words.pop(), Some(0)); // pre-v24 images lack the integration history count
+    words[0] = 23;
+    assert_eq!(decode(&words).unwrap(), loaded);
     words[0] = 21;
     assert_eq!(decode(&words).unwrap(), loaded);
     words[0] = 20;

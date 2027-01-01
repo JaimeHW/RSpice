@@ -1339,3 +1339,103 @@ fn operator_tolerances_follow_their_canonical_sites_and_instance_parameters() {
     report.model.integration_tolerances.pop();
     assert!(report.validate_integrity().is_err());
 }
+
+#[test]
+fn operator_tolerances_control_the_measured_trial_and_survive_restore() {
+    use rspice_veriloga::device::SolvedStep;
+    let model = DeviceFixture::compile_per_statement(
+        "module accuracy(p,n); inout p,n; electrical p,n;
+         analog begin
+           I(p,n)<+ddt($abstime*$abstime*$abstime,0.25);
+           I(p,n)<+idt($abstime*$abstime,0,0,1.0/24);
+           I(p,n)<+idtmod($abstime*$abstime,0.75,1,0,1.0/24);
+           I(p,n)<+idt(7,0);
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    device.set_analysis_type(2);
+    device.update_voltages(&[0.]);
+    device.set_timestep(0.);
+    device.try_evaluate().unwrap();
+    device.advance_state();
+    let sample = |device: &mut VerilogADevice, time: f64, width: f64| {
+        device.set_time(time);
+        device.set_timestep(width);
+        device.set_integration_coefficients(IntegrationCoefficients {
+            derivative_scale: 2. / width,
+            previous_value_scale: 2. / width,
+            ..unit_trapezoid()
+        });
+        device.try_evaluate().unwrap()
+    };
+    for time in [1., 2.] {
+        sample(&mut device, time, 1.);
+        device.advance_state();
+    }
+    let mut resumed = resume_one_port(&model, &device);
+    let expected = sample(&mut resumed, 3., 1.);
+    // Withdraw a different-width probe that wrapped many extra periods.
+    sample(&mut device, 7.5, 5.5);
+    let actual = sample(&mut device, 3., 1.);
+    assert_eq!(actual, expected);
+    assert_eq!(actual[3], 21.0, "unrelated integrator");
+    assert_eq!(actual[2], 0.25, "wrapped phase at t=3");
+    let mut solved = SolvedStep::default();
+    device.keep_solved_step(&mut solved);
+    for trial in [&device, &resumed] {
+        let estimates: Vec<_> = trial.integration_estimates(1.).collect();
+        assert_eq!(estimates.len(), 3);
+        for ((slot, estimate), error) in estimates.iter().zip([1., 1. / 6., 1. / 6.]) {
+            assert_close(estimate.error, error, &format!("site {slot} local error"));
+            assert_close(estimate.limit, 0.45, "site retry width");
+        }
+        assert_close(
+            trial
+                .default_state_truncation_limit(None, 1., 1., 1., 1e10)
+                .unwrap(),
+            0.45,
+            "tolerance-limited trial",
+        );
+    }
+    sample(&mut device, 2.5, 0.5);
+    assert_close(
+        device
+            .default_state_truncation_limit(Some(&solved), 1., 1., 1., 1e10)
+            .unwrap(),
+        0.45,
+        "mixed host withdrew the trial",
+    );
+    resumed.advance_state();
+    let mut malformed = resumed.checkpoint_state().unwrap();
+    malformed.integration_history[1].previous_dt = -1.;
+    assert!(resumed.validate_checkpoint_state(&malformed).is_err());
+    malformed.integration_history.clear();
+    assert!(resumed.validate_checkpoint_state(&malformed).is_err());
+}
+
+#[test]
+fn operator_tolerances_do_not_treat_resets_or_phase_wraps_as_integrand_error() {
+    let model = DeviceFixture::compile(
+        "module accuracy(p,n); inout p,n; electrical p,n;
+         analog I(p,n)<+idt(3,1,V(p,n)>0.5,1e-12) + idtmod(101,0.25,2,0,1e-12);
+         endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    device.set_analysis_type(2);
+    device.set_timestep(0.);
+    device.update_voltages(&[0.]);
+    device.try_evaluate().unwrap();
+    device.advance_state();
+    for time in 1..=7 {
+        device.set_time(time as f64);
+        device.set_timestep(1.);
+        device.set_integration_coefficients(unit_trapezoid());
+        device.update_voltages(&[if matches!(time, 3 | 4) { 1. } else { 0. }]);
+        let value = device.try_evaluate().unwrap()[0];
+        if time == 3 {
+            assert_eq!(value, 2.25);
+        }
+        assert_eq!(device.integration_estimates(1.).next(), None, "time {time}");
+        device.advance_state();
+    }
+}

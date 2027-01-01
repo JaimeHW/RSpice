@@ -707,6 +707,7 @@ mod runtime_checkpoint_codec_tests {
             shape_identity: "fedcba9876543210".repeat(4).into(),
             state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
             ddt_history: Default::default(),
+            integration_history: Vec::new(),
             accepted: VmAcceptedCheckpoint {
                 time: 2.5,
                 variables: vec![-0.0, f64::INFINITY],
@@ -803,6 +804,10 @@ mod runtime_checkpoint_codec_tests {
     ) -> Result<VerilogADeviceCheckpoint, String> {
         let mut words = state.to_words();
         words[0] = u64::from(version);
+        if version < 24 {
+            assert!(state.integration_history.is_empty());
+            assert_eq!(words.pop(), Some(0));
+        }
         VerilogADeviceCheckpoint::from_words(
             state.instance_name.clone(),
             state.model_name.clone(),
@@ -1809,7 +1814,9 @@ impl Clone for VerilogADevice {
 /// Version 22 rejects premature transition corners, slew limits and Zi
 /// samples. Version 23 keeps interrupted transition slopes. Older images
 /// remain readable for devices without the respective filters.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 23;
+/// Version 24 preserves local integration error samples. A previous image
+/// is compatible only if the device has no explicit integration controls.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 24;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1880,6 +1887,8 @@ pub struct RuntimeDynamicCharge {
 /// for the estimate that follows ([`VerilogADevice::keep_solved_step`]).
 #[derive(Clone, Default)]
 pub struct SolvedStep {
+    /// The tightest explicit operator bound before withdrawing this trial.
+    integration_limit: Option<f64>,
     /// One entry per charge slot.
     charges: Vec<SolvedCharge>,
     /// Integrals evaluated by the mixed host, on a common branch for idtmod.
@@ -1894,6 +1903,8 @@ pub struct SolvedStep {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct IntegrationControl {
     abstol: f64,
+    reset: Option<usize>,
+    history: rspice_veriloga_runtime::IntegrationHistory,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1926,6 +1937,7 @@ pub struct VerilogADeviceCheckpoint {
     pub shape_identity: SmolStr,
     pub state_version: u32,
     pub ddt_history: DdtHistory,
+    pub integration_history: Vec<rspice_veriloga_runtime::IntegrationHistory>,
     pub accepted: VmAcceptedCheckpoint,
     pub prev_discontinuity: bool,
 }
@@ -2054,6 +2066,12 @@ impl VerilogADeviceCheckpoint {
             encoder.text(image);
         }
         self.ddt_history.encode(&mut encoder);
+        encoder.word(self.integration_history.len() as u64);
+        for history in &self.integration_history {
+            encoder.float(history.previous_dt);
+            encoder.float(history.older_dt);
+            encoder.float(history.sample);
+        }
         encoder.words
     }
 
@@ -2073,7 +2091,7 @@ impl VerilogADeviceCheckpoint {
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
-        if !matches!(state_version, 21 | 22 | RUNTIME_CHECKPOINT_STATE_VERSION) {
+        if !matches!(state_version, 21..=RUNTIME_CHECKPOINT_STATE_VERSION) {
             return Err(format!(
                 "unsupported runtime Verilog-A state version {state_version}; expected version {RUNTIME_CHECKPOINT_STATE_VERSION}"
             ));
@@ -2336,6 +2354,25 @@ impl VerilogADeviceCheckpoint {
             None
         };
         let ddt_history = DdtHistory::decode(&mut decoder)?;
+        let mut integration_history = Vec::new();
+        if state_version >= 24 {
+            let count = decoder.length("integration histories", 3)?;
+            if count > state_initialized.len() {
+                return Err("integration history count exceeds the state count".into());
+            }
+            integration_history.reserve_exact(count);
+            for _ in 0..count {
+                let history = rspice_veriloga_runtime::IntegrationHistory {
+                    previous_dt: decoder.float("integration previous interval")?,
+                    older_dt: decoder.float("integration older interval")?,
+                    sample: decoder.float("integration sample")?,
+                };
+                if !history.valid() {
+                    return Err("invalid integration history".into());
+                }
+                integration_history.push(history);
+            }
+        }
         decoder.finish()?;
         Ok(Self {
             instance_name,
@@ -2344,6 +2381,7 @@ impl VerilogADeviceCheckpoint {
             shape_identity,
             state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
             ddt_history,
+            integration_history,
             accepted: VmAcceptedCheckpoint {
                 time,
                 variables,
@@ -5885,7 +5923,23 @@ impl VerilogADevice {
                     site.slot
                 )));
             }
-            controls.push(IntegrationControl { abstol });
+            controls.push(IntegrationControl {
+                abstol,
+                reset: None,
+                history: Default::default(),
+            });
+        }
+        for binding in &self.facts.runtime_layout(&self.model).integral_resets {
+            if let Ok(index) = self
+                .model
+                .integration_tolerances
+                .binary_search_by_key(&binding.state, |site| site.slot)
+            {
+                controls[index].reset = Some(binding.reset);
+            }
+        }
+        for (new, previous) in controls.iter_mut().zip(&self.integration_controls) {
+            new.history = previous.history;
         }
         Ok(controls)
     }
@@ -6365,6 +6419,9 @@ impl VerilogADevice {
         } else {
             self.prev_discontinuity = false;
             self.ddt_intervals = [0.0; 2];
+            for control in &mut self.integration_controls {
+                control.history = Default::default();
+            }
             self.dynamic_charge_third_back.fill(0.0);
             self.dynamic_charge_rotation_scratch
                 .fill(Default::default());
@@ -7477,14 +7534,77 @@ impl VerilogADevice {
             })
     }
 
-    /// Internal integrators and local filters without an explicit tolerance
-    /// follow the transient solver's error budget, independently of charge LTE.
+    /// Per-site absolute errors in ddt output or idt / idtmod input units.
+    /// The samples belong to the last evaluated trial, never to an extra
+    /// device evaluation. A kink or reset starts a fresh smooth interval.
+    pub fn integration_estimates(
+        &self,
+        dt: f64,
+    ) -> impl Iterator<Item = (usize, rspice_veriloga_runtime::IntegrationEstimate)> + '_ {
+        let ctx = &self.context;
+        let skip = self.integration_controls.is_empty() || self.discontinuity_rising();
+        self.model
+            .integration_tolerances
+            .iter()
+            .zip(&self.integration_controls)
+            .filter_map(move |(site, control)| {
+                let slot = site.slot;
+                if skip
+                    || !ctx.state_initialized[slot]
+                    || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
+                {
+                    return None;
+                }
+                let estimate = if site.operator == crate::canonical_ir::CanonicalStateOperator::Ddt
+                {
+                    control.history.ddt(
+                        ctx.ddt_coefficients(slot).into(),
+                        dt,
+                        [
+                            ctx.state_values[slot],
+                            ctx.state_values_prev[slot],
+                            ctx.state_values_older[slot],
+                        ],
+                        control.abstol,
+                    )
+                } else {
+                    if control.reset.is_some_and(|reset| {
+                        ctx.variables[reset] != 0.0 || control.history.previous_dt == 0.0
+                    }) {
+                        return None;
+                    }
+                    control.history.idt(
+                        ctx.state_integration_coefficients().into(),
+                        dt,
+                        [
+                            ctx.state_derivatives[slot],
+                            ctx.state_derivatives_prev[slot],
+                        ],
+                        control.abstol,
+                    )
+                };
+                Some((slot, estimate?))
+            })
+    }
+
+    fn integration_truncation_limit(&self, dt: f64) -> Option<f64> {
+        if self.integration_controls.is_empty() {
+            return None;
+        }
+        self.integration_estimates(dt)
+            .map(|(_, estimate)| estimate.limit)
+            .reduce(f64::min)
+    }
+
+    /// A single per-instance walk combines explicit integration controls
+    /// with the default state error budget independently of charge LTE.
     pub fn has_default_state_control(&self) -> bool {
-        !self
-            .facts
-            .runtime_layout(&self.model)
-            .integral_slots
-            .is_empty()
+        !self.integration_controls.is_empty()
+            || !self
+                .facts
+                .runtime_layout(&self.model)
+                .integral_slots
+                .is_empty()
             || self
                 .context
                 .laplace_filters
@@ -7501,12 +7621,16 @@ impl VerilogADevice {
         abstol: f64,
     ) -> Option<f64> {
         use crate::laplace::StateSpaceFilter;
+        let local = match solved {
+            Some(s) => s.integration_limit,
+            None => self.integration_truncation_limit(dt),
+        };
         let rule = solved.map_or_else(
             || self.context.state_integration_coefficients(),
             |s| s.state_rule,
         );
         if !rule.active {
-            return None;
+            return local;
         }
         let integral = |state| {
             // The input tolerance bounds an error in the integrand. Its
@@ -7534,6 +7658,9 @@ impl VerilogADevice {
                 .filter_map(integral)
                 .reduce(f64::min),
         };
+        if let Some(local) = local {
+            limit = Some(limit.map_or(local, |value| value.min(local)));
+        }
         for (i, filter) in self.context.laplace_filters.iter().enumerate() {
             if filter.output_abstol().is_some() {
                 continue;
@@ -7579,6 +7706,7 @@ impl VerilogADevice {
     /// Copy what the last evaluation gave the step's estimates, for a caller
     /// that withdraws that evaluation before it asks for them.
     pub fn keep_solved_step(&self, solved: &mut SolvedStep) {
+        solved.integration_limit = self.integration_truncation_limit(self.context.timestep());
         solved.integrals.clear();
         solved.integrals.extend(self.integral_outputs());
         solved.charges.clear();
@@ -7622,9 +7750,49 @@ impl VerilogADevice {
     pub fn apply_validated_advance_state(&mut self) {
         let discontinuity = self.discontinuity_pending();
         self.capture_dynamic_charge_rotation();
+        if !self.integration_controls.is_empty() {
+            self.accept_integration_controls();
+        }
         self.context.apply_validated_advance_state();
         self.publish_dynamic_charge_history(discontinuity);
         self.prev_discontinuity = discontinuity;
+    }
+
+    /// Retire an accepted sample only during the infallible rotation, never
+    /// on a Newton retry. Save the integrand itself so wrapping cannot turn
+    /// a one-period phase change into a spurious large rate error.
+    fn accept_integration_controls(&mut self) {
+        let ctx = &self.context;
+        let dt = ctx.timestep();
+        let restart = self.discontinuity_rising() || dt <= 0.0;
+        for (site, control) in self
+            .model
+            .integration_tolerances
+            .iter()
+            .zip(&mut self.integration_controls)
+        {
+            let slot = site.slot;
+            if restart
+                || !ctx.state_initialized[slot]
+                || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
+                || control
+                    .reset
+                    .is_some_and(|reset| ctx.variables[reset] != 0.0)
+            {
+                control.history = Default::default();
+                continue;
+            }
+            if site.operator == crate::canonical_ir::CanonicalStateOperator::Ddt {
+                control.history.accept(dt, ctx.state_values_older[slot]);
+            } else {
+                let previous = if control.reset.is_some() && control.history.previous_dt == 0.0 {
+                    ctx.state_derivatives[slot]
+                } else {
+                    ctx.state_derivatives_prev[slot]
+                };
+                control.history.accept(dt, previous);
+            }
+        }
     }
 
     /// Record what each charge slot's older lane, candidate status and
@@ -8371,6 +8539,11 @@ impl VerilogADevice {
             source_digest: self.model.source_digest.clone(),
             shape_identity: self.checkpoint_shape_identity(),
             state_version: RUNTIME_CHECKPOINT_STATE_VERSION,
+            integration_history: self
+                .integration_controls
+                .iter()
+                .map(|control| control.history)
+                .collect(),
             ddt_history: DdtHistory::capture(
                 self.ddt_intervals,
                 &self.dynamic_charge_third_back,
@@ -8404,6 +8577,16 @@ impl VerilogADevice {
         {
             return Err(invalid(
                 "runtime checkpoint device identity or resolved shape does not match".into(),
+            ));
+        }
+        if checkpoint.integration_history.len() != self.integration_controls.len()
+            || checkpoint
+                .integration_history
+                .iter()
+                .any(|history| !history.valid())
+        {
+            return Err(invalid(
+                "invalid checkpoint integration histories or site count".into(),
             ));
         }
         if checkpoint.ddt_history.sites.len() != self.dynamic_charge_slots.len()
@@ -8450,6 +8633,13 @@ impl VerilogADevice {
             .restore_accepted_checkpoint(&checkpoint.accepted);
         self.configure_sampled_delays();
         self.ddt_intervals = checkpoint.ddt_history.intervals;
+        for (control, &history) in self
+            .integration_controls
+            .iter_mut()
+            .zip(&checkpoint.integration_history)
+        {
+            control.history = history;
+        }
         self.context.gear_derivatives.clear();
         for (((third, rotation), &slot), site) in self
             .dynamic_charge_third_back
@@ -11992,6 +12182,7 @@ impl VerilogADevice {
             && self.dynamic_charge_third_back == image.dynamic_charge_third_back
             && self.dynamic_charge_rotation_scratch == image.dynamic_charge_rotation_scratch
             && self.ddt_intervals == image.ddt_intervals
+            && self.integration_controls == image.integration_controls
             && self.prev_discontinuity == image.prev_discontinuity
     }
 
