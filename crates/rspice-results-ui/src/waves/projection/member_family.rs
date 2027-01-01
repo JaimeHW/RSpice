@@ -162,15 +162,20 @@ const fn draws_as_family(kind: AnalysisType) -> bool {
 
 /// The member families among `analyses`, by analysis index.
 ///
-/// A family is every retained analysis of one kind that names a member of
-/// the same kind of family, trial or point, or every analysis one authored
-/// analysis was solved into at PVT corners; a run lowers at most one study
-/// and one sweep. A member that failed keeps no waveforms and is simply
-/// absent, never drawn as a flat line.
+/// A family is every retained analysis of one kind and one name that names a
+/// member of the same kind of family, trial or point, or every analysis one
+/// authored analysis was solved into at PVT corners; a run lowers at most one
+/// study and one sweep, and two cards it solves at each member are named
+/// apart. A member that failed keeps no waveforms and is simply absent, never
+/// drawn as a flat line.
 pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
     analyses: &[A],
 ) -> HashMap<usize, FamilyRole> {
-    let mut families: Vec<(AnalysisType, Vec<(usize, &AnalysisResultFamilyMember)>)> = Vec::new();
+    let mut families: Vec<(
+        AnalysisType,
+        &str,
+        Vec<(usize, &AnalysisResultFamilyMember)>,
+    )> = Vec::new();
     let mut corners: Vec<(AnalysisType, u64, Vec<usize>)> = Vec::new();
     for (index, analysis) in analyses.iter().map(AsRef::as_ref).enumerate() {
         if !draws_as_family(analysis.analysis_type) || analysis.waveforms.is_empty() {
@@ -192,11 +197,18 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             }
             continue;
         };
-        match families.iter_mut().find(|(kind, family)| {
-            *kind == analysis.analysis_type && family[0].1.same_family_kind(member)
+        // What is left of the title without the member names the card.
+        let name = analysis
+            .label
+            .strip_suffix(&format!(" · {}", member.label()))
+            .unwrap_or_default();
+        match families.iter_mut().find(|(kind, named, family)| {
+            *kind == analysis.analysis_type
+                && *named == name
+                && family[0].1.same_family_kind(member)
         }) {
-            Some((_, family)) => family.push((index, member)),
-            None => families.push((analysis.analysis_type, vec![(index, member)])),
+            Some((_, _, family)) => family.push((index, member)),
+            None => families.push((analysis.analysis_type, name, vec![(index, member)])),
         }
     }
     let mut roles = HashMap::new();
@@ -206,7 +218,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
         }
         roles.insert(family.members[0].analysis, FamilyRole::Host(family));
     };
-    for (_, mut family) in families {
+    for (_, _, mut family) in families {
         family.sort_by_key(|(_, member)| member.index());
         if matches!(
             family[0].1,

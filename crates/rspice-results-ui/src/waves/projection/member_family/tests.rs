@@ -60,6 +60,30 @@ fn models_in(
     )
 }
 
+/// The trials of two cards of one analysis are two families, each on a strip
+/// of its own that its tag names.
+#[test]
+fn two_cards_of_one_analysis_draw_their_trials_as_two_families() {
+    let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+    for (id, card, index) in [(1, 1, 0), (2, 2, 0), (3, 1, 1), (4, 2, 1)] {
+        let mut solved = trial(id, index, vec![0.0, 1.0], vec![0.0, 1.0]);
+        solved.label = format!("Transient {card} · trial {}", index + 1);
+        run.analyses.push(solved);
+    }
+    let built = models(&run, &HiddenFamilyTraces::default());
+    let heads: Vec<_> = built
+        .iter()
+        .map(|strip| (strip.kind_tag.as_str(), strip.subtitle.as_str()))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            ("TR 1", "Transient 1 · 2 trials"),
+            ("TR 2", "Transient 2 · 2 trials"),
+        ]
+    );
+}
+
 #[test]
 fn a_monte_carlo_transient_draws_its_trials_as_one_family_on_one_strip() {
     let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
