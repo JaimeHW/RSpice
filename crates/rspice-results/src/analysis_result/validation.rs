@@ -2,6 +2,7 @@
 
 use super::*;
 use std::collections::HashSet;
+mod distortion;
 mod pxf;
 
 /// Whether `values` are the samples `expected`. A stored curve that cannot be read now, its
@@ -89,7 +90,8 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             }
             // Imported adapters explicitly admit unavailable source samples.
             // Native derived PXF delay gaps must be reproducible from finite
-            // retained transfer samples. A saved expression is undefined where
+            // retained transfer samples, and a distortion ratio's from the
+            // responses it is made of. A saved expression is undefined where
             // its arithmetic is (a division by zero, the logarithm of zero or a
             // negative, an operand's own gap) and holds a gap there, as
             // Spectre's and ADS's calculators leave one. An analysis that did
@@ -101,6 +103,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                 && !stored
                 && waveform.has_missing_samples()
                 && !pxf::verified_group_delay(self, waveform)
+                && !distortion::verified_gaps(self, waveform)
                 && !self.is_saved_expression(&waveform.name)
             {
                 return Err(format!(

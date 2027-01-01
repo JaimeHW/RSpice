@@ -7,6 +7,7 @@ use rspice_core::Value;
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::analysis::DistortionProduct;
 use rspice_core::engine::Engine;
+use rspice_results::harmonic_spectrum::distortion::{product_ratio, total_harmonic_distortion};
 use rspice_simulation_contract::config::FrequencySweep;
 use std::collections::HashSet;
 use std::fmt;
@@ -416,7 +417,7 @@ fn convert_distortion_result(
                     .push(value);
             }
 
-            let mut harmonic_ratios = [0.0, 0.0];
+            let mut harmonic_ratios = [Complex64::new(0.0, 0.0); 2];
             for (product_index, expected_product) in expected_products.iter().enumerate() {
                 let product = point.product(*expected_product).ok_or_else(|| {
                     DistoRunError::Data(format!(
@@ -431,14 +432,14 @@ fn convert_distortion_result(
                 trace.ratios.push(ratio);
                 trace.responses.push(numerator);
                 if *expected_product == DistortionProduct::SecondHarmonic {
-                    harmonic_ratios[0] = ratio.norm();
+                    harmonic_ratios[0] = ratio;
                 } else if *expected_product == DistortionProduct::ThirdHarmonic {
-                    harmonic_ratios[1] = ratio.norm();
+                    harmonic_ratios[1] = ratio;
                 }
             }
             if let Some(thd) = accumulator.thd_percent.as_mut() {
-                let value = harmonic_ratios[0].hypot(harmonic_ratios[1]) * 100.0;
-                thd.push(if value.is_finite() { value } else { f64::NAN });
+                let [second, third] = harmonic_ratios;
+                thd.push(total_harmonic_distortion(second, third));
             }
         }
     }
@@ -578,22 +579,6 @@ fn response_value(
         DistoRunError::Data(format!("DISTO response is missing '{}'", accumulator.name))
     })?;
     Ok(value)
-}
-
-/// `product` over the F1 response of the same quantity: zero where the
-/// quantity has neither, and NaN where it has the product alone or the ratio
-/// is beyond what a number holds.
-fn product_ratio(product: Complex64, fundamental: Complex64) -> Complex64 {
-    let zero = Complex64::new(0.0, 0.0);
-    if product == zero {
-        return zero;
-    }
-    let ratio = product / fundamental;
-    if fundamental == zero || !ratio.re.is_finite() || !ratio.im.is_finite() {
-        Complex64::new(f64::NAN, f64::NAN)
-    } else {
-        ratio
-    }
 }
 
 #[cfg(test)]

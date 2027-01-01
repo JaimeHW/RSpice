@@ -2,6 +2,7 @@
 
 use crate::{analysis_type::AnalysisType, waveform::RetainedWaveform};
 
+pub mod distortion;
 pub mod lines;
 pub mod settings;
 pub mod waveform;

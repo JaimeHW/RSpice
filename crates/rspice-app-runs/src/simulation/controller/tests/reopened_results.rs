@@ -38,6 +38,17 @@ C1 out 0 100n
 .QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)
 .end
 ";
+/// A squarer, whose output has no response at the tone itself, beside an
+/// amplifier, which has one.
+const DISTORTION: &str = "* squarer beside an amplifier
+V1 in 0 DC 0 DISTOF1 1
+B1 square 0 V=V(in)*V(in)
+R1 square 0 1k
+B2 out 0 V=10*V(in)+0.1*V(in)^2+0.05*V(in)^3
+R2 out 0 1k
+.disto dec 2 1k 10k
+.end
+";
 const LISTED_SWEEP: &str = "* divider
 V1 in 0 1
 R1 in out 1k
@@ -104,7 +115,7 @@ fn every_kind_of_result_opens_before_its_file_is_checked() {
     let file = root.join("moved.rspiceproj");
 
     let mut host = RunTestHost::default();
-    for deck in [LOOP, PERIODIC, TWO_TONES, LISTED_SWEEP] {
+    for deck in [LOOP, PERIODIC, TWO_TONES, LISTED_SWEEP, DISTORTION] {
         let run = run_manual_deck_in(&mut host, deck);
         assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed, "{deck}");
     }
@@ -136,6 +147,7 @@ fn every_kind_of_result_opens_before_its_file_is_checked() {
         AnalysisType::Qpxf,
         AnalysisType::Qpnoise,
         AnalysisType::DcSweep,
+        AnalysisType::Disto,
         AnalysisType::Hbnoise,
     ] {
         assert!(kept.iter().any(|(kept, _)| *kept == kind), "{kind:?} ran");
@@ -161,7 +173,7 @@ fn every_kind_of_result_opens_before_its_file_is_checked() {
     assert_eq!(loaded.file.simulation_results_warning, None);
     let mut opened = crate::io::simulation_state_from_results(loaded.file.simulation_results)
         .expect("the history opens");
-    assert_eq!(opened.retained.runs.len(), 5);
+    assert_eq!(opened.retained.runs.len(), 6);
     assert!(
         opened
             .retained
@@ -188,4 +200,58 @@ fn every_kind_of_result_opens_before_its_file_is_checked() {
     assert_eq!(kinds(&opened), kept);
     drop(opened);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A distortion run of a squarer ends in a whole result: its ratio to a
+/// response it does not have is a gap the curves kept beside it prove, and no
+/// other gap is taken for one.
+#[test]
+fn a_squarers_distortion_run_is_a_whole_result() {
+    let mut host = RunTestHost::default();
+    let run = run_manual_deck_in(&mut host, DISTORTION);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed);
+    let mut kept = run.analyses[0].data.clone();
+    // As a small result is held: every sample in memory.
+    for trace in &mut kept.waveforms {
+        let wave = &mut trace.data;
+        wave.x = wave.x.samples(..).collect::<Vec<_>>().into();
+        wave.y = wave.y.samples(..).collect::<Vec<_>>().into();
+        if let Some(complex) = &mut wave.complex {
+            complex.real = complex.real.samples(..).collect::<Vec<_>>().into();
+            complex.imag = complex.imag.samples(..).collect::<Vec<_>>().into();
+        }
+    }
+    let place = |name: &str| {
+        kept.waveforms
+            .iter()
+            .position(|trace| trace.data.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} is kept"))
+    };
+    for name in [
+        "|V(square) 2f1/F1|",
+        "phase(V(square) 2f1/F1)",
+        "V(square) THD",
+    ] {
+        assert!(
+            kept.waveforms[place(name)].data.has_missing_samples(),
+            "{name}"
+        );
+    }
+    assert_eq!(kept.validate_retained_evidence(), Ok(()));
+
+    let mut unproved = kept.clone();
+    unproved.waveforms.remove(place("|V(square) 2f1|"));
+    let refused = unproved.validate_retained_evidence().unwrap_err();
+    assert!(refused.contains("has a missing sample"), "{refused}");
+
+    let mut invented = kept.clone();
+    let wave = &mut invented.waveforms[place("V(out) THD")].data;
+    wave.y = vec![f64::NAN; wave.y.len()].into();
+    let refused = invented.validate_retained_evidence().unwrap_err();
+    assert!(
+        refused
+            .to_ascii_lowercase()
+            .contains("'v(out) thd' has a missing sample"),
+        "{refused}"
+    );
 }
