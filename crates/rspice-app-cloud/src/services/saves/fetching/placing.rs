@@ -47,7 +47,7 @@ impl Arrived {
             moves.folders.push(folder.to_path_buf());
         }
         let turn = |role| match role {
-            ProjectFileRole::Results => 0,
+            ProjectFileRole::Results | ProjectFileRole::Preview => 0,
             ProjectFileRole::Linked => 1,
             ProjectFileRole::Project => 2,
         };

@@ -577,13 +577,17 @@ pub struct PublicationVersion {
 pub const MAX_PROJECT_NAME: usize = 200;
 /// Characters of the name of a computer.
 pub const MAX_COMPUTER_NAME: usize = 120;
+/// Bytes of the picture of a version.
+pub const MAX_PREVIEW_BYTES: u64 = 1024 * 1024;
+/// The name of the picture of a version among its files.
+pub const PREVIEW_NAME: &str = "preview";
 /// Bytes of the name of a file.
 const MAX_FILE_NAME_BYTES: usize = 255;
 /// Bytes of the path of a linked file.
 const MAX_LINKED_PATH_BYTES: usize = 1024;
 
 /// What a file of a saved project is.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectFileRole {
     /// The project itself. Every version has exactly one.
@@ -593,6 +597,9 @@ pub enum ProjectFileRole {
     /// A file beside the project file, or in a folder there, that the project
     /// reads: a model, a library or data.
     Linked,
+    /// A picture of the version, to show what it is without opening it. A
+    /// version has one at most.
+    Preview,
 }
 
 impl ProjectFileRole {
@@ -602,6 +609,7 @@ impl ProjectFileRole {
             Self::Project => "project",
             Self::Results => "results",
             Self::Linked => "linked",
+            Self::Preview => "preview",
         }
     }
 
@@ -611,6 +619,7 @@ impl ProjectFileRole {
             "project" => Some(Self::Project),
             "results" => Some(Self::Results),
             "linked" => Some(Self::Linked),
+            "preview" => Some(Self::Preview),
             _ => None,
         }
     }
@@ -631,6 +640,38 @@ impl ProjectFileRole {
         match self {
             Self::Project | Self::Results => one(name),
             Self::Linked => name.len() <= MAX_LINKED_PATH_BYTES && name.split('/').all(one),
+            Self::Preview => name == PREVIEW_NAME,
+        }
+    }
+
+    /// The role that stands for the folder of a file of this role. Linked files
+    /// lie with the project file, all others apart. Two files of one folder
+    /// cannot have the same name.
+    #[must_use]
+    pub const fn folder(self) -> Self {
+        match self {
+            Self::Linked => Self::Project,
+            other => other,
+        }
+    }
+
+    /// Whether a file of this role can have this many parts. An empty file has
+    /// none, and only a linked file can be empty.
+    #[must_use]
+    pub const fn allows_part_count(self, count: usize) -> bool {
+        match self {
+            Self::Project | Self::Results => count > 0,
+            Self::Linked => true,
+            Self::Preview => count == 1,
+        }
+    }
+
+    /// The most bytes of a part of a file of this role.
+    #[must_use]
+    pub const fn max_part_bytes(self) -> u64 {
+        match self {
+            Self::Preview => MAX_PREVIEW_BYTES,
+            Self::Project | Self::Results | Self::Linked => MAX_ARTIFACT_BYTES,
         }
     }
 }
@@ -662,10 +703,10 @@ pub struct SaveProjectRequest {
 #[serde(deny_unknown_fields)]
 pub struct ProjectFile {
     pub role: ProjectFileRole,
-    /// See [`ProjectFileRole::allows_name`]. No two files of one folder have
-    /// the same name.
+    /// See [`ProjectFileRole::allows_name`] and [`ProjectFileRole::folder`].
     pub name: String,
-    /// The file, cut into parts of at most [`MAX_ARTIFACT_BYTES`].
+    /// The file, cut into parts of at most
+    /// [`ProjectFileRole::max_part_bytes`]. An empty linked file has none.
     pub parts: Vec<ProjectFilePart>,
 }
 
@@ -741,6 +782,8 @@ pub struct ProjectVersion {
     /// What deleting it frees. Nothing for the newest version, which can only
     /// be deleted with the project.
     pub frees_bytes: Option<u64>,
+    /// Its picture, if it was saved with one.
+    pub preview: Option<StoredProjectFilePart>,
 }
 
 /// A version of a project with its files, to open it.
@@ -755,7 +798,7 @@ pub struct ProjectVersionFiles {
 pub struct StoredProjectFile {
     pub role: ProjectFileRole,
     pub name: String,
-    /// The parts, in their order.
+    /// The parts, in their order. An empty file has none.
     pub parts: Vec<StoredProjectFilePart>,
 }
 

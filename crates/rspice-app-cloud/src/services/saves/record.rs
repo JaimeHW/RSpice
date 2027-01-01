@@ -144,9 +144,11 @@ impl Record {
     }
 }
 
-/// The files of a version of the cloud, as a request names them.
+/// The files of a version of the cloud, as a request names them. Its preview
+/// says nothing of the project and is not among them.
 pub fn files_of(version: &ProjectVersionFiles) -> Vec<ProjectFile> {
     (version.files.iter())
+        .filter(|file| file.role != ProjectFileRole::Preview)
         .map(|file| ProjectFile {
             role: file.role,
             name: file.name.clone(),
@@ -179,7 +181,8 @@ pub fn project_file(files: &[ProjectFile]) -> &[ProjectFilePart] {
 pub fn path_of(project_file: &Path, role: ProjectFileRole, name: &str) -> PathBuf {
     match role {
         ProjectFileRole::Project => project_file.to_path_buf(),
-        ProjectFileRole::Results => {
+        // A preview stays in the cloud and has no place here.
+        ProjectFileRole::Results | ProjectFileRole::Preview => {
             rspice_formats::project_results::segment_folder(project_file).join(name)
         }
         ProjectFileRole::Linked => {

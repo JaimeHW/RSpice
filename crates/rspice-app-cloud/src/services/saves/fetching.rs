@@ -336,7 +336,7 @@ impl Shared {
                 plan
             }
             known => {
-                let version = match &known {
+                let mut version = match &known {
                     Some(plan) => plan.version.clone(),
                     None => {
                         let (project, number) = (order.project, order.number);
@@ -348,6 +348,8 @@ impl Shared {
                             .map_err(Trouble::Cloud)?
                     }
                 };
+                // Its preview is for the lists.
+                (version.files).retain(|file| file.role != ProjectFileRole::Preview);
                 let plan = Stage::plan(&order, version, known.as_deref()).await;
                 let plan = plan.inspect_err(|trouble| {
                     if let Trouble::Full { needs, .. } = trouble {

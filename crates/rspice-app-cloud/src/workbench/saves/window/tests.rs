@@ -192,6 +192,7 @@ pub(super) fn version(
         with_results: true,
         size_bytes: size,
         frees_bytes: Some(304_000_000),
+        preview: None,
     }
 }
 

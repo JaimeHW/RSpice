@@ -44,7 +44,11 @@ much has been sent. Everything above the transport is shared.
 
 `get_project_version` answers with the files of a version, and
 `download_artifact` with the address of each part. A part that is on this
-computer already, with the same digest, needs no download.
+computer already, with the same digest, needs no download. A file without parts
+is empty.
+
+A version can have a picture, the file with the role `Preview`. The lists name it
+in `ProjectVersion::preview`, and `download_small_part` brings it.
 
 `CloudError::Problem` holds the server's `ProblemDetails`. Its `title` and `detail`
 can be shown as they are, and `code()` names the cases an app answers in its

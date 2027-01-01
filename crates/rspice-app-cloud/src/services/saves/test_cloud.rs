@@ -169,6 +169,7 @@ impl TestCloud {
                     .map(|part| part.size_bytes)
                     .sum(),
                 frees_bytes: None,
+                preview: None,
             },
             files,
         });

@@ -435,5 +435,6 @@ fn unread(newer: &NewerSave) -> ProjectVersion {
         with_results: false,
         size_bytes: 0,
         frees_bytes: None,
+        preview: None,
     }
 }

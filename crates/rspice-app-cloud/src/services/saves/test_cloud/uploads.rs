@@ -360,6 +360,7 @@ impl Has {
                 .map(|part| part.size_bytes)
                 .sum(),
             frees_bytes: None,
+            preview: None,
         };
         let at = at.unwrap_or_else(|| {
             self.projects.push(Saved {

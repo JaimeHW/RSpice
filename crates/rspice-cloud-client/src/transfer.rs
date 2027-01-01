@@ -6,7 +6,7 @@ use time::{Duration, OffsetDateTime};
 use url::Url;
 
 use crate::{
-    ClientConfig,
+    ClientConfig, CloudError, ProtocolFailure, ResponseMetadata, TransportFailure,
     artifacts::valid_transfer_artifact_upload,
     clock::current_time_utc,
     validation::{decode_lower_hex_sha256, parse_timestamp_text},
@@ -113,6 +113,36 @@ impl fmt::Display for ArtifactTransferError {
 }
 
 impl Error for ArtifactTransferError {}
+
+impl From<ArtifactTransferError> for CloudError {
+    fn from(error: ArtifactTransferError) -> Self {
+        let status = error.status;
+        let transport = |failure| Self::Transport {
+            failure,
+            status,
+            metadata: None,
+        };
+        let protocol = |failure| Self::Protocol {
+            failure,
+            status,
+            metadata: ResponseMetadata::default(),
+        };
+        match error.failure {
+            ArtifactTransferFailure::Timeout => transport(TransportFailure::Timeout),
+            ArtifactTransferFailure::Connect => transport(TransportFailure::Connect),
+            ArtifactTransferFailure::Request => transport(TransportFailure::Request),
+            ArtifactTransferFailure::Body => transport(TransportFailure::Body),
+            ArtifactTransferFailure::Other => transport(TransportFailure::Other),
+            ArtifactTransferFailure::RedirectedResponse => {
+                protocol(ProtocolFailure::RedirectedResponse)
+            }
+            ArtifactTransferFailure::UnexpectedStatus => {
+                protocol(ProtocolFailure::UnexpectedStatus)
+            }
+            _ => protocol(ProtocolFailure::InvalidSuccessResponse),
+        }
+    }
+}
 
 /// Integrity receipt produced only after every transferred byte is verified.
 #[derive(Clone, Debug, Eq, PartialEq)]

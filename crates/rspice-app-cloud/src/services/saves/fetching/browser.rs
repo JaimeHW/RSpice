@@ -74,7 +74,7 @@ impl Stage {
             .map(|file| match file.role {
                 ProjectFileRole::Project => true,
                 ProjectFileRole::Results => !results::keeps_file(&file.name),
-                ProjectFileRole::Linked => false,
+                ProjectFileRole::Linked | ProjectFileRole::Preview => false,
             })
             .collect();
         let needs: u64 = (files.iter().zip(&brought))

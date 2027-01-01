@@ -1,4 +1,4 @@
-use std::{fmt, time::Duration};
+use std::{convert::Infallible, fmt, future::ready, time::Duration};
 
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::StreamExt as _;
@@ -14,7 +14,7 @@ use rspice_cloud_contract::{
     Entitlements, JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
     LiveSessionTicketProtocol, Page, ProblemDetails, Project, ProjectVersion, ProjectVersionFiles,
     Publication, RenameProjectRequest, RestoreProjectVersionRequest, SaveProjectAnswer,
-    SaveProjectRequest, StorageUse, UpdateLiveSessionParticipantRequest,
+    SaveProjectRequest, StorageUse, StoredProjectFilePart, UpdateLiveSessionParticipantRequest,
     UpdateLiveSessionPolicyRequest, UpdatePublicationRequest, Uuid,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -641,8 +641,8 @@ impl CloudClient {
         })
     }
 
-    /// Gets the files of a version, to open it. Each part is downloaded with
-    /// [`Self::download_artifact`].
+    /// Gets the files of a version, to open it. A part is downloaded with
+    /// [`Self::download_artifact`], or with [`Self::download_small_part`].
     pub async fn get_project_version(
         &self,
         token: &BearerToken<'_>,
@@ -661,6 +661,34 @@ impl CloudClient {
         let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
         require(response, |files: &ProjectVersionFiles| {
             valid_version_files(files, version)
+        })
+    }
+
+    /// Downloads a part of a file of a project into memory. This is for small
+    /// files, such as the preview of a version.
+    pub async fn download_small_part(
+        &self,
+        token: &BearerToken<'_>,
+        part: &StoredProjectFilePart,
+    ) -> Result<CloudResponse<Vec<u8>>, CloudError> {
+        let response = self.download_artifact(token, part.artifact_id).await?;
+        let CloudResponse {
+            body: download,
+            status,
+            metadata,
+        } = require(response, |download: &ArtifactDownload| {
+            download.content_sha256 == part.sha256 && download.content_length == part.size_bytes
+        })?;
+        let mut body = Vec::new();
+        self.download_artifact_with(&download, |chunk| {
+            body.extend_from_slice(&chunk);
+            ready(Ok::<_, Infallible>(()))
+        })
+        .await?;
+        Ok(CloudResponse {
+            body,
+            status,
+            metadata,
         })
     }
 
