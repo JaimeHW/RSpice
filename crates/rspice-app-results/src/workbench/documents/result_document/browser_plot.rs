@@ -7,6 +7,7 @@ use rspice_results::result_presentation::{
     ResultArtifactPresentationKey, SourceWaveformPresentationKey,
 };
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
+use rspice_results_ui::waves::{StripModel, StripTrace};
 use rspice_vocabulary::source_revision::SourceRevision;
 
 use super::{AnalysisPresentationKey, ResultsParts, WavePanePresentationKey, waveform_plotted};
@@ -38,9 +39,7 @@ pub(crate) const EVENT_NET_ROW_PREFIX: &str = "payload/transient-events/net/";
 
 /// The strip models the result document last built, for a browser row that
 /// takes its curve's colour from what the strip drew.
-pub(crate) fn last_strip_models<'a>(
-    state: &'a ResultsParts<'_>,
-) -> Option<&'a [rspice_results_ui::waves::StripModel]> {
+pub(crate) fn last_strip_models<'a>(state: &'a ResultsParts<'_>) -> Option<&'a [StripModel]> {
     state.results.models.last_built()
 }
 
@@ -50,19 +49,23 @@ pub(crate) fn last_strip_models<'a>(
 /// strip has drawn the analysis, the colour the waveform stores, or the
 /// palette place of its column.
 pub(crate) fn plotted_signal_color(
-    models: Option<&[rspice_results_ui::waves::StripModel]>,
+    models: Option<&[StripModel]>,
     palette: &[egui::Color32],
     analysis: AnalysisPresentationKey,
     waveform_index: usize,
     stored: &str,
 ) -> egui::Color32 {
     // A signal of another run drawn by itself is a curve of the shown run's
-    // strip.
-    let drawn = |trace: &&rspice_results_ui::waves::StripTrace, of: AnalysisPresentationKey| {
+    // strip, and so are those of every point of a sweep that strip draws.
+    let drawn = |trace: &StripTrace, model: &StripModel| {
         let analysis_of = match &trace.picked {
             Some(picked) => picked.key.analysis(),
             None if trace.overlay => return false,
-            None => of,
+            None => trace
+                .family_group_ordinal
+                .and_then(|point| model.points.get(point))
+                .copied()
+                .unwrap_or(model.analysis_key),
         };
         analysis_of == analysis && trace.waveform_index == waveform_index
     };
@@ -71,7 +74,7 @@ pub(crate) fn plotted_signal_color(
         .flatten()
         .find_map(|model| {
             let mut traces = model.traces.iter();
-            let trace = traces.find(|trace| drawn(trace, model.analysis_key))?;
+            let trace = traces.find(|trace| drawn(trace, model))?;
             Some(rspice_results_ui::waves::family_ink::row_ink(model, trace))
         })
         .unwrap_or_else(|| {

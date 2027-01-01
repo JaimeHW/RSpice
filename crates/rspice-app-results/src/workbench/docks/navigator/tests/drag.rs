@@ -245,3 +245,69 @@ fn a_plotted_row_reads_in_the_colour_the_strip_drew_its_curve_in() {
         "its column's hue is not its curve's"
     );
 }
+
+/// The points of a sweep are drawn on one strip, each in a colour of its own,
+/// and the row of each point's signal reads in that colour.
+#[test]
+fn a_points_row_reads_in_the_colour_of_that_points_curve() {
+    use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
+    use rspice_results::provenance::{
+        AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultStepCoordinate,
+    };
+    use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+    let mut host = ResultsTestHost::default();
+    let run = host.model.simulation.start_run();
+    for (index, value) in [500.0, 1e3, 2e3].into_iter().enumerate() {
+        let member = AnalysisResultFamilyMember::StepPoint {
+            index,
+            coordinate: vec![AnalysisResultStepCoordinate {
+                name: "rload".to_owned(),
+                value,
+                unit: String::new(),
+            }],
+        };
+        let provenance = AnalysisResultProvenance::new(
+            AnalysisInstanceId::new(),
+            ObjectRevision::INITIAL,
+            ContentDigest::from_bytes([7; 32]),
+            Vec::new(),
+        )
+        .and_then(|provenance| provenance.with_family_member(Some(member.clone())))
+        .expect("a point's provenance");
+        let mut out = RetainedTrace::new("V(out)", vec![0.0, 1.0], vec![0.0, value], "");
+        out.visible = true;
+        run.add_analysis(
+            AnalysisResult::new(
+                index as u64 + 1,
+                AnalysisType::Transient,
+                member.titled("Transient"),
+            )
+            .with_waveforms(vec![out])
+            .with_provenance(provenance),
+        );
+    }
+    let mut workspace = Workspace::new(host);
+    workspace.frame(Vec::new());
+    let palette = crate::ui::tokens::Tokens::get(&workspace.ctx).color.traces;
+    let run = workspace.host.model.simulation.active_run().expect("a run");
+    let points: Vec<_> = run
+        .analyses
+        .iter()
+        .map(|point| AnalysisPresentationKey::new(run.dataset_id, point))
+        .collect();
+    let parts = workspace.host.results_parts();
+    let models = last_strip_models(&parts);
+    let drawn: Vec<_> = models
+        .expect("the strip is drawn")
+        .iter()
+        .flat_map(|model| &model.traces)
+        .map(|trace| trace.color)
+        .collect();
+    assert_eq!(drawn.len(), 3);
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2], "{drawn:?}");
+    let rows: Vec<_> = points
+        .iter()
+        .map(|point| plotted_signal_color(models, &palette, *point, 0, ""))
+        .collect();
+    assert_eq!(rows, drawn);
+}
