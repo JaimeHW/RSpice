@@ -68,15 +68,6 @@ impl FourierConfig {
         self
     }
 
-    /// Number of periods in analysis window
-    pub fn periods_in_window(&self) -> f64 {
-        if self.fundamental_freq > 0.0 {
-            (self.stop_time - self.start_time) * self.fundamental_freq
-        } else {
-            0.0
-        }
-    }
-
     /// Every output this card asks for, in authored order, spelled the way the
     /// card spells it.
     pub fn outputs(&self) -> Vec<String> {
@@ -150,10 +141,12 @@ impl FourierConfig {
         if self.num_periods == 0 {
             refused.refuse("Periods", "Number of periods must be at least 1");
         }
-        let available = self.periods_in_window();
         if refused.reads(&["Fundamental", "From", "To", "Periods"])
-            && (!available.is_finite()
-                || available + 16.0 * f64::EPSILON * available.abs() < self.num_periods as f64)
+            && !crate::dependency_contract::window_holds_periods(
+                self.stop_time - self.start_time,
+                self.fundamental_freq,
+                self.num_periods as f64,
+            )
         {
             refused.refuse(
                 "Periods",

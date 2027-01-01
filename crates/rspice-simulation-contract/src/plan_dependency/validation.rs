@@ -4,7 +4,7 @@ use crate::analysis_draft::AnalysisDraft;
 use crate::analysis_spec::AnalysisSpec;
 use crate::dependency_contract::{
     FourierTransientRequirement, PeriodicStateCapability, TransientCapability,
-    validate_fourier_transient_contract, validate_harmonic_balance_carrier_contract,
+    validate_fourier_transient_coverage, validate_harmonic_balance_carrier_contract,
     validate_periodic_state_contract,
 };
 use crate::drafts::TranSetup;
@@ -177,7 +177,7 @@ pub fn dependency_configuration_issue(
             )));
         }
     };
-    validate_fourier_transient_contract(requirement, capability)
+    validate_fourier_transient_coverage(requirement, capability)
         .err()
         .map(DependencyConfigurationIssue::Incompatible)
 }

@@ -63,6 +63,15 @@ pub struct FourierTransientRequirement {
     pub num_harmonics: u32,
 }
 
+/// Whether a window `length` seconds long holds `periods` whole periods of
+/// `fundamental`, to one part in 1e9: 60 ms less 40 ms is a hair under one
+/// period of 50 Hz in binary arithmetic.
+#[must_use]
+pub fn window_holds_periods(length: f64, fundamental: f64, periods: f64) -> bool {
+    let held = length * fundamental;
+    held.is_finite() && held * (1.0 + 1e-9) >= periods
+}
+
 impl FourierTransientRequirement {
     pub fn required_sample_interval(self) -> Result<f64, String> {
         self.validate()?;
@@ -82,8 +91,7 @@ impl FourierTransientRequirement {
         if !self.stop_time.is_finite() || self.stop_time <= self.start_time {
             return Err("Fourier stop time must be finite and after its start time".to_owned());
         }
-        let period = 1.0 / self.fundamental_freq;
-        if self.stop_time - self.start_time < period {
+        if !window_holds_periods(self.stop_time - self.start_time, self.fundamental_freq, 1.0) {
             return Err("Fourier window must contain at least one fundamental period".to_owned());
         }
         Ok(())
@@ -155,35 +163,37 @@ pub fn validate_fourier_transient_coverage(
     Ok(())
 }
 
-/// A transient a planned Fourier analysis binds to: one that covers its window
-/// ([`validate_fourier_transient_coverage`]) and samples it at an eighth of
-/// the highest basis frequency's period or finer, which plan repair sizes the
-/// transients it creates to.
-pub fn validate_fourier_transient_contract(
-    requirement: FourierTransientRequirement,
-    capability: TransientCapability,
-) -> Result<(), String> {
-    validate_fourier_transient_coverage(requirement, capability)?;
-    let available_interval = capability
-        .max_timestep
-        .map_or(capability.step_time, |limit| {
-            limit.min(capability.step_time)
-        });
-    let required_interval = requirement.required_sample_interval()?;
-    if available_interval > required_interval * (1.0 + 16.0 * f64::EPSILON) {
-        return Err(format!(
-            "Transient sample interval {available_interval:.12e}s is too coarse for the requested Fourier basis; use {required_interval:.12e}s or less"
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn contract_rejects_a_coarse_or_short_transient() {
+    fn a_window_of_exactly_one_period_is_accepted_wherever_it_starts() {
+        for (fundamental_freq, start_time, stop_time) in [
+            (50.0, 40e-3, 60e-3),
+            (1.0e6, 5e-6, 6e-6),
+            (1.0e3, 8e-3, 9e-3),
+            (50.0, 0.0, 20e-3),
+        ] {
+            let requirement = FourierTransientRequirement {
+                start_time,
+                stop_time,
+                fundamental_freq,
+                num_harmonics: 10,
+            };
+            requirement
+                .validate()
+                .unwrap_or_else(|refusal| panic!("{start_time} to {stop_time}: {refusal}"));
+            let short = FourierTransientRequirement {
+                stop_time: stop_time - 1e-6 * (stop_time - start_time),
+                ..requirement
+            };
+            assert!(short.validate().is_err(), "{start_time} to {stop_time}");
+        }
+    }
+
+    #[test]
+    fn a_coarse_transient_is_read_and_a_short_one_refused() {
         let requirement = FourierTransientRequirement {
             start_time: 1.0e-6,
             stop_time: 11.0e-6,
@@ -196,24 +206,20 @@ mod tests {
             step_time: 10.0e-9,
             max_timestep: None,
         };
-        validate_fourier_transient_contract(requirement, compatible)
-            .expect("adequate time coverage and sampling are accepted");
+        validate_fourier_transient_coverage(requirement, compatible)
+            .expect("a transient that covers the window is read");
 
         let coarse = TransientCapability {
             step_time: 20.0e-9,
             ..compatible
         };
-        assert!(validate_fourier_transient_contract(requirement, coarse).is_err());
+        validate_fourier_transient_coverage(requirement, coarse)
+            .expect("a coarse transient that covers the window is read");
 
         let short = TransientCapability {
             stop_time: 10.0e-6,
             ..compatible
         };
-        assert!(validate_fourier_transient_contract(requirement, short).is_err());
-
-        // A run reads the coarse transient; only the short one is refused.
-        validate_fourier_transient_coverage(requirement, coarse)
-            .expect("a coarse transient covering the window is read");
         assert!(validate_fourier_transient_coverage(requirement, short).is_err());
     }
 
