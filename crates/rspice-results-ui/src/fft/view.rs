@@ -191,10 +191,7 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
     Some(FftModel {
         revision,
         fft_size: data.fft_size,
-        source: fft
-            .source_cache
-            .as_ref()
-            .map_or_else(|| data.name.clone(), |source| source.name.clone()),
+        source: fft.source_name().unwrap_or_default().to_owned(),
         source_unit: fft
             .source_cache
             .as_ref()

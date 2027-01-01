@@ -975,6 +975,9 @@ pub struct SheetPrint {
     pub tables: Vec<(String, PrintedTable)>,
     /// Each figure's name and reading.
     pub figures: Vec<(String, String)>,
+    /// The signal the figures were read off, where the sheet measures one of
+    /// several.
+    pub measured: Option<String>,
 }
 
 impl SheetPrint {
@@ -990,6 +993,7 @@ impl SheetPrint {
                 .into_iter()
                 .map(|(name, reading)| (name.into(), reading))
                 .collect(),
+            measured: None,
         }
     }
 
@@ -998,7 +1002,7 @@ impl SheetPrint {
         Self {
             analysis,
             tables: vec![(title, table)],
-            figures: Vec::new(),
+            ..Self::default()
         }
     }
 }

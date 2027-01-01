@@ -218,6 +218,14 @@ impl FftState {
     pub fn has_data(&self) -> bool {
         self.data.is_some() && self.analysis.is_some() && self.last_error.is_none()
     }
+
+    /// The trace or the expression that the spectrum was taken of.
+    pub fn source_name(&self) -> Option<&str> {
+        let source = self.source_cache.as_ref().map(|source| &source.name);
+        source
+            .or_else(|| self.data.as_ref().map(|data| &data.name))
+            .map(String::as_str)
+    }
 }
 
 #[cfg(test)]

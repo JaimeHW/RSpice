@@ -13,7 +13,7 @@ impl SheetPrint {
         Self {
             analysis,
             tables: tables.into_iter().collect(),
-            figures: Vec::new(),
+            ..Self::default()
         }
     }
 }

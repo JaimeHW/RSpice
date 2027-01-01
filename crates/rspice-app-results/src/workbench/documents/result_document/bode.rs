@@ -547,7 +547,7 @@ pub(super) fn printed_figures(state: ResultsReads<'_>) -> rspice_results_ui::tab
     let Ok(model) = resolve_model(state, state.results.bode) else {
         return SheetPrint::default();
     };
-    SheetPrint::figures(
+    let print = SheetPrint::figures(
         simulation
             .active_run()
             .and_then(|run| run.analyses.get(model.margins.analysis_index))
@@ -559,7 +559,11 @@ pub(super) fn printed_figures(state: ResultsReads<'_>) -> rspice_results_ui::tab
             &state.model.preferences.quantity_presentation_policy(),
             significant_digits(state),
         ),
-    )
+    );
+    SheetPrint {
+        measured: Some(model.signal),
+        ..print
+    }
 }
 
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {

@@ -236,7 +236,9 @@ pub(crate) async fn figures(
             one(spectra::histogram(view, sheet, spelling, out).await?)
         }
         SheetContent::Sweep(table, values) => spectra::sweep(view, table, values, out).await?,
-        SheetContent::Eye(eye, unit) => planes::eye(view, eye, unit, spelling, out).await?,
+        SheetContent::Eye(eye, folded, _) => {
+            planes::eye(view, eye, &folded.unit, spelling, out).await?
+        }
         SheetContent::Population(plan) => match view.viewer {
             ResultViewer::BoxViolin => one(planes::boxes(view, plan)?),
             _ => one(planes::cloud(view, plan, out).await?),

@@ -21,6 +21,7 @@ use rspice_results::waveform::HeldColumn;
 use rspice_vocabulary::product::{DatasetId, ResultDocumentId};
 
 use crate::eye_diagram::EyeDiagramState;
+use crate::eye_diagram::state::EyeSignal;
 use crate::fft::FftState;
 use crate::floquet::FloquetData;
 use crate::harmonic_balance::HarmonicBalanceModel;
@@ -59,6 +60,8 @@ pub struct SheetView {
     pub content: SheetContent,
     /// What the card beside the sheet reads off it, each with its name.
     pub figures: Vec<(String, String)>,
+    /// The signal the card measures, where the sheet has several.
+    pub measured: Option<String>,
     /// The tables of a sheet that works its words out as it is shown, each
     /// with its title.
     pub tables: Vec<(String, PrintedTable)>,
@@ -74,8 +77,9 @@ pub enum SheetContent {
     Spectrum(Box<FftState>),
     Coefficients(Box<HarmonicBalanceModel>, CoefficientSettings),
     PhaseNoise(Vec<PhaseNoiseCurve>, PhaseNoiseSettings),
-    /// The eye, and the unit of the signal it folds.
-    Eye(Box<EyeDiagramState>, String),
+    /// The eye, the signal it folds, and the clock signal it is triggered
+    /// from, where it has one.
+    Eye(Box<EyeDiagramState>, EyeSignal, Option<String>),
     Histogram(Box<HistogramSheet>),
     Population(Arc<PopulationData>),
     Nyquist(Arc<NyquistData>, NyquistStability),

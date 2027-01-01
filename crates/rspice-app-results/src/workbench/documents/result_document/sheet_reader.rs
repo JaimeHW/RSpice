@@ -186,8 +186,15 @@ impl OffscreenResults {
                         super::eye::unavailable_hint(parts.results_reads()).unwrap_or_else(empty)
                     );
                 }
-                let unit = super::eye::folded_signal(parts.results_reads()).unit;
-                SheetContent::Eye(Box::new(parts.analysis.eye_diagram_state.clone()), unit)
+                let reads = parts.results_reads();
+                let fold = (reads.model)
+                    .active_specialized_viewer_cache_provenance()
+                    .map(|owner| reads.results.eye_fold_for(owner));
+                SheetContent::Eye(
+                    Box::new(reads.analysis.eye_diagram_state.clone()),
+                    super::eye::folded_signal(reads),
+                    fold.and_then(|fold| fold.clock).map(|clock| clock.signal),
+                )
             }
             ResultViewer::HarmonicBalance => {
                 let reads = parts.results_reads();
@@ -300,6 +307,7 @@ impl SheetReader for OffscreenResults {
             session: Box::new(parts.results.session.clone()),
             content,
             figures: words.figures,
+            measured: words.measured,
             tables: words.tables,
         })
     }

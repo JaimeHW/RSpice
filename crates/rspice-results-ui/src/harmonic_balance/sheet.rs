@@ -24,7 +24,7 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::sync::Arc;
 
 /// The quantities in the order their strips stand, top to bottom.
-const QUANTITIES: [CoefficientQuantity; 3] = [
+pub const QUANTITIES: [CoefficientQuantity; 3] = [
     CoefficientQuantity::Voltage,
     CoefficientQuantity::Current,
     CoefficientQuantity::Other,
