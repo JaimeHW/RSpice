@@ -12,7 +12,7 @@ use rspice_cloud_client::contract::{
 };
 use rspice_cloud_live::Uuid;
 
-use super::{Has, Saved, TestCloud, digest, json, now, problem};
+use super::{Has, Saved, TestCloud, digest, json, now, preview_in, problem};
 
 /// An answer, or a refusal.
 type Answer = Result<(u16, Vec<u8>), (u16, Vec<u8>)>;
@@ -360,7 +360,7 @@ impl Has {
                 .map(|part| part.size_bytes)
                 .sum(),
             frees_bytes: None,
-            preview: None,
+            preview: preview_in(&files),
         };
         let at = at.unwrap_or_else(|| {
             self.projects.push(Saved {

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rspice_app_publish::preview::{Preview, Shows};
 use rspice_cloud_client::contract::{MAX_ARTIFACT_BYTES, ProjectFileRole};
 use rspice_cloud_live::Uuid;
 use rspice_design::deck::ProjectDeck;
@@ -13,7 +14,7 @@ use rspice_project::{ProjectFile, ProjectLibraries, ProjectWorkspace};
 use super::files::Source;
 use super::record::{Record, Records};
 use super::sending::{Order, Sending, Stage, Why};
-use super::test_cloud::{TestCloud, digest};
+use super::test_cloud::{TestCloud, TestFile, digest};
 use crate::services::server::Server;
 
 const PROJECT: Uuid = Uuid::from_u128(1);
@@ -179,7 +180,7 @@ fn number(stage: &Stage) -> u32 {
 
 /// What the project reads from its own folder goes along byte for byte. What
 /// it reads from anywhere else is named, and so is a file with nothing in it.
-/// The second Save sends the project file alone.
+/// The second Save sends the project file alone: the preview is the same.
 #[test]
 fn a_save_takes_along_what_the_project_reads_in_its_folder() {
     let desk = Desk::new();
@@ -201,12 +202,14 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
             ("linked", "bench/step.csv"),
             ("linked", "models/more/diode.lib"),
             ("linked", "models/nmos.lib"),
+            ("preview", "preview"),
             ("project", "buck.rspiceproj"),
             ("results", &a),
             ("results", &b),
         ]
     );
-    for (role, name, bytes) in &files {
+    let is_here = |file: &&TestFile| file.0 != ProjectFileRole::Preview;
+    for (role, name, bytes) in files.iter().filter(is_here) {
         let path = super::record::path_of(&desk.file(), *role, name);
         assert_eq!(*bytes, std::fs::read(&path).unwrap(), "{name}");
     }
@@ -231,6 +234,53 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
     assert_eq!(number(&desk.send()), 2);
     let project = std::fs::read(desk.file()).unwrap();
     assert_eq!(desk.cloud.take_uploaded(), [digest(&project)]);
+}
+
+/// The preview is made of the files that are sent. A project without a sheet
+/// shows its netlist.
+#[test]
+fn a_preview_shows_what_is_sent() {
+    let desk = Desk::new();
+    let shown = |number| {
+        let (.., bytes) = (desk.cloud.files(PROJECT, number).into_iter())
+            .find(|(role, ..)| *role == ProjectFileRole::Preview)
+            .expect("the version has a preview");
+        match Preview::read(&bytes).unwrap().shows {
+            Shows::Text { files, start, .. } => (files, start),
+            Shows::Sheet { .. } => panic!("there is no sheet"),
+        }
+    };
+    assert_eq!(number(&desk.send()), 1);
+    let (files, start) = shown(1);
+    assert_eq!(files, 1);
+    assert!(start.starts_with("* A stage\n.include"), "{start}");
+
+    desk.write("buck/bench/amp.cir", b"* Another stage\nR1 in 0 2k\n.end\n");
+    desk.save("Changed");
+    assert_eq!(number(&desk.send()), 2);
+    assert_eq!(shown(2).1, "* Another stage\nR1 in 0 2k\n.end");
+}
+
+/// Another version of RSpice draws another preview of the same files. That
+/// is no version of somebody else.
+#[test]
+fn a_version_with_another_preview_is_the_same() {
+    let desk = Desk::new();
+    assert_eq!(number(&desk.send()), 1);
+    let mut files = desk.cloud.files(PROJECT, 1);
+    for (role, _, bytes) in &mut files {
+        if *role == ProjectFileRole::Preview {
+            *bytes = b"drawn in another way".to_vec();
+        }
+    }
+    (desk.cloud).save(PROJECT, "Buck", "Laptop", "2026-12-30T11:00:00Z", &files);
+    desk.cloud.take_uploaded();
+    (desk.records()).change(&desk.file(), PROJECT, ADA, |record| {
+        record.unsent = Some("2026-12-30T12:00:00Z".to_owned());
+    });
+    assert_eq!(number(&desk.send()), 2);
+    assert_eq!(desk.versions(), [1, 2]);
+    assert_eq!(desk.record().unsent, None);
 }
 
 /// Without results only the results stay behind, and the next Save with them
@@ -273,7 +323,7 @@ fn a_lost_connection_sends_nothing_twice() {
     let sent = uploaded.len();
     uploaded.sort_unstable();
     uploaded.dedup();
-    assert_eq!((sent, uploaded.len()), (7, 7));
+    assert_eq!((sent, uploaded.len()), (8, 8));
     let Stage::Sent(version) = sending.stage() else {
         unreachable!()
     };
@@ -396,7 +446,7 @@ fn a_deleted_project_is_not_made_again_by_itself() {
     assert_eq!(desk.versions(), Vec::<u32>::new());
     (desk.records()).change(&desk.file(), PROJECT, ADA, |record| record.version = None);
     assert_eq!(number(&desk.send()), 1);
-    assert_eq!(desk.cloud.files(PROJECT, 1).len(), 7);
+    assert_eq!(desk.cloud.files(PROJECT, 1).len(), 8);
 }
 
 /// A file that is larger than one upload travels in parts and arrives whole.

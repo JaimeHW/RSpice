@@ -12,7 +12,7 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_state::simulation::files_read::{OwnFolders, files_beside, path_in_folder};
 use rspice_cloud_client::contract::{
-    MAX_ARTIFACT_BYTES, ProjectFile, ProjectFilePart, ProjectFileRole,
+    MAX_ARTIFACT_BYTES, PREVIEW_NAME, ProjectFile, ProjectFilePart, ProjectFileRole,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -235,6 +235,41 @@ impl Ready {
 
     pub fn size(&self) -> u64 {
         self.files.iter().map(|(file, _)| file.size).sum()
+    }
+
+    /// The project file as it is sent.
+    pub fn project_file(&self) -> Option<&[u8]> {
+        self.files.iter().find_map(|(file, _)| match &file.place {
+            Place::Memory(bytes) if file.role == ProjectFileRole::Project => Some(&bytes[..]),
+            _ => None,
+        })
+    }
+
+    pub fn has(&self, role: ProjectFileRole, name: &str) -> bool {
+        (self.files.iter()).any(|(file, _)| file.role == role && file.name == name)
+    }
+
+    /// The bytes of a file as it is sent, when it is one part.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn small_file(&self, role: ProjectFileRole, name: &str) -> Option<Arc<Vec<u8>>> {
+        let is_it = |file: &Found| file.role == role && file.name == name;
+        let (file, parts) = self.files.iter().find(|(file, _)| is_it(file))?;
+        match parts.as_slice() {
+            [part] => file.part(0, part).await.ok(),
+            _ => None,
+        }
+    }
+
+    /// Send `bytes` too, as the preview of the version.
+    pub fn add_preview(&mut self, bytes: Vec<u8>) {
+        let parts = parts_of(&bytes);
+        let file = Found {
+            role: ProjectFileRole::Preview,
+            name: PREVIEW_NAME.to_owned(),
+            size: bytes.len() as u64,
+            place: Place::Memory(Arc::new(bytes)),
+        };
+        self.files.push((file, parts));
     }
 
     /// How large the part `sha256` is.

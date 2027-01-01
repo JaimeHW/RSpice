@@ -19,6 +19,7 @@ use rspice_cloud_client::{BearerToken, CloudClient, CloudError, CloudResponse, I
 use rspice_cloud_live::Uuid;
 
 use super::files::{Ready, Source, Trouble};
+use super::preview;
 use super::record::{
     KnownVersion, Record, Records, Unanswered, files_of, project_file, same_files,
 };
@@ -262,21 +263,25 @@ impl Shared {
                 record.unsent.get_or_insert_with(|| order.saved_at.clone());
             });
         }
-        let ready = contents.read(&known).await.map_err(Ended::File)?;
-        let files = ready.list();
+        let mut ready = contents.read(&known).await.map_err(Ended::File)?;
+        // What the version is known by. Its preview is not part of that.
+        let ours = ready.list();
+        if let Some(preview) = preview::of(&ready, &order.source).await {
+            ready.add_preview(preview);
+        }
         self.state().size = ready.size();
         let request = SaveProjectRequest {
             after_version: after,
             name: after.is_none().then(|| self.order.name.clone()),
             computer: self.order.computer.clone(),
-            files,
+            files: ready.list(),
         };
         // An answer that never comes must not make this version look like that
         // of another computer.
         self.change(|record| {
             record.read.clone_from(&ready.read);
             let this = Unanswered {
-                project_file: project_file(&request.files).to_vec(),
+                project_file: project_file(&ours).to_vec(),
                 design: self.order.design,
             };
             if !record.unanswered.contains(&this) {
@@ -288,19 +293,19 @@ impl Shared {
             Err(Ended::Why(Why::SavedElsewhere(newer))) => {
                 let theirs = self.files_of(newer.number).await?;
                 let files = files_of(&theirs);
-                let ours = (unanswered.iter())
+                let before = (unanswered.iter())
                     .find(|version| version.project_file == project_file(&files));
-                if same_files(&files, &request.files) {
+                if same_files(&files, &ours) {
                     // The answer to the last question was lost.
                     theirs.version
-                } else if let Some(ours) = ours {
+                } else if let Some(before) = before {
                     let number = theirs.version.number;
                     self.change(|record| {
                         record.version = Some(KnownVersion {
                             number,
                             saved_at: theirs.version.saved_at.clone(),
                             files,
-                            design: ours.design,
+                            design: before.design,
                         });
                     });
                     return Err(Ended::Again(Some(number)));
@@ -314,7 +319,7 @@ impl Shared {
             record.version = Some(KnownVersion {
                 number: version.number,
                 saved_at: version.saved_at.clone(),
-                files: request.files.clone(),
+                files: ours,
                 design: self.order.design,
             });
             record.unanswered.clear();

@@ -5,6 +5,7 @@ pub(crate) mod checking;
 pub(crate) mod computer;
 pub(crate) mod fetching;
 pub(crate) mod files;
+pub(crate) mod preview;
 mod projects;
 pub(crate) mod record;
 pub(crate) mod sending;

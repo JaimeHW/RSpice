@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use rspice_cloud_client::contract::ProjectFileRole;
 use rspice_cloud_client::contract::{
-    ArtifactDownload, ArtifactKind, NewerSave, Page, Project, ProjectVersion, ProjectVersionFiles,
-    RenameProjectRequest, RestoreProjectVersionRequest, StoredProjectFile, StoredProjectFilePart,
+    ArtifactDownload, ArtifactKind, MAX_PREVIEW_BYTES, NewerSave, Page, Project, ProjectVersion,
+    ProjectVersionFiles, RenameProjectRequest, RestoreProjectVersionRequest, StoredProjectFile,
+    StoredProjectFilePart,
 };
 use rspice_cloud_live::Uuid;
 use sha2::{Digest as _, Sha256};
@@ -49,6 +50,19 @@ struct Has {
     /// one.
     parts_left: Option<usize>,
     uploads: uploads::Uploads,
+}
+
+fn largest_part(role: ProjectFileRole) -> usize {
+    match role {
+        ProjectFileRole::Preview => MAX_PREVIEW_BYTES as usize,
+        _ => PART,
+    }
+}
+
+/// The part that is the preview of the version with these files.
+fn preview_in(files: &[StoredProjectFile]) -> Option<StoredProjectFilePart> {
+    let preview = (files.iter()).find(|file| file.role == ProjectFileRole::Preview)?;
+    preview.parts.first().cloned()
 }
 
 struct Saved {
@@ -132,7 +146,7 @@ impl TestCloud {
             .map(|(role, name, bytes)| StoredProjectFile {
                 role: *role,
                 name: name.clone(),
-                parts: (bytes.chunks(PART))
+                parts: (bytes.chunks(largest_part(*role)))
                     .map(|part| {
                         let id = Uuid::new_v4();
                         has.parts.insert(id, part.to_vec());
@@ -169,7 +183,7 @@ impl TestCloud {
                     .map(|part| part.size_bytes)
                     .sum(),
                 frees_bytes: None,
-                preview: None,
+                preview: preview_in(&files),
             },
             files,
         });
@@ -183,6 +197,13 @@ impl TestCloud {
             .flat_map(|saved| &saved.versions)
             .map(|files| files.version.number)
             .collect()
+    }
+
+    /// The preview of the newest version of `project`.
+    pub fn preview(&self, project: Uuid) -> Option<StoredProjectFilePart> {
+        let has = self.has();
+        let saved = has.projects.iter().find(|saved| saved.id == project)?;
+        saved.versions.last()?.version.preview.clone()
     }
 
     /// The name of `project`, when it is there.

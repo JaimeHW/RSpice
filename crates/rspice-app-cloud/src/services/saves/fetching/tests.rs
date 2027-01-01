@@ -1,7 +1,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rspice_cloud_client::contract::ProjectFileRole::{Linked, Project, Results};
+use rspice_cloud_client::contract::PREVIEW_NAME;
+use rspice_cloud_client::contract::ProjectFileRole::{Linked, Preview, Project, Results};
 
 use rspice_formats::project_results::segment_folder;
 
@@ -175,6 +176,24 @@ fn a_lost_connection_goes_on_without_a_part_coming_twice() {
         let path = path_of(&own.join("Buck.rspiceproj"), *role, name);
         assert_eq!(std::fs::read(path).unwrap(), *bytes, "{name}");
     }
+}
+
+/// The preview is for the windows, and no file of the project.
+#[test]
+fn a_project_comes_without_its_preview() {
+    let bench = Bench::new();
+    let mut files = files();
+    let preview = (Preview, PREVIEW_NAME.to_owned(), bytes(13, 15_000));
+    files.push(preview);
+    let number = bench.save(&files);
+    let fetching = bench.fetch(number, bench.new_place());
+    let placed = place(&fetching);
+    files.pop();
+    assert_eq!(bench.downloaded(), parts(&files));
+    let folder = placed.project.parent().unwrap();
+    assert_eq!(names_in(folder), ["Buck.rspiceproj", "models", "results"]);
+    let results = segment_folder(&placed.project);
+    assert_eq!(names_in(&results), ["one.rsr", "two.rsr"]);
 }
 
 #[test]

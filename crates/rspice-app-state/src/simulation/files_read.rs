@@ -9,8 +9,8 @@ use rspice_design::project_sources::ProjectSourceBundle;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::owned::Schematic;
 use rspice_model_library::ModelSourceAuthority;
-use rspice_project::ProjectFile;
-use rspice_project::library_folder::read_library_folder;
+use rspice_project::library_folder::{FolderRead, read_library_folder};
+use rspice_project::{LibraryReference, ProjectFile};
 use rspice_simulation::netlist_preparation::{IncludeSearchChain, files_in_calls, files_read};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
@@ -81,19 +81,7 @@ pub fn files_beside(
             files.push(path);
         }
     }
-    let roots = RootTable {
-        preferences: &folders.variables,
-        environment: &|name| std::env::var(name).ok(),
-    };
-    for library in project.libraries.references() {
-        let Ok(folder) =
-            (library.path).resolve(Some(reads.folder), &roots, HostPlatform::current())
-        else {
-            continue;
-        };
-        let Ok(read) = read_library_folder(&folder) else {
-            continue;
-        };
+    for (_, folder, read) in library_folders(project, reads.folder, folders) {
         if path_in_folder(reads.folder, &folder).is_some() {
             files.extend((read.files().iter()).map(|(file, _)| folder.join(file.relative_path())));
         } else {
@@ -112,6 +100,27 @@ pub fn files_beside(
     files.sort();
     files.dedup();
     files
+}
+
+/// The libraries that `project`, whose file is in `project_folder`, keeps in
+/// folders of their own: each folder that can be read, and what is in it.
+pub fn library_folders<'a>(
+    project: &'a ProjectFile,
+    project_folder: &Path,
+    folders: &OwnFolders,
+) -> Vec<(&'a LibraryReference, PathBuf, FolderRead)> {
+    let roots = RootTable {
+        preferences: &folders.variables,
+        environment: &|name| std::env::var(name).ok(),
+    };
+    let read = |library: &'a LibraryReference| {
+        let host = HostPlatform::current();
+        let folder = library.path.resolve(Some(project_folder), &roots, host);
+        let folder = folder.ok()?;
+        let read = read_library_folder(&folder).ok()?;
+        Some((library, folder, read))
+    };
+    project.libraries.references().filter_map(read).collect()
 }
 
 /// The way from the folder of a project to `file`, with `/` between its
