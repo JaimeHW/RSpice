@@ -221,6 +221,18 @@ fn stepped_rows(
         };
         kind = picked;
     }
+    // An empty name is refused at whichever row takes it.
+    let name_row = match kind {
+        SweepKind::Model => Some("Model"),
+        _ => kind.name_row().map(|(row, _)| row),
+    };
+    if let Some(row) = name_row {
+        crate::workbench::surfaces::simulate::drafts::stand_for(
+            ui,
+            &format!("{row}{suffix}"),
+            &format!("Source{suffix}"),
+        );
+    }
     if let Some((row, _)) = kind.name_row() {
         let offered = kind.offered(names);
         let before = source.clone();

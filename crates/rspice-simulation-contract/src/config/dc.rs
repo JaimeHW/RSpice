@@ -207,7 +207,7 @@ impl DcSweepConfig {
 /// takes precedence over the source table; the deck-level refusal for that lives
 /// with the run, and this one keeps the form's own note honest for everything a
 /// reader can author here.
-fn sweeps_an_independent_source(source: &str) -> bool {
+pub(crate) fn sweeps_an_independent_source(source: &str) -> bool {
     let name = source.trim();
     !name.is_empty()
         && !name.eq_ignore_ascii_case("TEMP")

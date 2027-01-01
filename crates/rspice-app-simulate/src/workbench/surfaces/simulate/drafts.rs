@@ -49,13 +49,16 @@ fn refusals_slot() -> Id {
 }
 
 /// The refusals a form states under its fields, by the label each field is
-/// drawn under; which of them a field stated this frame; and the field a
-/// followed finding is about, to be put in view with the keyboard in it.
+/// drawn under; which of them a field stated this frame; the field a
+/// followed finding is about, to be put in view with the keyboard in it; and
+/// the rows that stand for a field under a label of their own, as (row,
+/// field).
 #[derive(Clone, Default)]
 struct FieldRefusals {
     reasons: Vec<(String, String)>,
     stated: Vec<String>,
     focus: Option<String>,
+    renamed: Vec<(String, String)>,
 }
 
 /// Before a form draws, after [`begin_form`]: the refusals to state under
@@ -67,8 +70,8 @@ pub(super) fn refuse_fields(ui: &Ui, reasons: Vec<(String, String)>, focus: Opti
             refusals_slot(),
             FieldRefusals {
                 reasons,
-                stated: Vec::new(),
                 focus,
+                ..FieldRefusals::default()
             },
         );
     });
@@ -76,9 +79,40 @@ pub(super) fn refuse_fields(ui: &Ui, reasons: Vec<(String, String)>, focus: Opti
 
 /// After a form drew: the labels whose field stated its refusal.
 pub(super) fn end_refusals(ui: &Ui) -> Vec<String> {
-    ui.data_mut(|data| data.remove_temp::<FieldRefusals>(refusals_slot()))
-        .map(|refusals| refusals.stated)
-        .unwrap_or_default()
+    let Some(mut refusals) = ui.data_mut(|data| data.remove_temp::<FieldRefusals>(refusals_slot()))
+    else {
+        return Vec::new();
+    };
+    for (row, field) in refusals.renamed {
+        if refusals.stated.contains(&row) {
+            refusals.stated.push(field);
+        }
+    }
+    refusals.stated
+}
+
+/// Before a row labelled `row` draws: it holds what a refusal calls `field`,
+/// whose label follows what the form's other rows choose, so it states that
+/// field's refusal and takes its focus.
+pub(super) fn stand_for(ui: &Ui, row: &str, field: &str) {
+    if row == field {
+        return;
+    }
+    ui.data_mut(|data| {
+        let Some(mut refusals) = data.get_temp::<FieldRefusals>(refusals_slot()) else {
+            return;
+        };
+        for (label, _) in &mut refusals.reasons {
+            if label == field {
+                row.clone_into(label);
+            }
+        }
+        if refusals.focus.as_deref() == Some(field) {
+            refusals.focus = Some(row.to_owned());
+        }
+        refusals.renamed.push((row.to_owned(), field.to_owned()));
+        data.insert_temp(refusals_slot(), refusals);
+    });
 }
 
 /// The refusal of the field labelled `label`, while a form that states
@@ -726,7 +760,7 @@ fn commit_option_edit(
 
 #[cfg(test)]
 mod tests {
-    use super::{field_reason, new_problem, under_field};
+    use super::*;
     use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
     use crate::workbench::simulate::test_host::SimulateTestHost;
     use rspice_simulation_contract::drafts::NoiseDraft;
@@ -822,6 +856,29 @@ mod tests {
                 "{kind:?}: {field}"
             );
         }
+    }
+
+    /// A row whose label follows another row's choice states the refusal of
+    /// the field it stands for, takes its focus, and counts as its row.
+    #[test]
+    fn a_row_under_another_label_states_its_fields_refusal() {
+        use rspice_ui_kit::raster::HeadlessContext as _;
+
+        let ctx = egui::Context::default();
+        let mut stated = None;
+        let mut drawn = Vec::new();
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let refused = ("Source".to_owned(), "choose what to step".to_owned());
+                refuse_fields(ui, vec![refused], Some("Source".to_owned()));
+                stand_for(ui, "Variable", "Source");
+                assert!(take_focus(ui, "Variable"));
+                stated = take_field_refusal(ui, "Variable");
+                drawn = end_refusals(ui);
+            });
+        });
+        assert_eq!(stated.as_deref(), Some("choose what to step"));
+        assert_eq!(drawn, ["Variable", "Source"]);
     }
 
     /// A sweep that ends below its start is refused in the field that says

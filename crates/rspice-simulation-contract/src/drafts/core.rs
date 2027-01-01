@@ -72,6 +72,51 @@ impl TranSetup {
         refused.into_vec()
     }
 
+    /// The transient's times that cannot run, each at its row: those that do
+    /// not read, and those that do not fit each other. A zero step time
+    /// prints at the steps the run takes; only injected noise needs one.
+    #[must_use]
+    pub fn time_refusals(&self) -> Vec<FieldRefusal> {
+        let mut refused = Refusals::default();
+        let stop = refused.value("Stop time", "stop time", &self.stop);
+        let step = refused.value("Step time", "step time", &self.step);
+        let start = refused.value("Start time", "start time", &self.start);
+        let max = self.max_step.trim();
+        let max = (!max.is_empty() && !max.eq_ignore_ascii_case("auto"))
+            .then(|| refused.value("Max step", "max step", max))
+            .flatten();
+        let stop = stop.filter(|stop| {
+            if *stop <= 0.0 {
+                refused.refuse("Stop time", "Stop time must be above 0");
+            }
+            *stop > 0.0
+        });
+        if let Some(start) = start {
+            if start < 0.0 {
+                refused.refuse("Start time", "Start time must not be below 0");
+            } else if stop.is_some_and(|stop| start >= stop) {
+                refused.refuse("Start time", "Start time must be below Stop time");
+            }
+        }
+        for (field, value) in [("Step time", step), ("Max step", max)] {
+            let Some(value) = value else { continue };
+            if value < 0.0 {
+                refused.refuse(field, format!("{field} must not be below 0"));
+            } else if self.noise.enabled && value == 0.0 {
+                refused.refuse(
+                    field,
+                    format!("{field} must be above 0 while the run injects noise"),
+                );
+            } else if self.noise.enabled && stop.is_some_and(|stop| value > stop) {
+                refused.refuse(
+                    field,
+                    format!("{field} must not be above Stop time while the run injects noise"),
+                );
+            }
+        }
+        refused.into_vec()
+    }
+
     /// The noise block's problems, each kept in `refused` at its row.
     fn read_noise(&self, refused: &mut Refusals) {
         if !self.noise.enabled {
@@ -251,52 +296,6 @@ impl Default for DcSetup {
 
 fn default_dc_points() -> String {
     "10".into()
-}
-
-impl DcSetup {
-    pub fn to_config(&self) -> Result<crate::config::DcSweepConfig, String> {
-        use crate::config::{DcAxisMode, DcSweepConfig, DcSweepModes};
-        let parse = |name: &str, text: &str| {
-            crate::spice_value::parse_spice_value_checked(text)
-                .map_err(|error| format!("{name}: {error}"))
-        };
-        let primary = DcAxisMode::from_draft(self.mode, &self.values, &self.points)?;
-        let axis = |mode: &DcAxisMode, start: &str, stop: &str, step: &str| {
-            if let DcAxisMode::List { values } = mode {
-                Ok((values[0], *values.last().unwrap(), 0.0))
-            } else {
-                let step = if matches!(mode, DcAxisMode::Linear) {
-                    parse("step", step)?
-                } else {
-                    0.0
-                };
-                Ok::<_, String>((parse("start", start)?, parse("stop", stop)?, step))
-            }
-        };
-        let (start, stop, step) = axis(&primary, &self.start, &self.stop, &self.step)?;
-        let mut config = DcSweepConfig {
-            source: self.source.trim().into(),
-            start,
-            stop,
-            step,
-            hysteresis: self.hysteresis,
-            modes: DcSweepModes { primary },
-            ..Default::default()
-        };
-        if self.nested {
-            let mode = DcAxisMode::from_draft(self.mode2, &self.values2, &self.points2)?;
-            let (start, stop, step) = axis(&mode, &self.start2, &self.stop2, &self.step2)?;
-            config.outer = vec![crate::config::DcOuterSweep {
-                source: self.source2.trim().into(),
-                start,
-                stop,
-                step,
-                mode,
-            }];
-        }
-        config.validate().map_err(|errors| errors.join("; "))?;
-        Ok(config)
-    }
 }
 
 /// DISTO draft with its own AC sweep and optional second-tone ratio.

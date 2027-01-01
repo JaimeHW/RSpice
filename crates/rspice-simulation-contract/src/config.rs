@@ -17,6 +17,7 @@ pub use ac::{
     AcAnalysisConfig, AcDataAnalysisConfig, AcDataParameterColumn, AcDataTableOptions, AcSweepType,
 };
 pub use dc::DcSweepConfig;
+pub(crate) use dc::sweeps_an_independent_source;
 pub use dc_axis::{DcAxisMode, DcOuterSweep, DcSweepModes};
 pub use frequency_sweep::{FrequencySweep, SensitivitySweepSpec, TfSweepSpec};
 pub use frequency_table::{

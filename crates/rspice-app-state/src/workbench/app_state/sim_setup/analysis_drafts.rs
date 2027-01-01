@@ -1,7 +1,7 @@
 //! What is wrong with one analysis draft, read from the draft itself.
 
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::drafts::{AcSetup, DcSetup, TranSetup};
+use rspice_simulation_contract::drafts::AcSetup;
 use rspice_simulation_contract::field_refusal::{FieldRefusal, Refusals, sweep_point_label};
 
 use super::SimSetupState;
@@ -54,9 +54,9 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
             op.temperature = operating_point_temperature(&op, reference_celsius);
             op.field_refusals()
         }
-        AnalysisDraft::Transient(tran) => transient_refusals(tran),
+        AnalysisDraft::Transient(tran) => tran.time_refusals(),
         AnalysisDraft::Ac(ac) => sweep_refusals(ac, true),
-        AnalysisDraft::DcSweep(dc) => dc_sweep_refusals(dc),
+        AnalysisDraft::DcSweep(dc) => dc.field_refusals(),
         AnalysisDraft::PoleZero(pz) => pz.field_refusals(),
         AnalysisDraft::Sensitivity(sens) => sens.field_refusals(),
         AnalysisDraft::Pss(pss) => pss.field_refusals(),
@@ -93,40 +93,6 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
     }
 }
 
-/// A transient's times, each at its field.
-fn transient_refusals(tran: &TranSetup) -> Vec<FieldRefusal> {
-    let mut refused = Refusals::default();
-    refused.value("Stop time", "stop time", &tran.stop);
-    refused.value("Step time", "step time", &tran.step);
-    refused.value("Start time", "start time", &tran.start);
-    let max = tran.max_step.trim();
-    if !max.is_empty() && !max.eq_ignore_ascii_case("auto") {
-        refused.value("Max step", "max step", max);
-    }
-    refused.into_vec()
-}
-
-/// A DC sweep's source and values, each at its field: the nested sweep's
-/// rows carry the form's " 2".
-fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
-    let mut refused = Refusals::default();
-    if dc.source.trim().is_empty() {
-        refused.refuse("Source", "needs something to sweep");
-    }
-    refused.value("Start", "start", &dc.start);
-    refused.value("Stop", "stop", &dc.stop);
-    refused.value("Step", "step", &dc.step);
-    if dc.nested {
-        if dc.source2.trim().is_empty() {
-            refused.refuse("Source 2", "needs something to step in its second sweep");
-        }
-        refused.value("Start 2", "nested start", &dc.start2);
-        refused.value("Stop 2", "nested stop", &dc.stop2);
-        refused.value("Step 2", "nested step", &dc.step2);
-    }
-    refused.into_vec()
-}
-
 /// A frequency sweep's refusals, each keyed to its field: Start and Stop
 /// that do not read, a point count that is not a whole number above zero,
 /// and, where `ordered`, a Stop below Start.
@@ -155,6 +121,7 @@ fn sweep_refusals(ac: &AcSetup, ordered: bool) -> Vec<FieldRefusal> {
 
 #[cfg(test)]
 mod tests {
+    use rspice_simulation_contract::drafts::TranSetup;
     use rspice_simulation_contract::pac_draft::{PacConfig, PacDialogState};
 
     use super::*;
@@ -240,6 +207,61 @@ mod tests {
         assert_eq!(
             refused.iter().map(|r| r.field).collect::<Vec<_>>(),
             vec![Some("From harmonic")]
+        );
+    }
+
+    /// A transient's times are refused where they do not fit each other, and
+    /// a zero step time only where the run injects noise.
+    #[test]
+    fn a_transients_times_are_checked_against_each_other() {
+        let setup = SimSetupState::new();
+        let times = |stop: &str, step: &str, start: &str, max_step: &str| TranSetup {
+            stop: stop.to_owned(),
+            step: step.to_owned(),
+            start: start.to_owned(),
+            max_step: max_step.to_owned(),
+            ..TranSetup::default()
+        };
+        let refused = |tran: TranSetup| {
+            setup
+                .analysis_draft_refusals(&AnalysisDraft::Transient(tran))
+                .into_iter()
+                .map(|refusal| (refusal.field.unwrap_or_default(), refusal.reason))
+                .collect::<Vec<_>>()
+        };
+        assert!(refused(times("1m", "0", "0", "0")).is_empty());
+        for (tran, field, reason) in [
+            (
+                times("0", "1u", "0", "auto"),
+                "Stop time",
+                "Stop time must be above 0",
+            ),
+            (
+                times("1m", "1u", "2m", "auto"),
+                "Start time",
+                "Start time must be below Stop time",
+            ),
+            (
+                times("1m", "-1u", "0", "auto"),
+                "Step time",
+                "Step time must not be below 0",
+            ),
+            (
+                times("1m", "1u", "0", "-1u"),
+                "Max step",
+                "Max step must not be below 0",
+            ),
+        ] {
+            assert_eq!(refused(tran), [(field, reason.to_owned())]);
+        }
+        let mut noisy = times("1m", "0", "0", "auto");
+        noisy.noise.enabled = true;
+        assert_eq!(
+            refused(noisy),
+            [(
+                "Step time",
+                "Step time must be above 0 while the run injects noise".to_owned()
+            )]
         );
     }
 

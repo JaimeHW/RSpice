@@ -23,8 +23,8 @@ pub enum RequiredField {
 }
 
 impl RequiredField {
-    /// The field with its article, as a sentence names it: "a stop time",
-    /// "an input source".
+    /// The field as a sentence names it after "needs": "a stop time", "an
+    /// input source".
     #[must_use]
     pub const fn named(self) -> &'static str {
         match self {
@@ -32,7 +32,7 @@ impl RequiredField {
             Self::StepTime => "a step time",
             Self::StartTime => "a start time",
             Self::SweepSource => "something to sweep",
-            Self::NestedSweepSource => "something to step in its second sweep",
+            Self::NestedSweepSource => "something for its nested sweep to step",
             Self::InputNode => "an input node",
             Self::InputSource => "an input source",
             Self::OutputNode => "an output node",

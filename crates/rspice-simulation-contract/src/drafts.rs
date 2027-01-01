@@ -2,6 +2,7 @@
 
 mod ac_data;
 mod core;
+mod dc_sweep;
 mod fft;
 mod frequency_sweep;
 mod noise;
@@ -11,6 +12,7 @@ mod transient_cards;
 
 pub use ac_data::{AcDataDraft, AcDataParameterDraft};
 pub use core::{AcSetup, DcSetup, DistoDraft, TranNoise, TranSetup};
+pub use dc_sweep::{NO_NESTED_NAME, NO_SWEPT_NAME};
 pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
 pub use noise::NoiseDraft;
