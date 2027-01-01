@@ -183,8 +183,13 @@ fn wire_end_place(
         .map(|(_, _, place)| place)
 }
 
-/// A tap of one bit ends on the first wire in its path, and stands one grid
-/// step long with an open end where there is none.
+/// How many grid steps from its bus a tap takes the wire in its path. Farther
+/// off, the first wire it meets may be any net of the sheet, and joining it
+/// would short the bit.
+const WIRE_REACH_STEPS: i64 = 4;
+
+/// A tap of one bit ends on the first wire in its path near the bus, and
+/// stands one grid step long with an open end where there is none.
 fn resolve_scalar_target(
     view: &DesignView<'_>,
     hit: &BusHit,
@@ -200,6 +205,7 @@ fn resolve_scalar_target(
         orientation,
         connected,
     };
+    let step = view.document.grid_size.max(1);
     for &orientation in directions {
         // Of the two places, the one with the nearer wire: on the grid, where
         // both are as near.
@@ -211,6 +217,7 @@ fn resolve_scalar_target(
                 let (distance, point) = nearest_wire_in_path(view, source, orientation)?;
                 Some((distance, source, point))
             })
+            .filter(|(distance, ..)| *distance <= WIRE_REACH_STEPS * i64::from(step))
             .min_by_key(|(distance, ..)| *distance);
         let Some((_, source, point)) = nearest else {
             continue;
@@ -226,7 +233,6 @@ fn resolve_scalar_target(
         return Ok(tap(source, point, orientation, true));
     }
 
-    let step = view.document.grid_size.max(1);
     directions
         .iter()
         .find_map(|&orientation| {
@@ -629,6 +635,14 @@ mod tests {
         };
         let candidate = resolve(&document, Point::new(17, 2)).unwrap();
         assert_eq!(candidate.bus_point, Point::new(20, 0));
+        assert_eq!(candidate.connection_point, Point::new(20, 10));
+        assert!(!candidate.connected);
+
+        // A wire across the sheet is another net's, and is not reached for.
+        document
+            .wires
+            .push(Wire::segment(9, Point::new(0, 170), Point::new(40, 170)));
+        let candidate = resolve(&document, Point::new(17, 2)).unwrap();
         assert_eq!(candidate.connection_point, Point::new(20, 10));
         assert!(!candidate.connected);
 
