@@ -1024,7 +1024,13 @@ fn insert_kept_import(state: &mut ResultsParts<'_>, kept: KeptResultImport) -> R
         run.job_id = None;
         run.execution_target = None;
         run.label = format!("Imported · {source_name}");
-        for analysis in analyses {
+        // A file may hold two analyses of one title.
+        let names = rspice_results::analysis_names::numbered(analyses.iter().map(|analysis| {
+            let member = analysis.family_member().map(|member| member.label());
+            (analysis.label.clone(), member)
+        }));
+        for (mut analysis, name) in analyses.into_iter().zip(names) {
+            analysis.label = name;
             run.keep_analysis(analysis);
         }
         let run_sequence = run.id;

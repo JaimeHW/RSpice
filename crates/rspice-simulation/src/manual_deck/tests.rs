@@ -1034,6 +1034,56 @@ fn every_analysis_of_a_stepped_deck_runs_at_each_point() {
     }
 }
 
+/// Two cards of a deck that ask for one analysis are told apart by a number,
+/// which each keeps at every point of a sweep; a card alone keeps its
+/// analysis' own name at every point.
+#[test]
+fn two_cards_of_one_analysis_are_numbered_and_points_of_one_are_not() {
+    let circuit = "loops\n.param r=1k\nE1 eo 0 0 ctrl 2\nVprobe eo x DC 0\nR1 x ctrl {r}\n\
+                   C1 ctrl 0 1n\n";
+    let light = ".stb dec 10 1k 100k probe=vprobe\n";
+    let heavy = ".stb dec 10 1k 10k probe=vprobe\n";
+    let names = |cards: &str| {
+        let queue = build_manual_deck_queue(&format!("{circuit}{cards}.end\n"))
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        crate::execution::prepare_manual_tasks(
+            rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
+            rspice_vocabulary::product::ObjectRevision::INITIAL,
+            queue,
+        )
+        .expect("the deck's tasks are prepared")
+        .iter()
+        .map(|task| {
+            let point = match task.queued_analysis().spec_options.member {
+                Some(FamilyMember::StepPoint { index }) => Some(index),
+                _ => None,
+            };
+            (task.label().to_owned(), point)
+        })
+        .collect::<Vec<_>>()
+    };
+    let named = |name: &str, point| (name.to_owned(), point);
+
+    assert_eq!(
+        names(&format!("{light}{heavy}")),
+        [named("STB 1", None), named("STB 2", None)]
+    );
+    let step = ".step param r list 1k 2k 3k\n";
+    assert_eq!(
+        names(&format!("{step}{light}")),
+        [0, 1, 2].map(|point| named("STB", Some(point)))
+    );
+    let mut both = names(&format!("{step}{light}{heavy}"));
+    both.sort();
+    assert_eq!(
+        both,
+        [0, 1, 2, 3, 4, 5].map(|task| {
+            let name = if task < 3 { "STB 1" } else { "STB 2" };
+            named(name, Some(task % 3))
+        })
+    );
+}
+
 #[test]
 fn manual_deck_rejects_multiple_monte_carlo_commands() {
     let err = build_manual_deck_queue(

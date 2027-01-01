@@ -775,10 +775,19 @@ pub(crate) fn prepare_manual_tasks(
     source_revision: rspice_vocabulary::product::ObjectRevision,
     tasks: Vec<QueuedAnalysis>,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
+    // Two cards of a deck that ask for one analysis are told apart by a
+    // number, and a card keeps one name at every trial or point it solves.
+    let names = rspice_results::analysis_names::numbered(tasks.iter().map(|task| {
+        (
+            task.spec.run_type().display_name(),
+            task.spec_options.member,
+        )
+    }));
     let mut kind_occurrences = std::collections::HashMap::<u8, usize>::new();
     let mut prepared = tasks
         .into_iter()
-        .map(|task| {
+        .zip(names)
+        .map(|(task, label)| {
             let occurrence = kind_occurrences
                 .entry(analysis_kind_tag(&task.spec))
                 .or_default();
@@ -789,7 +798,6 @@ pub(crate) fn prepare_manual_tasks(
                 &task.spec,
                 current_occurrence,
             );
-            let label = task.spec.run_type().display_name();
             PreparedTask::new(instance_id, source_revision, Vec::new(), label, task)
         })
         .collect::<Vec<_>>();

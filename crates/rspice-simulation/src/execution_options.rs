@@ -90,7 +90,7 @@ impl WaveformCompression {
 /// draws what trial `k` of the whole study draws; a point is the sweep's own
 /// coordinate. A study is then one task per member, each with its full
 /// result, rather than one task reduced to a scalar per trial or per point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "member")]
 pub enum FamilyMember {
     /// Trial `index` of the deck's `.MC` study, in the card's own numbering

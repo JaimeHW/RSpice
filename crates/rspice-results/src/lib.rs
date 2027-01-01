@@ -5,6 +5,7 @@
 //! canonical validation; document and calculation consumers can omit it.
 
 pub mod ac_mismatch;
+pub mod analysis_names;
 #[cfg(feature = "engine-evidence")]
 pub mod analysis_payload;
 #[cfg(feature = "engine-evidence")]
