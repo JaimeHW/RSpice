@@ -17,6 +17,21 @@ fn a_prefix_never_stands_alone() {
     assert_eq!(difference_text(0.0, 1.2e-3, "A"), "0.0 mA");
 }
 
+/// A difference smaller than the last digit of its value has digits of its
+/// own, on its side; only one that the rounding of the numbers leaves reads
+/// as none.
+#[test]
+fn a_difference_under_the_last_digit_keeps_its_own() {
+    assert_eq!(
+        difference_text(-3.124e-4, 4.570_312_4, "V"),
+        "\u{2212}312.4 \u{b5}V"
+    );
+    assert_eq!(difference_text(2.0e-4, 4.569_8, "V"), "+200 \u{b5}V");
+    assert_eq!(difference_text(-0.004, 39.996, "dB"), "\u{2212}0.004 dB");
+    assert_eq!(difference_text(-4.0e-16, 3.3, "V"), "\u{2212}0.0 V");
+    assert_eq!(difference_text(-0.0, 3.3, "V"), "\u{2212}0.0 V");
+}
+
 /// A difference from a value in degrees stands against its number, as the
 /// value does: a margin of 5° under 45°, of a quarter degree over 45.12°.
 #[test]

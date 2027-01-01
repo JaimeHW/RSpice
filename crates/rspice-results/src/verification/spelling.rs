@@ -97,6 +97,10 @@ fn with_unit(number: &str, unit: &str) -> String {
     }
 }
 
+/// The share of a value under which a difference from it is the rounding of
+/// the numbers, not a distance.
+const EQUAL_WITHIN: f64 = 1.0e-12;
+
 /// How many significant digits a value is printed with.
 pub(super) const VALUE_DIGITS: usize = 4;
 
@@ -192,7 +196,10 @@ fn last_digit_decade(value: f64) -> i32 {
 /// resolution: rounded to the last digit `of` is printed with, no more
 /// significant digits than a value, prefixed only where `of` is, and signed
 /// either way. A margin of -0.6 dB from 39.40 dB reads `-0.60 dB`, a change
-/// of -0.5 from 12.60 `-0.50`, and 40 µA from 1.160 mA `+40 µA`.
+/// of -0.5 from 12.60 `-0.50`, and 40 µA from 1.160 mA `+40 µA`. A
+/// difference too small for that resolution reads as a value of its own, so
+/// a margin that fails its limit never reads as none: `-312.4 µV` from
+/// 4.570 V.
 #[must_use]
 pub fn difference_text(difference: f64, of: f64, unit: &str) -> String {
     let unit = printed(unit);
@@ -201,10 +208,15 @@ pub fn difference_text(difference: f64, of: f64, unit: &str) -> String {
     if !steps.is_finite() {
         return format_value(difference, unit);
     }
+    // What the rounding of a double leaves of two equal values is none.
+    if steps == 0.0 && difference.abs() > of.abs() * EQUAL_WITHIN {
+        let sign = if difference > 0.0 { "+" } else { "" };
+        return format!("{sign}{}", format_value(difference, unit));
+    }
     if steps == 0.0 {
-        // Nothing at the value's resolution: zero spelled as the value is,
-        // on the side the difference falls. A negative zero is a failure at
-        // the limit itself, and keeps its sign.
+        // No difference: zero spelled as the value is, on the side it falls.
+        // A negative zero is a failure at the limit itself, and keeps its
+        // sign.
         let sign = if difference > 0.0 {
             "+"
         } else if difference.is_sign_negative() {

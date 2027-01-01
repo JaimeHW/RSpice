@@ -504,9 +504,10 @@ fn a_margin_carries_the_resolution_of_its_worst_value() {
         assert_eq!(cell(measurement, Col::Margin), margin, "{measurement}");
     }
 
-    // Under the value's last digit a margin is zero spelled as the value is,
-    // on its side; past four significant digits it rounds as a value does.
-    assert_eq!(difference_text(-0.004, 39.996, "dB"), "\u{2212}0.00 dB");
+    // Under the value's last digit a margin has digits of its own, and none
+    // is zero spelled as the value is; past four significant digits it
+    // rounds as a value does.
+    assert_eq!(difference_text(-0.004, 39.996, "dB"), "\u{2212}0.004 dB");
     assert_eq!(difference_text(0.0, 1.2e-3, "A"), "0.0 mA");
     assert_eq!(difference_text(12.345_6, 0.5, "V"), "+12.35 V");
     assert_eq!(difference_text(-2.4e-9, 1.0e-6, "s"), "\u{2212}2 ns");
