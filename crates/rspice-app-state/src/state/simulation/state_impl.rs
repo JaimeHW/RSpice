@@ -605,8 +605,9 @@ impl SimulationState {
         if self
             .active_run()
             .is_some_and(|run| !run.analyses.is_empty())
+            && !self.settle_on_the_nominal_point()
         {
-            self.settle_on_the_nominal_point();
+            self.sync_selected_analysis_waveforms();
         }
     }
 

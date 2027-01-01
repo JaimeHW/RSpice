@@ -11,7 +11,7 @@
 //! reader shows waits beneath it, to be shown again once the document is
 //! left.
 
-use super::{AnalysisResult, SimulationRun, SimulationState};
+use super::{AnalysisResult, SimulationRun, SimulationRunLifecycle, SimulationState};
 use crate::product::{DatasetId, RunId};
 use rspice_results::provenance::AnalysisResultPvtPoint;
 use std::collections::HashMap;
@@ -247,13 +247,20 @@ impl SimulationState {
             return false;
         };
         let (run_id, analyses) = (run.run_id, run.analyses.len());
+        // The nominal point of a run still going may be solved later.
+        let unpicked = !run.lifecycle.is_terminal()
+            && run.lifecycle != SimulationRunLifecycle::Imported
+            && analyses > 0
+            && !self.view.shown.left_on.contains_key(&run_id);
         let shown = self.view.shown.read == Some(run_id);
-        let analysis = shown
+        let held = shown
             .then_some(self.view.active_analysis_idx)
             .flatten()
-            .filter(|index| *index < analyses)
-            .or_else(|| self.analysis_left_on(run_id));
-        self.show(Some(run_id), analysis);
+            .filter(|index| *index < analyses);
+        self.show(Some(run_id), held.or_else(|| self.analysis_left_on(run_id)));
+        if held.is_none() && unpicked {
+            self.note_unpicked();
+        }
         true
     }
 
@@ -399,10 +406,11 @@ impl SimulationState {
     }
 
     /// Show the run just completed on its nominal point, unless the reader
-    /// picked one of its analyses as it went.
-    pub(super) fn settle_on_the_nominal_point(&mut self) {
+    /// picked one of its analyses as it went. Returns whether that is another
+    /// analysis than the one shown until then.
+    pub fn settle_on_the_nominal_point(&mut self) -> bool {
         let Some(run) = self.view.shown.read else {
-            return;
+            return false;
         };
         let held = self
             .view
@@ -414,8 +422,12 @@ impl SimulationState {
             self.active_run().and_then(first_at_the_nominal_point)
         };
         self.view.shown.unpicked = None;
-        self.view.active_analysis_idx = analysis;
-        self.sync_selected_analysis_waveforms();
+        let moves = self.view.active_analysis_idx != analysis;
+        if moves {
+            self.view.active_analysis_idx = analysis;
+            self.sync_selected_analysis_waveforms();
+        }
+        moves
     }
 
     fn active_analysis_exists(&self, index: usize) -> bool {

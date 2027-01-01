@@ -200,6 +200,33 @@ fn a_finished_run_is_shown_at_its_nominal_point() {
     }
 }
 
+/// A run opened by the reader before it solved its nominal point goes to that
+/// point once it is over, as one shown from its start does.
+#[test]
+fn a_run_opened_as_it_goes_ends_at_its_nominal_point() {
+    let points = [
+        (AnalysisType::DcOp, 125.0, false, None),
+        (AnalysisType::DcOp, 27.0, true, None),
+    ];
+    let (mut state, ids) = history(&[1]);
+    let run = state.start_imported_run().expect("a run starts");
+    run.lifecycle = SimulationRunLifecycle::Running;
+    let (id, sequence) = (run.run_id, run.id);
+    assert!(state.select_run(1));
+    assert_eq!(shown(&state), (Some(ids[0]), Some(0)));
+
+    let mut solved = run_of_points(&points).into_iter();
+    state.retained.runs[0].add_analysis(solved.next().unwrap());
+    assert!(!state.refresh_run_samples(sequence));
+    assert!(state.select_run(0));
+    assert_eq!(shown(&state), (Some(id), Some(0)));
+    state.retained.runs[0].add_analysis(solved.next().unwrap());
+    assert!(state.refresh_run_samples(sequence));
+    assert!(state.settle_on_the_nominal_point());
+    assert_eq!(shown(&state), (Some(id), Some(1)));
+    assert!(!state.settle_on_the_nominal_point());
+}
+
 /// What the drawing reads beside the analysis shown was solved at its point,
 /// then at the nominal one, then anywhere.
 #[test]

@@ -2559,15 +2559,17 @@ impl SimulationController {
         if let Some(run_id) = completed_run_id {
             if model.simulation.retained.run_by_sequence(run_id).is_some() {
                 model.show_ended_run(run_id);
-                // The view already shows what the run's last completion left
-                // it; syncing it again copied every waveform once more.
-                if self.view_current_for.take() != Some(run_id)
-                    && model
-                        .simulation
-                        .active_run()
-                        .is_some_and(|run| run.id == run_id)
-                {
-                    model.simulation.complete_run();
+                let current = self.view_current_for.take() == Some(run_id);
+                let simulation = &mut model.simulation;
+                if simulation.active_run().is_some_and(|run| run.id == run_id) {
+                    // The view may already show what the run's last completion
+                    // left it; syncing it again copied every waveform once
+                    // more. The run goes to its nominal point either way.
+                    if current {
+                        simulation.settle_on_the_nominal_point();
+                    } else {
+                        simulation.complete_run();
+                    }
                 }
                 if !put_back {
                     run_lines::announce_run_end(model, run_id);

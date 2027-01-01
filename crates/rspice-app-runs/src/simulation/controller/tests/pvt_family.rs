@@ -313,7 +313,8 @@ fn each_point_of_an_edited_deck_answers_to_its_earlier_run() {
 
 /// Exactly one point of a run is the nominal one: the point that holds the
 /// value the test uses of each thing its rows vary, wherever that value stands
-/// in its row. The setup marks the same point before the run.
+/// in its row. The setup marks the same point before the run, and the run is
+/// shown at it, though it is not the first one solved.
 #[test]
 fn one_point_of_a_run_is_nominal_and_it_is_the_one_the_setup_marks() {
     use super::super::test_execution::{pvt::run_set_divider, run_generated_batches};
@@ -382,6 +383,10 @@ fn one_point_of_a_run_is_nominal_and_it_is_the_one_the_setup_marks() {
     assert_eq!(nominal.supply_voltage(), Some(1.8));
     assert_eq!(nominal.temperature_celsius(), 85.0);
     assert_eq!(nominal.swept_values()[0].value, "2000");
+    let shown = state.model.simulation.active_analysis();
+    let shown = shown.and_then(|analysis| analysis.provenance.as_ref()?.pvt_point());
+    assert_eq!(shown, Some(nominal));
+    assert_ne!(state.model.simulation.view.active_analysis_idx, Some(0));
 
     let marked = state.model.nominal();
     let points = resolve(&state.model.sim_setup.run_set).expect("the rows make points");
