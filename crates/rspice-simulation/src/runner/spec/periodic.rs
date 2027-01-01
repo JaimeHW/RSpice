@@ -1017,18 +1017,30 @@ fn run_pss_spectrum(
     }
     let fundamental = 1.0 / period;
 
-    let node_names = &periodic.result.node_names;
-    if node_names.is_empty() || node_names.len() != periodic.result.waveforms.len() {
+    let solved = &periodic.result;
+    if solved.node_names.is_empty()
+        || solved.node_names.len() != solved.waveforms.len()
+        || solved.branch_names.len() != solved.branch_waveforms.len()
+    {
         return Err(SimulationError::SolverError(
-            "PSS spectrum source has an incomplete node-waveform basis".to_owned(),
+            "PSS spectrum source has an incomplete waveform basis".to_owned(),
         ));
     }
+    // Every signal the period lists: its nets but ground, then its currents.
+    let listed = solved
+        .listed_waveforms()
+        .into_iter()
+        .filter_map(|(name, waveform, kind)| match kind {
+            rspice_core::analysis::PssColumnKind::Voltage => (name != "0"
+                && !name.eq_ignore_ascii_case("gnd"))
+            .then(|| (name, format!("V({name})"), waveform, "V")),
+            rspice_core::analysis::PssColumnKind::Current => {
+                Some((name, format!("I({name})"), waveform, "A"))
+            }
+        })
+        .collect::<Vec<_>>();
     let points = num_harmonics.saturating_add(1);
-    let signals = node_names
-        .iter()
-        .filter(|name| name.as_str() != "0" && !name.eq_ignore_ascii_case("gnd"))
-        .count();
-    let values = points.saturating_mul(signals.saturating_mul(3).saturating_add(1));
+    let values = points.saturating_mul(listed.len().saturating_mul(3).saturating_add(1));
     if values > context.limits.max_result_values {
         return Err(SimulationError::ResourceLimit {
             resource: rspice_core::ResourceKind::ResultValues.as_str().into(),
@@ -1036,41 +1048,21 @@ fn run_pss_spectrum(
             limit: context.limits.max_result_values,
         });
     }
-    let mut waveforms = HashMap::new();
+    let mut waveforms = HashMap::with_capacity(listed.len());
     let mut frequencies = Vec::new();
-    let mut seen_nodes = HashSet::with_capacity(node_names.len());
-    for (index, (node_name, waveform)) in node_names
-        .iter()
-        .zip(&periodic.result.waveforms)
-        .enumerate()
-    {
+    let mut seen = HashSet::with_capacity(listed.len());
+    for (source, name, waveform, unit) in listed {
         super::ensure_not_aborted(abort)?;
-        let normalized = node_name.trim().to_ascii_lowercase();
-        if normalized.is_empty() || !seen_nodes.insert(normalized) {
+        if source.trim().is_empty() || !seen.insert(name.to_ascii_lowercase()) {
             return Err(SimulationError::SolverError(format!(
-                "PSS spectrum source has an invalid node identity at waveform {}",
-                index + 1
+                "PSS spectrum source lists {name} twice or without a name"
             )));
         }
         if waveform.values.is_empty() || waveform.values.iter().any(|value| !value.is_finite()) {
             return Err(SimulationError::SolverError(format!(
-                "PSS spectrum source node '{}' has an empty or non-finite waveform",
-                node_name
+                "PSS spectrum source signal {name} has an empty or non-finite waveform"
             )));
         }
-        if node_name == "0" || node_name.eq_ignore_ascii_case("gnd") {
-            continue;
-        }
-        // A Verilog-A instance's own unknowns are listed as the period lists
-        // them: a branch the module names as a current, no unknown it never
-        // named.
-        let (name, unit) = match periodic.result.instance_unknown(index) {
-            None => (format!("V({node_name})"), "V"),
-            Some(rspice_core::solver::InstanceUnknown::BranchCurrent) => {
-                (format!("I({node_name})"), "A")
-            }
-            Some(rspice_core::solver::InstanceUnknown::Private) => continue,
-        };
         let harmonics = waveform
             .compute_harmonics_with_abort(&periodic.result.time, fundamental, num_harmonics, abort)
             .map_err(|error| match error {
@@ -1082,8 +1074,7 @@ fn run_pss_spectrum(
             .collect::<Vec<_>>();
         if harmonics.is_empty() {
             return Err(SimulationError::SolverError(format!(
-                "PSS spectrum extraction returned no harmonics for node '{}'",
-                node_name
+                "PSS spectrum extraction returned no harmonics for {name}"
             )));
         }
         if harmonics.iter().any(|(frequency, magnitude, phase)| {
@@ -1095,25 +1086,23 @@ fn run_pss_spectrum(
         }) || harmonics.windows(2).any(|pair| pair[1].0 <= pair[0].0)
         {
             return Err(SimulationError::SolverError(format!(
-                "PSS spectrum extraction returned invalid data for node '{}'",
-                node_name
+                "PSS spectrum extraction returned invalid data for {name}"
             )));
         }
-        let node_frequencies = harmonics
+        let signal_frequencies = harmonics
             .iter()
             .map(|(frequency, _, _)| *frequency)
             .collect::<Vec<_>>();
         if frequencies.is_empty() {
-            frequencies = node_frequencies.clone();
-        } else if node_frequencies.len() != frequencies.len()
-            || node_frequencies
+            frequencies = signal_frequencies.clone();
+        } else if signal_frequencies.len() != frequencies.len()
+            || signal_frequencies
                 .iter()
                 .zip(&frequencies)
                 .any(|(actual, expected)| actual.to_bits() != expected.to_bits())
         {
             return Err(SimulationError::SolverError(format!(
-                "PSS spectrum node '{}' changed the shared harmonic grid",
-                node_name
+                "PSS spectrum signal {name} changed the shared harmonic grid"
             )));
         }
         let mut real = Vec::with_capacity(harmonics.len());
@@ -1126,7 +1115,13 @@ fn run_pss_spectrum(
         if waveforms
             .insert(
                 name.clone(),
-                SampledWaveform::new_complex_in_unit(name, node_frequencies, real, imaginary, unit),
+                SampledWaveform::new_complex_in_unit(
+                    name,
+                    signal_frequencies,
+                    real,
+                    imaginary,
+                    unit,
+                ),
             )
             .is_some()
         {
@@ -1137,7 +1132,7 @@ fn run_pss_spectrum(
     }
     if frequencies.is_empty() || waveforms.is_empty() {
         return Err(SimulationError::SolverError(
-            "PSS spectrum source contains no non-ground node waveforms".to_owned(),
+            "PSS spectrum source lists no signal but ground".to_owned(),
         ));
     }
 

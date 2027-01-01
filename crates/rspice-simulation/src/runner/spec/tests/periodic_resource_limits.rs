@@ -181,6 +181,51 @@ fn pss_spectrum_checks_its_own_point_and_value_footprint() {
     );
 }
 
+/// The spectrum of a period lists its currents beside its voltages: at every
+/// harmonic the source and the inductor carry what the resistor between them
+/// does.
+#[test]
+fn pss_spectrum_lists_the_currents_of_sources_and_inductors() {
+    let deck = "Series RL\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 2\nL1 out 0 0.3u\n.end\n";
+    let dependencies = transferred_pss_dependencies(deck);
+    let result = run_spec_request(
+        &EngineBridge::new(),
+        AnalysisSpec::PssSpectrum { num_harmonics: 3 },
+        Default::default(),
+        deck,
+        None,
+        &dependencies,
+        &NoAbort,
+    )
+    .unwrap();
+    let SimulationResult::Ac { waveforms, .. } = result else {
+        panic!("a spectrum over frequency");
+    };
+    let phasor = |name: &str, unit: &str, harmonic: usize| {
+        let wave = waveforms
+            .values()
+            .find(|wave| wave.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} in {:?}", waveforms.keys()));
+        assert_eq!(wave.y_unit, unit, "{name}");
+        num_complex::Complex64::new(
+            wave.y_values.sample(harmonic).expect("a harmonic"),
+            wave.y_imag.as_ref().expect("a phasor")[harmonic],
+        )
+    };
+    for harmonic in 0..=3 {
+        let resistor = (phasor("V(in)", "V", harmonic) - phasor("V(out)", "V", harmonic)) / 2.0;
+        let inductor = phasor("I(L1)", "A", harmonic);
+        let source = phasor("I(V1)", "A", harmonic);
+        assert!(
+            (inductor - resistor).norm() < 1e-6,
+            "{harmonic}: {inductor}"
+        );
+        assert!((source + resistor).norm() < 1e-6, "{harmonic}: {source}");
+    }
+    let drawn = 1.0 / (2.0f64).hypot(2.0 * std::f64::consts::PI * 0.3);
+    assert!((phasor("I(L1)", "A", 1).norm() - drawn).abs() < 0.01 * drawn);
+}
+
 /// Exercise policy enforcement on a carrier that was already solved and
 /// transferred under a different policy, while callers check its physical oracle.
 pub(super) fn run_consumer_with_limit_checks(
