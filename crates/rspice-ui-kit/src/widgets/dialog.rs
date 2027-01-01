@@ -809,6 +809,23 @@ struct DialogTransactionState {
     detail: String,
 }
 
+/// An action at the footer's leading edge.
+struct Leading<'a> {
+    label: String,
+    enabled: bool,
+    /// Why it is greyed, where that is said.
+    refusal: Option<String>,
+    pressed: &'a mut bool,
+}
+
+impl Leading<'_> {
+    fn button(&self) -> crate::widgets::Button<'_> {
+        crate::widgets::Button::new(&self.label)
+            .enabled(self.enabled)
+            .unavailable(self.refusal.as_deref())
+    }
+}
+
 /// Declarative description of one modal frame.
 pub struct Dialog<'a> {
     title: String,
@@ -831,7 +848,7 @@ pub struct Dialog<'a> {
     secondary_leading: bool,
     ghost: Option<String>,
     ghost_enabled: bool,
-    leading: Vec<(String, bool, &'a mut bool)>,
+    leading: Vec<Leading<'a>>,
     hint: Option<String>,
     hint_tone: DialogHintTone,
     hint_followed: Option<&'a mut bool>,
@@ -1051,7 +1068,21 @@ impl<'a> Dialog<'a> {
         enabled: bool,
         pressed: &'a mut bool,
     ) -> Self {
-        self.leading.push((label.into(), enabled, pressed));
+        self.leading.push(Leading {
+            label: label.into(),
+            enabled,
+            refusal: None,
+            pressed,
+        });
+        self
+    }
+
+    /// Grey the leading action added last for `reason`, when there is one,
+    /// and say it where the pointer rests on the button.
+    pub fn leading_unavailable<S: Into<String>>(mut self, reason: Option<S>) -> Self {
+        if let Some(last) = self.leading.last_mut() {
+            last.refusal = reason.map(Into::into);
+        }
         self
     }
 
@@ -1521,9 +1552,9 @@ impl<'a> Dialog<'a> {
                 rendered_focus.secondary = footer.secondary_id;
                 rendered_focus.ghost = footer.ghost_id;
                 if let Some(index) = footer.leading_pressed
-                    && let Some((.., pressed)) = self.leading.get_mut(index)
+                    && let Some(leading) = self.leading.get_mut(index)
                 {
-                    **pressed = true;
+                    *leading.pressed = true;
                 }
                 match footer.choice {
                     DialogChoice::None => {}
@@ -1875,7 +1906,7 @@ impl<'a> Dialog<'a> {
     fn actions_width(&self) -> f32 {
         let button_width = |label: &str| label.chars().count() as f32 * 6.4 + 20.0;
         let mut required = button_width(&self.primary);
-        let leading = self.leading.iter().map(|(label, ..)| label.as_str());
+        let leading = self.leading.iter().map(|leading| leading.label.as_str());
         for label in [
             self.secondary.as_deref(),
             self.ghost.as_deref(),
@@ -2272,9 +2303,8 @@ impl<'a> Dialog<'a> {
                             choice = DialogChoice::Secondary;
                         }
                     }
-                    for (index, (label, enabled, _)) in self.leading.iter().enumerate() {
-                        let button = crate::widgets::Button::new(label)
-                            .enabled(*enabled)
+                    for (index, leading) in self.leading.iter().enumerate() {
+                        let button = (leading.button())
                             .min_width(action_width)
                             .max_width(action_width)
                             .min_height(action_height)
@@ -2305,9 +2335,8 @@ impl<'a> Dialog<'a> {
                 let middle = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(row, middle, |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    for (index, (label, enabled, _)) in self.leading.iter().enumerate() {
-                        let button = crate::widgets::Button::new(label).enabled(*enabled);
-                        if button.show(ui).clicked() {
+                    for (index, leading) in self.leading.iter().enumerate() {
+                        if leading.button().show(ui).clicked() {
                             leading_pressed = Some(index);
                         }
                     }

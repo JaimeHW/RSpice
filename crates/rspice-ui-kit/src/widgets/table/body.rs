@@ -1537,10 +1537,24 @@ impl DataTable<'_> {
         let hint = egui::RichText::new(self.editing_hint.unwrap_or_default())
             .font(font.clone())
             .color(Tokens::get(ui.ctx()).color.text_faint);
+        let mut edit = egui::TextEdit::singleline(editor.text);
+        if self.edits_as_read {
+            // Selected words keep the cell's ink too. The field's frame takes
+            // its colour from the same place, so it is given here.
+            let ink = Tokens::get(ui.ctx()).color.text;
+            let visuals = place.visuals_mut();
+            visuals.selection.stroke.color = ink;
+            let idle = visuals.widgets.inactive;
+            let frame = egui::Frame::new()
+                .fill(visuals.text_edit_bg_color())
+                .stroke(idle.bg_stroke)
+                .corner_radius(idle.corner_radius)
+                .inner_margin(egui::Margin::symmetric(6, 1));
+            edit = edit.text_color(ink).frame(frame);
+        }
         let response = place.put(
             field,
-            egui::TextEdit::singleline(editor.text)
-                .id(id)
+            edit.id(id)
                 .hint_text(hint)
                 .font(font)
                 .horizontal_align(match column.align {
