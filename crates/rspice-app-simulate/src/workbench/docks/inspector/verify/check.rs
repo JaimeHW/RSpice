@@ -17,7 +17,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{card_well, property_row};
 use crate::workbench::state::VerificationSessionState;
 use crate::workbench::surfaces::verify::checks::{
-    selected_check, severity_task, soa_parameter_display, status_word,
+    selected_check, severity_task, soa_parameter_display, solved_deck, status_word,
 };
 
 /// A value in engineering notation with its unit, as the table states it.
@@ -186,7 +186,7 @@ fn assertion_card(ui: &mut Ui, model: &Model, row: &CheckRow, assertion: &Assert
                 report.name == assertion.name && report.instance == assertion.instance
             })
         });
-    if let Some(card) = report.and_then(|report| card_text(model, &report.origin)) {
+    if let Some(card) = report.and_then(|report| card_text(model, row.analysis, &report.origin)) {
         card_well(ui, Ok(&card), 0.0);
     }
     property_row(ui, "Checks", &assertion.target);
@@ -256,19 +256,20 @@ fn stretch(analysis: AssertAnalysis, violation: &rspice_core::analysis::AssertVi
     }
 }
 
-/// The `.ASSERT` card as the deck the run executed wrote it, with its
-/// continuation lines; `None` when the card is in an included file or the
+/// The `.ASSERT` card as the deck `analysis` was solved from wrote it, with
+/// its continuation lines; `None` when the card is in an included file or the
 /// deck was not kept.
 fn card_text(
     model: &Model,
+    analysis: usize,
     origin: &rspice_core::netlist::NetlistSourceLocation,
 ) -> Option<String> {
     if origin.path.is_some() || origin.line == 0 {
         return None;
     }
-    let run = model.simulation.active_run()?;
-    let deck = model.simulation.retained.executed_decks.get(run.id)?;
-    let mut lines = deck.point(0)?.deck.lines().skip(origin.line - 1);
+    let (run, point) = solved_deck(model, analysis)?;
+    let deck = model.simulation.retained.executed_decks.get(run)?;
+    let mut lines = deck.points[point].deck.lines().skip(origin.line - 1);
     let mut card = lines.next()?.trim().to_owned();
     for line in lines {
         let Some(continued) = line.trim_start().strip_prefix('+') else {

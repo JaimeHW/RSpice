@@ -229,6 +229,51 @@ fn each_corner_of_a_run_answers_to_the_same_corner_of_an_earlier_run() {
     }
 }
 
+/// Each corner's result leads to the deck that corner was solved from.
+#[test]
+fn a_corners_result_names_the_deck_it_was_solved_from() {
+    use super::super::test_execution::{pvt::run_set_divider, run_generated_batches};
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let state = run_generated_batches(
+        run_set_divider(
+            AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+            &["-40", "27", "125"],
+        ),
+        1,
+    );
+    let simulation = &state.model.simulation;
+    let run = simulation.active_run().expect("the run is kept");
+    let deck = simulation
+        .retained
+        .executed_decks
+        .get(run.id)
+        .expect("and its decks");
+    let corners = run
+        .analyses
+        .iter()
+        .filter(|analysis| analysis.dc_op.is_some())
+        .filter_map(|analysis| analysis.provenance.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(corners.len(), 6);
+    let mut found = std::collections::BTreeSet::new();
+    for corner in corners {
+        let at = deck
+            .point_solved_by(Some(corner.source_instance_id()))
+            .expect("the corner's own deck");
+        found.insert(at);
+        let point = corner.pvt_point().expect("a corner states its conditions");
+        let conditions = format!(
+            "{} V \u{b7} {} \u{b0}C",
+            point.supply_voltage().expect("its supply"),
+            point.temperature_celsius()
+        );
+        let label = &deck.points[at].label;
+        assert!(label.ends_with(&conditions), "{conditions}: {label}");
+    }
+    assert_eq!(found.len(), 6, "no two corners share a place");
+}
+
 /// An edit gives every analysis of a deck another identity; the edited deck
 /// still answers to its earlier run, point by point.
 #[test]

@@ -87,6 +87,9 @@ pub struct ProjectExecutedDeck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectExecutedDeckPoint {
     pub label: String,
+    /// The task that solved the deck, which its result names as its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<AnalysisInstanceId>,
     /// The text the deck is made of, by its index in
     /// [`ProjectExecutedDecks::texts`].
     pub text: usize,
@@ -154,6 +157,7 @@ impl ProjectExecutedDecks {
                 .iter()
                 .map(|point| ProjectExecutedDeckPoint {
                     label: point.label.clone(),
+                    task: point.task,
                     text: place(point.deck.unchanged()),
                     changes: point.deck.changes().to_vec(),
                 })
@@ -215,7 +219,8 @@ impl ProjectExecutedDecks {
                             point.label.clone(),
                             point.deck(deck.run_id, &self.texts)?,
                             model_sources[point.text].clone(),
-                        ))
+                        )
+                        .solved_by(point.task))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 Ok(rspice_results::executed_deck::ExecutedDeck {

@@ -266,17 +266,74 @@ fn a_row_menu_leads_to_where_the_check_is() {
     );
     assert_eq!(soa[1].0, "Open in Results");
     let assertion = labels(|check| matches!(check, Check::Assertion(_)));
-    assert_eq!(assertion[0], ("Show in deck", Leave::Deck, None));
+    assert!(matches!(
+        assertion[0],
+        ("Show in deck", Leave::Deck(_), None)
+    ));
     let record = labels(|check| matches!(check, Check::Hdl { .. }));
-    assert_eq!(record[0], ("Show in deck", Leave::Deck, None));
+    assert!(matches!(record[0], ("Show in deck", Leave::Deck(_), None)));
+}
 
-    show_in_deck(&mut harness.cx()).expect("the run is there to open");
+/// Show in deck opens the deck of the corner the check was made at, and is
+/// refused, with the reason, only once that deck is not kept.
+#[test]
+fn show_in_deck_opens_the_deck_the_check_was_made_on() {
+    use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+    use crate::state::{AnalysisResultProvenance, ExecutedDeck, ExecutedDeckPoint};
+
+    let mut harness = checked_run();
+    let corners = [(); 3].map(|()| AnalysisInstanceId::new());
+    let provenance = AnalysisResultProvenance::new(
+        corners[1],
+        ObjectRevision::INITIAL,
+        ContentDigest::from_bytes([7; 32]),
+        Vec::new(),
+    )
+    .expect("a result's provenance");
+    let run = harness
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .next()
+        .expect("the fixture's run")
+        .id;
+    harness
+        .model
+        .simulation
+        .retained
+        .run_by_sequence_mut(run)
+        .expect("the fixture's run")
+        .analyses[0]
+        .provenance = Some(provenance);
+
+    let refusal = show_in_deck(&mut harness.cx(), 0).expect_err("no deck is kept yet");
+    assert!(refusal.contains("cannot be opened"), "{refusal}");
+
+    harness
+        .model
+        .simulation
+        .retained
+        .executed_decks
+        .retain(ExecutedDeck {
+            run_id: run,
+            points: corners
+                .iter()
+                .enumerate()
+                .map(|(at, task)| {
+                    ExecutedDeckPoint::new(format!("corner {at}"), "deck\n.end\n", Vec::new())
+                        .solved_by(Some(*task))
+                })
+                .collect(),
+        });
+    show_in_deck(&mut harness.cx(), 0).expect("the corner's deck is kept");
     let request = harness
         .wb
         .outbox
         .take::<RevealExecutedDeck>()
         .expect("the deck is asked for");
-    assert_eq!(request.seq, 3);
+    assert_eq!((request.seq, request.point), (run, 1));
 }
 
 #[test]

@@ -40,8 +40,9 @@ const REMOVE_RULE: &str = "Remove rule";
 enum Leave {
     /// The device, selected on the schematic.
     Schematic(String),
-    /// The deck the run executed.
-    Deck,
+    /// The deck the check's analysis was solved from, by the check's position
+    /// in the run's checks.
+    Deck(usize),
     /// The check's evidence in Results, by its position in the run's checks.
     Results(usize),
 }
@@ -161,11 +162,13 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .double_clicked
         .map(|cell| Leave::Results(order.rows[cell.row]));
     // Show in deck is greyed, with the reason its press gives, while the
-    // deck the run executed cannot be opened.
-    let deck_refusal = show_in_deck_refusal(cx.model, cx.wb.messages());
+    // deck the check's analysis was solved from cannot be opened.
+    let absent = absent_deck(cx.model, cx.wb.messages());
     let menu = |row: usize| {
         order.rows.get(row).map_or_else(Vec::new, |index| {
-            menu_for(&checks.rows[*index], *index, deck_refusal.as_deref())
+            let row = &checks.rows[*index];
+            let kept = solved_deck(cx.model, row.analysis).is_some();
+            menu_for(row, *index, (!kept).then_some(absent.as_str()))
         })
     };
     if let Some((row, choice)) = row_menu_refusing(ui, "verify.checks", response.context_menu, menu)
@@ -175,7 +178,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(leave) = leave {
         let result = match leave {
             Leave::Schematic(device) => cross_probe_soa_device(cx, &device),
-            Leave::Deck => show_in_deck(cx),
+            Leave::Deck(index) => show_in_deck(cx, index),
             Leave::Results(index) => open_in_results(cx, index),
         };
         record_action(&mut cx.state.verification, result);
@@ -625,7 +628,7 @@ fn row_cells(checks: &Checks, row: &CheckRow, several_points: bool) -> Vec<Cell>
 
 /// What a row's context menu offers, in order: the place the check is, then
 /// its evidence in Results. Show in deck is refused for `deck_refusal` while
-/// the deck the run executed cannot be opened.
+/// the deck the check's analysis was solved from cannot be opened.
 fn menu_for<'a>(
     row: &CheckRow,
     index: usize,
@@ -638,36 +641,45 @@ fn menu_for<'a>(
             None,
         ),
         Check::Assertion(_) | Check::Hdl { .. } | Check::Finish(_) => {
-            ("Show in deck", Leave::Deck, deck_refusal)
+            ("Show in deck", Leave::Deck(index), deck_refusal)
         }
     };
     vec![place, ("Open in Results", Leave::Results(index), None)]
 }
 
-/// Why Show in deck cannot open the deck the run executed, in the words its
-/// press says it in: there is no run, or the run's deck is no longer kept.
-fn show_in_deck_refusal(
+/// The run Verify reads and the place among its decks of the one analysis
+/// `analysis` was solved from, a corner's or a trial's own; `None` once that
+/// deck is no longer kept.
+pub(crate) fn solved_deck(
+    model: &crate::workbench::app_state::Model,
+    analysis: usize,
+) -> Option<(u64, usize)> {
+    let run = verification_run(model)?;
+    let task = run
+        .analyses
+        .get(analysis)?
+        .provenance
+        .as_ref()
+        .map(|provenance| provenance.source_instance_id());
+    let deck = model.simulation.retained.executed_decks.get(run.id)?;
+    Some((run.id, deck.point_solved_by(task)?))
+}
+
+/// What Show in deck says while the deck it would open is not kept.
+fn absent_deck(
     model: &crate::workbench::app_state::Model,
     messages: crate::workbench::localization::MessageCatalog,
-) -> Option<String> {
+) -> String {
     let Some(run) = verification_run(model) else {
-        return Some("There is no run to read.".to_owned());
+        return "There is no run to read.".to_owned();
     };
-    let kept = model
-        .simulation
-        .retained
-        .executed_decks
-        .get(run.id)
-        .is_some_and(|deck| deck.point(0).is_some());
-    (!kept).then(|| {
-        messages.format(
-            crate::workbench::localization::MessageId::NetlistRunSourceUnavailable,
-            &[
-                ("id", &run.id.to_string()),
-                ("reason", crate::state::absent_deck_reason()),
-            ],
-        )
-    })
+    messages.format(
+        crate::workbench::localization::MessageId::NetlistRunSourceUnavailable,
+        &[
+            ("id", &run.id.to_string()),
+            ("reason", crate::state::absent_deck_reason()),
+        ],
+    )
 }
 
 /// The context menu of a table row: opened at the place the reader asked for
@@ -720,13 +732,19 @@ pub(super) fn row_menu_refusing<'a, T>(
     action_menu(ui, id, position, request.is_some(), &actions).map(|choice| (row, choice))
 }
 
-/// Open the deck the run executed, at the source the engine read.
-fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
-    let run = verification_run(cx.model).ok_or("There is no run to read.")?;
-    cx.wb.outbox.push(RevealExecutedDeck {
-        seq: run.id,
-        point: 0,
-    });
+/// Open the deck the analysis of check `index` was solved from, as the engine
+/// read it.
+fn show_in_deck(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(), String> {
+    let row = cx
+        .model
+        .simulation
+        .verification_checks()
+        .rows
+        .get(index)
+        .ok_or("That check is no longer in the run.")?;
+    let (seq, point) = solved_deck(cx.model, row.analysis)
+        .ok_or_else(|| absent_deck(cx.model, cx.wb.messages()))?;
+    cx.wb.outbox.push(RevealExecutedDeck { seq, point });
     Ok(())
 }
 

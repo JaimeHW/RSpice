@@ -1090,6 +1090,7 @@ impl SimulationController {
                                 task.deck().clone(),
                                 task.sealed_model_sources().to_vec(),
                             )
+                            .solved_by(Some(task.instance_id()))
                         })
                         .collect(),
                 });

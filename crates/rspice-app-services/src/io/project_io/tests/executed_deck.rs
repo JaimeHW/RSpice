@@ -24,6 +24,7 @@ fn point(label: &str, deck: &std::sync::Arc<str>) -> ExecutedDeckPoint {
         std::sync::Arc::clone(deck),
         sealed_model_sources(deck),
     )
+    .solved_by(Some(AnalysisInstanceId::new()))
 }
 
 /// One sealed plan run, with an id the executed-deck archive can key on.
@@ -259,6 +260,7 @@ fn more_retained_decks_than_a_session_could_hold_fails_closed_on_load() {
             run_id: sequence,
             points: vec![ProjectExecutedDeckPoint {
                 label: "TT 27C".to_owned(),
+                task: None,
                 text: sequence as usize - 1,
                 changes: Vec::new(),
             }],

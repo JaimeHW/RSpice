@@ -8,7 +8,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::deck_text::DeckText;
-use rspice_vocabulary::product::ContentDigest;
+use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -45,6 +45,8 @@ pub const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 pub struct ExecutedDeckPoint {
     /// The task label the run dispatched this point under.
     pub label: String,
+    /// The task that solved this point, which its result names as its source.
+    pub task: Option<AnalysisInstanceId>,
     /// The deck the engine was given: the text it shares with the run's other
     /// points, and what it changes of it. [`DeckText::text`] writes it out as
     /// the engine read it.
@@ -66,9 +68,16 @@ impl ExecutedDeckPoint {
     ) -> Self {
         Self {
             label: label.into(),
+            task: None,
             deck: deck.into(),
             model_sources,
         }
+    }
+
+    /// This point as `task` solved it.
+    #[must_use]
+    pub fn solved_by(self, task: Option<AnalysisInstanceId>) -> Self {
+        Self { task, ..self }
     }
 }
 
@@ -109,6 +118,18 @@ impl ExecutedDeck {
     /// The point at an index, or the first one when there is no choice to make.
     pub fn point(&self, index: usize) -> Option<&ExecutedDeckPoint> {
         self.points.get(index).or_else(|| self.points.first())
+    }
+
+    /// Where among the points the one `task` solved is. The one point of a
+    /// run that has no other answers whatever task is asked for.
+    #[must_use]
+    pub fn point_solved_by(&self, task: Option<AnalysisInstanceId>) -> Option<usize> {
+        task.and_then(|task| {
+            self.points
+                .iter()
+                .position(|point| point.task == Some(task))
+        })
+        .or((self.points.len() == 1).then_some(0))
     }
 
     /// Every model source any point of this run was given, once each.
