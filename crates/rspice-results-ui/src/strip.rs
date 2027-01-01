@@ -219,6 +219,8 @@ pub enum LegendGlyph {
     /// A short line, for a curve.
     #[default]
     Line,
+    /// Two dashes, for a curve drawn dashed.
+    Dashed,
     /// A diagonal cross, for points drawn as crosses.
     Cross,
     /// An open circle, for points drawn as rings.
@@ -253,6 +255,13 @@ impl LegendGlyph {
         match self {
             Self::Line => {
                 painter.rect_filled(Rect::from_center_size(center, vec2(14.0, 3.0)), 1.0, color);
+            }
+            Self::Dashed => {
+                for side in [-1.0, 1.0] {
+                    let dash =
+                        Rect::from_center_size(center + vec2(side * 4.5, 0.0), vec2(5.0, 3.0));
+                    painter.rect_filled(dash, 1.0, color);
+                }
             }
             Self::Cross => {
                 painter.line_segment([center + vec2(-ARM, -ARM), center + vec2(ARM, ARM)], stroke);

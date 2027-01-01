@@ -269,7 +269,7 @@ pub fn show(
             name: MIRROR_LABEL,
             color: c.traces[0],
             on: true,
-            glyph: strip::LegendGlyph::Line,
+            glyph: strip::LegendGlyph::Dashed,
         },
     ];
     let points = format!("{} points", grouped_count(point_count));
