@@ -2208,10 +2208,10 @@ fn sweep_endpoint(value: f64, unit: &str) -> String {
 /// per row so no row needs a repeated kind chip.
 pub fn result_quantity_kind_label(name: &str, unit: &str) -> &'static str {
     if crate::workbench::documents::result_document::browser_signal_is_current(name) {
-        return if unit == "°" {
-            "Current phase"
-        } else {
-            "Current"
+        return match unit {
+            "°" => "Current phase",
+            "1" | "ratio" | "%" => "Ratio",
+            _ => "Current",
         };
     }
     match unit {
@@ -2219,7 +2219,7 @@ pub fn result_quantity_kind_label(name: &str, unit: &str) -> &'static str {
         "°" => "Phase",
         "W" => "Power",
         "dB" => "Magnitude",
-        "1" => "Ratio",
+        "1" | "ratio" | "%" => "Ratio",
         "A" => "Current",
         "V^2/Hz" => "Noise PSD",
         _ => "Quantity",

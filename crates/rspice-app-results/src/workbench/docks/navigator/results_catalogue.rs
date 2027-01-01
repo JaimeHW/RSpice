@@ -278,7 +278,7 @@ impl SignalListing {
                         let name = catalogue.name(index);
                         let unit = catalogue.unit(index);
                         let kind =
-                            SignalKind::of_waveform(name, result_quantity_kind_label(name, unit));
+                            SignalKind::listed_with(name, result_quantity_kind_label(name, unit));
                         (
                             group.of_signal(unit, catalogue.samples(index), kind),
                             split_hierarchy(name).leaf,

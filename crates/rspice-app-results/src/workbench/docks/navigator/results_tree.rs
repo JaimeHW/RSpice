@@ -7,14 +7,29 @@ use rspice_vocabulary::natural_order::natural_cmp;
 /// The order the browser lists two signal names in: by name, numbers
 /// counted, except that one quantity's members of a nested DC sweep read in
 /// the order the sweep stepped them, point 10 after point 9, whatever values
-/// their sources held.
+/// their sources held. A complex signal's phase follows its magnitude.
 pub(super) fn signal_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
     use rspice_results::dc_sweep::DcSweepEvidence;
     let key = |name| DcSweepEvidence::split_member_point(name).unwrap_or((name, 0));
     let ((left_label, left_point), (right_label, right_point)) = (key(left), key(right));
-    natural_cmp(left_label, right_label)
+    let ((left_signal, left_phase), (right_signal, right_phase)) =
+        (complex_part(left_label), complex_part(right_label));
+    natural_cmp(left_signal, right_signal)
         .then(left_point.cmp(&right_point))
+        .then(left_phase.cmp(&right_phase))
         .then_with(|| natural_cmp(left, right))
+}
+
+/// The signal a stored magnitude or phase is a part of, and whether it is the
+/// phase: `V(out)` for `|V(out)|` and for `phase(V(out))`. Any other name is
+/// the signal's own.
+fn complex_part(name: &str) -> (&str, bool) {
+    let inside = |before: &str, after: &str| name.strip_prefix(before)?.strip_suffix(after);
+    if let Some(signal) = inside("phase(", ")") {
+        (signal, true)
+    } else {
+        (inside("|", "|").unwrap_or(name), false)
+    }
 }
 
 /// What the browser's query asks for.
@@ -235,6 +250,25 @@ fn access_function(name: &str) -> Option<(&str, &str)> {
     .then_some((function, inner))
 }
 
+/// Whether the bracket opened before `operand` is the one closed after it:
+/// it is not in `out)*I(R1`, what `V(out)*I(R1)` holds between its first
+/// bracket and its last.
+fn closes_last(operand: &str) -> bool {
+    let mut depth = 0_usize;
+    operand.chars().all(|character| match character {
+        '(' => {
+            depth += 1;
+            true
+        }
+        ')' if depth == 0 => false,
+        ')' => {
+            depth -= 1;
+            true
+        }
+        _ => true,
+    })
+}
+
 /// A signal's place in the design: the instances that own it, outermost
 /// first, and the name it has inside the innermost of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,13 +425,27 @@ impl SignalKind {
         }
         match kind_label {
             "Voltage" => Self::Voltage,
-            "Current" | "Current phase" => Self::Current,
-            "Phase" => Self::Other("°"),
+            "Current" => Self::Current,
+            "Phase" | "Current phase" => Self::Other("°"),
             "Power" => Self::Other("P"),
             "Magnitude" => Self::Other("dB"),
             "Ratio" => Self::Other("÷"),
             "Noise PSD" => Self::Other("N"),
             _ => Self::Other("~"),
+        }
+    }
+
+    /// The kind a waveform lists among: the phase of a signal, or its
+    /// distortion, stands with the voltage or the current it is of. A name
+    /// that is more than one signal, `V(out)*I(R1)`, lists by its own kind.
+    pub(super) fn listed_with(name: &str, kind_label: &str) -> Self {
+        let signal = complex_part(name).0;
+        let signal =
+            rspice_results::harmonic_spectrum::distortion::quantity_of(signal).unwrap_or(signal);
+        match access_function(signal) {
+            Some(("V" | "v", operand)) if closes_last(operand) => Self::Voltage,
+            Some(("I" | "i", operand)) if closes_last(operand) => Self::Current,
+            _ => Self::of_waveform(name, kind_label),
         }
     }
 

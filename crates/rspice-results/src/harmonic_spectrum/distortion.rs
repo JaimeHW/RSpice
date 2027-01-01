@@ -20,6 +20,19 @@ pub fn product_ratio(product: Complex64, fundamental: Complex64) -> Complex64 {
     }
 }
 
+/// The name of a distortion curve without the product it ends in: `V(out)`
+/// for `V(out) F1`, `V(out) 2f1` and `V(out) 2f1/F1`. Any other name is
+/// whole.
+#[must_use]
+pub fn without_product(name: &str) -> &str {
+    name.rsplit_once(' ')
+        .filter(|(_, product)| {
+            let product = product.strip_suffix("/F1").unwrap_or(product);
+            product == "F1" || super::distortion_product(product).is_some()
+        })
+        .map_or(name, |(quantity, _)| quantity)
+}
+
 /// The total harmonic distortion, in percent, of the second and third
 /// harmonics' ratios: NaN where one of them has no value.
 #[must_use]

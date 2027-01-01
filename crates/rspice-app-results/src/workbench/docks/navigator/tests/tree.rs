@@ -289,3 +289,22 @@ fn every_row_states_its_kind() {
     );
     assert_eq!(SignalKind::Bus.label(), "Digital bus");
 }
+
+/// A part of one signal lists with that signal; a name of several lists by
+/// its own kind.
+#[test]
+fn a_part_of_a_signal_lists_with_the_signal() {
+    for (name, label, kind) in [
+        ("V(out)*I(R1)", "Power", SignalKind::Other("P")),
+        ("V(out)/V(in)", "Ratio", SignalKind::Other("÷")),
+        ("|V(out) 2f1/F1|", "Ratio", SignalKind::Voltage),
+        ("I(V1) THD", "Ratio", SignalKind::Current),
+        ("phase(I(V1))", "Current phase", SignalKind::Current),
+    ] {
+        assert_eq!(SignalKind::listed_with(name, label), kind, "{name}");
+    }
+    assert_eq!(
+        SignalKind::of_waveform("phase(I(V1))", "Current phase").glyph(),
+        "°"
+    );
+}
