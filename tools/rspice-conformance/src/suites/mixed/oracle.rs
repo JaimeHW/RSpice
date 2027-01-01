@@ -340,7 +340,10 @@ pub fn parse(text: &str) -> Result<Reference, String> {
             continue;
         }
         if line == "# end-analysis" {
-            let (label, _, table) = current.take().ok_or("terminator without a section")?;
+            let (label, columns, table) = current.take().ok_or("terminator without a section")?;
+            if columns.is_empty() || (table.axis.is_empty() && table.axis_name != "root") {
+                return Err(format!("empty reference section {label}"));
+            }
             if sections.insert(label.clone(), table).is_some() {
                 return Err(format!("duplicate section {label}"));
             }
@@ -356,8 +359,27 @@ pub fn parse(text: &str) -> Result<Reference, String> {
             }
             Some((_, columns, table)) if columns.is_empty() => {
                 *columns = line.split_whitespace().map(str::to_owned).collect();
-                if columns.len() < 2 || columns[0] != "Index" {
+                if columns.len() < 3 || columns[0] != "Index" {
                     return Err(format!("bad table header {line:?}"));
+                }
+                let mut names = std::collections::BTreeSet::new();
+                let mut series = columns[2..].iter();
+                while let Some(name) = series.next() {
+                    let base = if let Some(base) = name.strip_suffix(".re") {
+                        if base.is_empty()
+                            || series.next().and_then(|n| n.strip_suffix(".im")) != Some(base)
+                        {
+                            return Err(format!("unpaired complex column {name}"));
+                        }
+                        base
+                    } else if name.ends_with(".im") {
+                        return Err(format!("unexpected imaginary column {name}"));
+                    } else {
+                        name.as_str()
+                    };
+                    if !names.insert(base) {
+                        return Err(format!("duplicate reference vector {base}"));
+                    }
                 }
                 table.axis_name = columns[1].clone();
             }
@@ -368,6 +390,13 @@ pub fn parse(text: &str) -> Result<Reference, String> {
                         "row has {} fields, header {}",
                         fields.len(),
                         columns.len()
+                    ));
+                }
+                if fields[0].parse::<usize>() != Ok(table.axis.len()) {
+                    return Err(format!(
+                        "expected row {}, got {}",
+                        table.axis.len(),
+                        fields[0]
                     ));
                 }
                 let values = fields[1..]
@@ -610,6 +639,24 @@ pub fn discover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_reference_columns_and_missing_rows_are_rejected() {
+        for table in [
+            "Index frequency a.re\n0 1 2",
+            "Index frequency a.re b.im\n0 1 2 3",
+            "Index frequency a.im\n0 1 2",
+            "Index frequency a a\n0 1 2 3",
+            "Index frequency a a.re a.im\n0 1 2 3 4",
+            "Index frequency a.re a.im",
+            "Index frequency a.re a.im\n0 1 2 3\n2 4 5 6",
+            "Index frequency a.re a.im\n0 1 2 3\n0 4 5 6",
+        ] {
+            let text =
+                format!("# RSPICE-NGSPICE-ORACLE 2\n# analysis: ac\n{table}\n# end-analysis\n");
+            assert!(parse(&text).is_err(), "{table}");
+        }
+    }
 
     #[test]
     fn reference_round_trips_real_complex_and_scalar_sections() {
