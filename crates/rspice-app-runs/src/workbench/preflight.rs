@@ -566,6 +566,21 @@ fn preparation_issue(
     }
 }
 
+/// What the preparation said of the run and went on past: `message`, with the
+/// page that changes it where it names one.
+pub(crate) fn prepared_advisory(message: String) -> PreflightAdvisory {
+    let remediation = (message == rspice_simulation::monte_carlo::NOTHING_VARIES).then_some(
+        PreflightRemediation::RunSet {
+            dimension: None,
+            mode: rspice_simulation_contract::run_set::RunMode::MonteCarlo,
+        },
+    );
+    PreflightAdvisory {
+        remediation,
+        ..PreflightAdvisory::from(message)
+    }
+}
+
 /// What a prepared run's report authorizes, if the engine refuses nothing.
 /// Its target says how many of its tasks may solve at once: the machine's
 /// pool, no more than the reader's Simultaneous tasks.
@@ -689,7 +704,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             report.advisories.extend(
                 std::mem::take(&mut metadata.advisories)
                     .into_iter()
-                    .map(PreflightAdvisory::from),
+                    .map(prepared_advisory),
             );
             // A run that needs more memory than is free is a warning the
             // report states with its numbers.

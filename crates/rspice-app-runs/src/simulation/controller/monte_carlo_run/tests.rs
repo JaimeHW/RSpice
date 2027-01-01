@@ -190,6 +190,36 @@ fn members(run: &SimulationRun) -> Vec<(Option<u64>, bool, f64)> {
         .collect()
 }
 
+/// A Monte Carlo with nothing to vary is warned of before it runs, with the
+/// way to the page where its parameters are added; one that varies a
+/// parameter is not.
+#[test]
+fn a_monte_carlo_with_nothing_to_vary_is_warned_of() {
+    use crate::workbench::preflight::prepared_advisory;
+    let warned = |state: &RunTestHost| {
+        SimulationController::new()
+            .preflight_run_set(state)
+            .expect("the Monte Carlo run prepares")
+            .advisories
+            .into_iter()
+            .map(prepared_advisory)
+            .filter(|advisory| advisory.message.starts_with("Nothing varies"))
+            .collect::<Vec<_>>()
+    };
+    let mut state = divider_trials();
+    assert!(warned(&state).is_empty());
+    state.model.sim_setup.run_set.monte_carlo.parameters.clear();
+    let found = warned(&state);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].remediation,
+        Some(crate::state::PreflightRemediation::RunSet {
+            dimension: None,
+            mode: RunMode::MonteCarlo,
+        })
+    );
+}
+
 #[test]
 fn monte_carlo_runs_nominal_first_then_stops_once_the_yield_is_known() {
     let mut state = divider_trials();

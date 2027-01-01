@@ -838,6 +838,21 @@ where
             .into_iter()
             .map(|violation| format!("{} · {}", violation.message, violation.location.display())),
     );
+    let run_set = &inputs.analysis.sim_setup.run_set;
+    let monte_carlo = run_set.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo;
+    // A circuit whose spreads cannot be read is the trials' own to refuse.
+    if monte_carlo
+        && crate::monte_carlo::varies(
+            &run_set.monte_carlo,
+            &hierarchy.parsed,
+            inputs.execution_limits(),
+            abort,
+        )
+        .is_ok_and(|varies| !varies)
+    {
+        advisories.push(crate::monte_carlo::NOTHING_VARIES.to_owned());
+    }
+    PreparationError::check_abort(abort)?;
     let touchstone_export = touchstone_export_policy(
         &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.testbench,
@@ -886,15 +901,12 @@ where
     };
 
     // The campaign a Monte Carlo run that retains its trials keeps them for.
-    let run_set = &inputs.analysis.sim_setup.run_set;
-    let campaign = (run_set.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo
-        && run_set.monte_carlo.retain_trials)
-        .then(|| {
-            (
-                &run_set.monte_carlo,
-                super::snapshot::settings_digest(&tasks),
-            )
-        });
+    let campaign = (monte_carlo && run_set.monte_carlo.retain_trials).then(|| {
+        (
+            &run_set.monte_carlo,
+            super::snapshot::settings_digest(&tasks),
+        )
+    });
 
     PreparedRunSnapshot::new_with_hierarchy(
         SnapshotParts {

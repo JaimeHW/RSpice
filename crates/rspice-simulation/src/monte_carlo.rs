@@ -194,6 +194,39 @@ pub fn trial_lines(setup: &MonteCarloSetup, trial: u64) -> Result<String, String
 /// random functions read their nominal value there.
 pub const NOMINAL_LINES: &str = ".options rspice_statistics=nominal";
 
+/// What the check and the run say of a Monte Carlo that [`varies`] nothing.
+pub const NOTHING_VARIES: &str = "Nothing varies in this Monte Carlo, so every trial will give \
+     the same values. Add a parameter on the Monte Carlo page, or give a part a tolerance.";
+
+/// Whether the trials of `setup` on `netlist` can differ: the trials draw one
+/// of the setup's rows, or the circuit writes a spread that its devices use,
+/// as a part's tolerance, a model file's statistics, `DEV=` on a card or
+/// `agauss` in a value. The circuit is read once more only where the trials
+/// draw no row.
+pub(crate) fn varies(
+    setup: &MonteCarloSetup,
+    netlist: &rspice_core::Netlist,
+    limits: rspice_core::ResourceLimits,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<bool, rspice_core::SimulationError> {
+    let drawn = setup.parameters.iter().any(|row| {
+        (setup.variation.draws_process() && row.varies_in.in_process())
+            || (setup.variation.draws_mismatch() && row.varies_in.in_mismatch())
+    });
+    if drawn {
+        return Ok(true);
+    }
+    let configuration = rspice_core::SimulationConfig {
+        resource_limits: limits,
+        ..Default::default()
+    };
+    let study = rspice_core::engine::MonteCarloStudyConfig::new(1, setup.seed, Vec::new());
+    rspice_core::Engine::new(configuration)
+        .resolved_for_netlist(netlist)
+        .settle_monte_carlo_spreads(netlist, &study, abort)
+        .map(|(_, writes_its_own)| writes_its_own)
+}
+
 /// The seed a trial's random functions draw from: the run's seed and the
 /// trial, mixed (SplitMix64's finalizer) so neighbouring trials draw far
 /// apart, kept to 31 bits so every reader of `.options seed` takes it whole.
