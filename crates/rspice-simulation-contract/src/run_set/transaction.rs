@@ -1,10 +1,10 @@
 //! Run-set edits as transactions.
 //!
 //! Every command either takes effect completely or leaves the state exactly as
-//! it was, and either way produces a receipt naming what was attempted, the
-//! revisions it moved between, and a digest of that record. A blocked command
-//! keeps the invalid input visible: nothing is silently corrected, and no task
-//! matrix is created.
+//! it was and says why. A refused command keeps the invalid input visible:
+//! nothing is silently corrected, and no task matrix is created.
+
+use rspice_results::number_format::grouped_count;
 
 use super::validate::RunSetError;
 use super::{
@@ -34,10 +34,9 @@ pub enum RunSetAction {
     MoveDimension { id: String, later: bool },
     /// Replace the composition rule.
     SetComposition(RunSetComposition),
-    /// Remove one resolved point from the space, named by its point key.
-    ExcludePoint { key: String },
-    /// Restore one excluded point.
-    IncludePoint { key: String },
+    /// Switch the points of the space the point keys `keys` name on or off,
+    /// all of them or none.
+    SwitchPoints { keys: Vec<String>, on: bool },
     /// Add a switched-on corner named `name` that fixes no axis yet.
     AddCorner { name: String },
     /// Add a switched-on corner that holds `sample` and fixes no axis yet,
@@ -67,32 +66,6 @@ pub enum RunSetAction {
 }
 
 impl RunSetAction {
-    /// Stable command name recorded in the receipt.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::AddDimension(_) => "add-dimension",
-            Self::Rename { .. } => "rename-dimension",
-            Self::SetValues { .. } => "set-dimension-values",
-            Self::SetTarget { .. } => "set-dimension-target",
-            Self::SetEnabled { .. } => "set-dimension-enabled",
-            Self::RemoveDimension { .. } => "remove-dimension",
-            Self::MoveDimension { .. } => "move-dimension",
-            Self::SetComposition(_) => "set-composition",
-            Self::ExcludePoint { .. } => "exclude-point",
-            Self::IncludePoint { .. } => "include-point",
-            Self::AddCorner { .. } => "add-corner",
-            Self::AddTrialCorner { .. } => "add-trial-corner",
-            Self::RenameCorner { .. } => "rename-corner",
-            Self::SetCornerEnabled { .. } => "set-corner-enabled",
-            Self::SetCornerValue { .. } => "set-corner-value",
-            Self::RemoveCorner { .. } => "remove-corner",
-            Self::SetMode(_) => "set-run-mode",
-            Self::Optimization(edit) => edit.name(),
-            Self::MonteCarlo(edit) => edit.name(),
-        }
-    }
-
     /// The command as the session's log says it, in the words of the page:
     /// "Temperature: -40, 27, 125". Read against the run set `before` the
     /// command and `after` it, so an axis it removes is still named.
@@ -167,11 +140,15 @@ impl RunSetAction {
                 RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
                 RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
             },
-            Self::ExcludePoint { key } => {
-                format!("Point {} switched off", super::point_key_label(after, key))
-            }
-            Self::IncludePoint { key } => {
-                format!("Point {} switched on", super::point_key_label(after, key))
+            Self::SwitchPoints { keys, on } => {
+                let switched = if *on { "on" } else { "off" };
+                match keys.as_slice() {
+                    [key] => {
+                        let point = super::point_key_label(after, key);
+                        format!("Point {point} switched {switched}")
+                    }
+                    keys => format!("{} points switched {switched}", grouped_count(keys.len())),
+                }
             }
             Self::AddCorner { name } => format!("Added corner {}", name.trim()),
             Self::AddTrialCorner { sample } => format!(
@@ -227,8 +204,14 @@ impl RunSetAction {
                 RunSetCompositionMode::Cartesian => "Axes combined every way".to_owned(),
                 RunSetCompositionMode::Zipped => "Axes paired value by value".to_owned(),
             },
-            Self::ExcludePoint { .. } => "Switched a point off".to_owned(),
-            Self::IncludePoint { .. } => "Switched a point on".to_owned(),
+            Self::SwitchPoints { keys, on } if keys.len() == 1 => {
+                format!("Switched a point {}", switched(*on))
+            }
+            Self::SwitchPoints { keys, on } => format!(
+                "{} points switched {}",
+                grouped_count(keys.len()),
+                switched(*on)
+            ),
             Self::AddCorner { .. } | Self::AddTrialCorner { .. } => "Added a corner".to_owned(),
             Self::RenameCorner { .. } => "Renamed a corner".to_owned(),
             Self::SetCornerEnabled { enabled, .. } => {
@@ -239,30 +222,6 @@ impl RunSetAction {
             Self::SetMode(mode) => format!("Run mode: {}", mode.label()),
             Self::Optimization(edit) => edit.describe(),
             Self::MonteCarlo(edit) => edit.describe(),
-        }
-    }
-
-    /// What the command acts on.
-    fn target(&self) -> String {
-        match self {
-            Self::AddDimension(kind) => kind.as_str().to_owned(),
-            Self::Rename { id, .. }
-            | Self::SetValues { id, .. }
-            | Self::SetTarget { id, .. }
-            | Self::SetEnabled { id, .. }
-            | Self::RemoveDimension { id }
-            | Self::MoveDimension { id, .. }
-            | Self::RenameCorner { id, .. }
-            | Self::SetCornerEnabled { id, .. }
-            | Self::SetCornerValue { id, .. }
-            | Self::RemoveCorner { id } => id.clone(),
-            Self::AddCorner { name } => name.trim().to_owned(),
-            Self::AddTrialCorner { sample } => sample.name(),
-            Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
-            Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
-            Self::SetMode(mode) => mode.label().to_owned(),
-            Self::Optimization(edit) => edit.goal_id().unwrap_or("optimization").to_owned(),
-            Self::MonteCarlo(edit) => edit.parameter_id().unwrap_or("monte-carlo").to_owned(),
         }
     }
 }
@@ -288,12 +247,9 @@ fn values_line(dimension: &RunSetDimension, listed: bool) -> String {
     }
 }
 
-use super::{RunSetReceipt, RunSetReceiptStatus};
-
 /// What a dispatch produced.
 #[derive(Debug, Clone)]
 pub struct RunSetTransaction {
-    pub receipt: RunSetReceipt,
     /// Why the command was refused, in the words the user needs to fix it.
     pub refusal: Option<RunSetError>,
 }
@@ -301,7 +257,7 @@ pub struct RunSetTransaction {
 impl RunSetTransaction {
     #[must_use]
     pub fn was_adopted(&self) -> bool {
-        self.receipt.status == RunSetReceiptStatus::Completed
+        self.refusal.is_none()
     }
 }
 
@@ -320,7 +276,6 @@ pub fn dispatch_for_plan(
     action: RunSetAction,
     targets: &RunSetTargets,
 ) -> RunSetTransaction {
-    let before_revision = state.revision;
     let mut next = state.clone();
     let mut refusal: Option<RunSetError> = None;
 
@@ -446,20 +401,8 @@ pub fn dispatch_for_plan(
             None => refusal = Some(dimension_missing(id)),
         },
         RunSetAction::SetComposition(composition) => next.composition = composition.clone(),
-        RunSetAction::ExcludePoint { key } => {
-            if !super::points::contains_point_key(&next, key) {
-                refusal = Some(exclusion_unknown(
-                    key,
-                    "does not name a point of the declared space",
-                ));
-            } else if !next.composition.excluded_points.insert(key.clone()) {
-                refusal = Some(exclusion_unknown(key, "is already excluded"));
-            }
-        }
-        RunSetAction::IncludePoint { key } => {
-            if !next.composition.excluded_points.remove(key) {
-                refusal = Some(exclusion_unknown(key, "is not excluded"));
-            }
+        RunSetAction::SwitchPoints { keys, on } => {
+            refusal = switch_points(&mut next, keys, *on).err();
         }
         RunSetAction::AddCorner { name } => {
             if let Some(reason) = super::corners::name_refusal(&next, name, None) {
@@ -561,40 +504,35 @@ pub fn dispatch_for_plan(
         }
     }
 
-    let error_ids: Vec<&'static str> = refusal.iter().map(|error| error.id).collect();
     if refusal.is_none() {
         next.revision += 1;
-    }
-
-    let receipt = RunSetReceipt {
-        sequence: state.receipts.len() + 1,
-        action: action.name(),
-        target_id: action.target(),
-        before_revision,
-        after_revision: if refusal.is_none() {
-            next.revision
-        } else {
-            before_revision
-        },
-        status: if refusal.is_some() {
-            RunSetReceiptStatus::Blocked
-        } else {
-            RunSetReceiptStatus::Completed
-        },
-        error_ids,
-        digest: String::new(),
-    };
-    let receipt = RunSetReceipt {
-        digest: digest(&receipt),
-        ..receipt
-    };
-
-    if refusal.is_none() {
         *state = next;
     }
-    state.receipts.push(receipt.clone());
+    RunSetTransaction { refusal }
+}
 
-    RunSetTransaction { receipt, refusal }
+/// Switch the points `keys` name on or off, or refuse because one of them is
+/// not there to switch.
+fn switch_points(state: &mut RunSetState, keys: &[String], on: bool) -> Result<(), RunSetError> {
+    if !on {
+        let space = super::PointKeys::of(state);
+        if let Some(key) = keys.iter().find(|key| !space.contains(key)) {
+            return Err(exclusion_unknown(
+                key,
+                "does not name a point of the declared space",
+            ));
+        }
+    }
+    let excluded = &mut state.composition.excluded_points;
+    for key in keys {
+        if on && !excluded.remove(key) {
+            return Err(exclusion_unknown(key, "is not excluded"));
+        }
+        if !on && !excluded.insert(key.clone()) {
+            return Err(exclusion_unknown(key, "is already excluded"));
+        }
+    }
+    Ok(())
 }
 
 fn with_dimension(
@@ -656,24 +594,4 @@ fn default_values(kind: RunSetDimensionKind) -> Vec<&'static str> {
         RunSetDimensionKind::Supply => vec!["0.9", "1.0", "1.1"],
         RunSetDimensionKind::Temperature => vec!["-40", "27", "125"],
     }
-}
-
-/// FNV-1a/64 over the receipt's own fields.
-fn digest(receipt: &RunSetReceipt) -> String {
-    let record = format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        receipt.sequence,
-        receipt.action,
-        receipt.target_id,
-        receipt.before_revision,
-        receipt.after_revision,
-        receipt.status.as_str(),
-        receipt.error_ids.join(",")
-    );
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in record.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("fnv1a64-{hash:016x}")
 }

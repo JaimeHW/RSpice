@@ -107,7 +107,13 @@ fn replay(
         .map(|point| point.space_key())
         .collect();
     for key in swept {
-        let off = dispatch(&mut state, RunSetAction::ExcludePoint { key });
+        let off = dispatch(
+            &mut state,
+            RunSetAction::SwitchPoints {
+                keys: vec![key],
+                on: false,
+            },
+        );
         assert!(off.was_adopted(), "{:?}", off.refusal);
     }
     state

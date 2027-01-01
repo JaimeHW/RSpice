@@ -858,7 +858,7 @@ mod tests {
 
     fn apply(state: &mut RunSetState, action: RunSetAction) {
         let transaction = dispatch(state, action);
-        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+        assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     }
 
     /// A run set of 200 points: twenty temperatures from 30 °C to 125 °C

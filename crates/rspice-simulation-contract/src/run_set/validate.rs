@@ -468,7 +468,7 @@ pub fn validate_with_task_count(
         });
     }
 
-    let point_count = deterministic_point_count(state);
+    let point_count = deterministic_point_count(state, &excluded);
     if point_count == 0 {
         errors.push(RunSetError::global(
             "RUNSET-ALL-POINTS-EXCLUDED",
@@ -492,7 +492,7 @@ pub fn validate_with_task_count(
     // The tasks the run makes, reckoned from the axes as written and held
     // against the machine before a single point is expanded.
     let tasks_made = exact_task_count.map_or_else(
-        || reckoned_point_count(state) * analyses as f64,
+        || reckoned_point_count(state, &excluded) * analyses as f64,
         |count| count as f64,
     );
     if let Some(refusal) =
@@ -734,7 +734,7 @@ fn held_point_count(state: &RunSetState) -> usize {
 pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Option<String> {
     machine.refusal(
         "These rows and corners make",
-        reckoned_point_count(state),
+        reckoned_point_count(state, &classify_exclusions(state)),
         "points",
     )
 }
@@ -770,7 +770,7 @@ fn reckoned_solve_count(state: &RunSetState, space: f64, held: f64) -> f64 {
 /// [`deterministic_point_count`] as a number however large it is, for what a
 /// machine is asked to hold: a count past what a `usize` holds is still a
 /// count.
-fn reckoned_point_count(state: &RunSetState) -> f64 {
+fn reckoned_point_count(state: &RunSetState, excluded: &ExclusionStanding) -> f64 {
     let mode = state.composition.mode;
     let held = state
         .enabled_corners()
@@ -782,7 +782,6 @@ fn reckoned_point_count(state: &RunSetState) -> f64 {
             .enabled_corners()
             .map(|corner| reckoned_count(&corner_lengths(state, corner), mode))
             .sum::<f64>();
-    let excluded = classify_exclusions(state);
     reckoned_solve_count(
         state,
         (composed - excluded.applied as f64).max(0.0),
@@ -793,8 +792,7 @@ fn reckoned_point_count(state: &RunSetState) -> f64 {
 /// The points the run resolves to: the points of the space less those
 /// switched off, each as many times as the run solves it.
 #[must_use]
-fn deterministic_point_count(state: &RunSetState) -> usize {
-    let excluded = classify_exclusions(state);
+fn deterministic_point_count(state: &RunSetState, excluded: &ExclusionStanding) -> usize {
     solve_count(
         state,
         space_point_count(state).saturating_sub(excluded.applied),
@@ -811,17 +809,21 @@ fn deterministic_point_count(state: &RunSetState) -> usize {
 /// with and the number the page validates against the same one.
 #[must_use]
 pub fn forecast_point_count(state: &RunSetState) -> usize {
-    deterministic_point_count(state)
+    deterministic_point_count(state, &classify_exclusions(state))
 }
 
 /// Sort the points switched off into the ones that remove a point of the
 /// current space and the ones that no longer name one.
 fn classify_exclusions(state: &RunSetState) -> ExclusionStanding {
     let mut standing = ExclusionStanding::default();
+    if state.composition.excluded_points.is_empty() {
+        return standing;
+    }
+    let space = super::PointKeys::of(state);
     for key in &state.composition.excluded_points {
-        if super::points::contains_point_key(state, key) {
+        if space.contains(key) {
             standing.applied += 1;
-            standing.applied_held += usize::from(super::points::holds_trial(state, key));
+            standing.applied_held += usize::from(space.holds_trial(key));
         } else {
             standing.unknown.push(key.clone());
         }

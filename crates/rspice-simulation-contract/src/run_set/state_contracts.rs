@@ -1,4 +1,4 @@
-//! Persisted run-set forecast, transaction evidence, and nominal reference.
+//! Persisted run-set forecast and nominal reference.
 
 /// What the composed space costs, exactly.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -29,38 +29,6 @@ impl RunSetStatus {
             Self::Invalid => "invalid",
         }
     }
-}
-
-/// Whether a transaction took effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunSetReceiptStatus {
-    Completed,
-    Blocked,
-}
-
-impl RunSetReceiptStatus {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Blocked => "blocked",
-        }
-    }
-}
-
-/// The record one transaction leaves behind.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunSetReceipt {
-    pub sequence: usize,
-    pub action: &'static str,
-    pub target_id: String,
-    pub before_revision: u32,
-    pub after_revision: u32,
-    pub status: RunSetReceiptStatus,
-    pub error_ids: Vec<&'static str>,
-    /// FNV-1a/64 over the fields above, so two identical transactions produce
-    /// the same digest and any difference produces a different one.
-    pub digest: String,
 }
 
 /// The plan's nominal point.

@@ -291,7 +291,13 @@ pub(super) fn switch_the_nominal_point_off(state: &mut AppState) -> usize {
         &nominal.point,
     )
     .expect("one point is nominal");
-    let off = dispatch(run_set, RunSetAction::ExcludePoint { key });
+    let off = dispatch(
+        run_set,
+        RunSetAction::SwitchPoints {
+            keys: vec![key],
+            on: false,
+        },
+    );
     assert!(off.was_adopted(), "{:?}", off.refusal);
     resolve(run_set).expect("the fixture space expands").len()
 }

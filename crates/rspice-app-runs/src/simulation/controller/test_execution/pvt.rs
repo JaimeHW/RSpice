@@ -112,7 +112,6 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         mode: rspice_simulation_contract::run_set::RunMode::default(),
         optimization: rspice_simulation_contract::run_set::OptimizationSetup::default(),
         monte_carlo: rspice_simulation_contract::run_set::MonteCarloSetup::default(),
-        receipts: Vec::new(),
     };
 
     // One row per model file the section sets name, stepping the sections

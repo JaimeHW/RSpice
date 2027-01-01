@@ -37,8 +37,8 @@ pub use optimization::{
 pub use participation::{nominal_point_key, participating_point_keys};
 pub(crate) use points::rekeyed_point;
 pub use points::{
-    RunSetPoint, compose, point_at, point_key_label, point_of_key, resolve, resolve_space,
-    retained, trial_label,
+    PointKeys, RunSetPoint, compose, point_at, point_key_label, point_of_key, resolve,
+    resolve_space, retained, trial_label,
 };
 pub use target::{
     AxisTarget, ModelFileTarget, PRINCIPAL_VALUE, PartSweep, PartTarget, RunSetTargets,
@@ -54,9 +54,7 @@ pub use values::{
     typed_value,
 };
 
-pub use state_contracts::{
-    ReferencePoint, RunSetForecast, RunSetReceipt, RunSetReceiptStatus, RunSetStatus,
-};
+pub use state_contracts::{ReferencePoint, RunSetForecast, RunSetStatus};
 
 /// What a dimension varies, and therefore how it reaches the engine. The
 /// dimension's [`AxisTarget`] names what it binds to.

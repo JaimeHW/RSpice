@@ -39,7 +39,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
             text: text.to_owned(),
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 fn key_of(state: &RunSetState, index: usize) -> String {
@@ -53,11 +53,12 @@ fn key_of(state: &RunSetState, index: usize) -> String {
 fn exclude(state: &mut RunSetState, key: &str) {
     let transaction = dispatch(
         state,
-        RunSetAction::ExcludePoint {
-            key: key.to_owned(),
+        RunSetAction::SwitchPoints {
+            keys: vec![key.to_owned()],
+            on: false,
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 #[test]

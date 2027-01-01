@@ -238,7 +238,7 @@ fn five_corners_naming_sections_of_one_file_run_as_one_set() {
     let run_set = &mut e.replay.app.state.model.sim_setup.run_set;
     let apply = |run_set: &mut RunSetState, action: RunSetAction| {
         let transaction = dispatch(run_set, action);
-        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+        assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     };
     apply(
         run_set,
@@ -350,7 +350,7 @@ fn a_model_only_a_rows_section_defines_passes_check_and_runs() {
     let run_set = &mut e.replay.app.state.model.sim_setup.run_set;
     let apply = |run_set: &mut RunSetState, action: RunSetAction| {
         let transaction = dispatch(run_set, action);
-        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+        assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     };
     apply(
         run_set,

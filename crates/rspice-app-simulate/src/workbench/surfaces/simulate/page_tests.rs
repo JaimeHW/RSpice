@@ -493,7 +493,7 @@ fn a_run_space_change_moves_the_plan_revision() {
             text: "-40\n0\n25\n85\n125".to_owned(),
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     harness
         .model
         .sim_setup

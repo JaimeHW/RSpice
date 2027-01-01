@@ -13,12 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     MonteCarloSetup, OptimizationSetup, ReferencePoint, RunMode, RunSetComposition, RunSetCorner,
-    RunSetDimension, RunSetDimensionKind, RunSetReceipt,
+    RunSetDimension, RunSetDimensionKind,
 };
 
 /// The complete run-set working state.
 ///
-/// `revision` moves on every accepted mutation and is what a receipt reports.
+/// `revision` moves on every accepted mutation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "StoredRunSet", into = "StoredRunSet")]
 pub struct RunSetState {
@@ -38,13 +38,10 @@ pub struct RunSetState {
     pub optimization: OptimizationSetup,
     /// What a Monte Carlo run samples and how.
     pub monte_carlo: MonteCarloSetup,
-    /// Transaction receipts, oldest first. Session evidence: a receipt records
-    /// what a user did in this sitting, not a property of the saved plan.
-    pub receipts: Vec<RunSetReceipt>,
 }
 
-/// A run set as a project stores it: no receipts, and the corners' values
-/// as written, read against their axes once the whole run set is held.
+/// A run set as a project stores it: the corners' values as written, read
+/// against their axes once the whole run set is held.
 #[derive(Serialize, Deserialize)]
 struct StoredRunSet {
     revision: u32,
@@ -76,7 +73,6 @@ impl From<StoredRunSet> for RunSetState {
             mode: stored.mode,
             optimization: stored.optimization,
             monte_carlo: stored.monte_carlo,
-            receipts: Vec::new(),
         };
         state.read_corners();
         state
@@ -98,9 +94,7 @@ impl From<RunSetState> for StoredRunSet {
     }
 }
 
-/// The declared space, as a step of the setup's history holds it. Receipts
-/// are evidence of what happened and are deliberately outside it: undoing an
-/// edit does not unmake the record that the edit was made.
+/// The declared space, as a step of the setup's history holds it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunSetSnapshot {
     pub revision: u32,
@@ -125,7 +119,6 @@ impl Default for RunSetState {
             mode: RunMode::default(),
             optimization: OptimizationSetup::default(),
             monte_carlo: MonteCarloSetup::default(),
-            receipts: Vec::new(),
         }
     }
 }
@@ -183,7 +176,6 @@ impl RunSetState {
             mode: RunMode::default(),
             optimization: OptimizationSetup::default(),
             monte_carlo: MonteCarloSetup::default(),
-            receipts: Vec::new(),
         }
     }
 
@@ -373,9 +365,8 @@ impl RunSetState {
         }
     }
 
-    /// Make the editable state `snapshot` again as a new revision: the
-    /// receipt log is untouched, and the revision moves on past both, so a
-    /// revision never names two different spaces.
+    /// Make the editable state `snapshot` again as a new revision, past both,
+    /// so a revision never names two different spaces.
     pub fn restore_snapshot(&mut self, snapshot: RunSetSnapshot) {
         self.revision = self.revision.max(snapshot.revision).saturating_add(1);
         self.sequence = snapshot.sequence;

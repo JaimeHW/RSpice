@@ -467,42 +467,6 @@ pub enum MonteCarloEdit {
 }
 
 impl MonteCarloEdit {
-    /// Stable command name recorded in the receipt.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::SetVariation(_) => "set-monte-carlo-variation",
-            Self::SetMethod(_) => "set-monte-carlo-method",
-            Self::SetTrials(_) => "set-monte-carlo-trials",
-            Self::SetSeed(_) => "set-monte-carlo-seed",
-            Self::SetFirstTrial(_) => "set-monte-carlo-first-trial",
-            Self::SetStopWhenKnown(_) => "set-monte-carlo-auto-stop",
-            Self::SetConfidence(_) => "set-monte-carlo-confidence",
-            Self::SetSaveParameters(_) => "set-monte-carlo-save-parameters",
-            Self::SetRetainTrials(_) => "set-monte-carlo-retain-trials",
-            Self::SetNominalFirst(_) => "set-monte-carlo-nominal-first",
-            Self::AddParameter { .. } => "add-statistical-parameter",
-            Self::SetParameter { .. } => "set-statistical-parameter",
-            Self::SetDistribution { .. } => "set-statistical-distribution",
-            Self::SetSigma { .. } => "set-statistical-sigma",
-            Self::SetVariesIn { .. } => "set-statistical-scope",
-            Self::RemoveParameter { .. } => "remove-statistical-parameter",
-        }
-    }
-
-    /// The row the edit acts on, where it acts on one.
-    #[must_use]
-    pub fn parameter_id(&self) -> Option<&str> {
-        match self {
-            Self::SetParameter { id, .. }
-            | Self::SetDistribution { id, .. }
-            | Self::SetSigma { id, .. }
-            | Self::SetVariesIn { id, .. }
-            | Self::RemoveParameter { id } => Some(id),
-            _ => None,
-        }
-    }
-
     /// Apply the edit to `setup`, handing a new row the identity `next_id`.
     /// Returns what refused it.
     pub(super) fn apply(

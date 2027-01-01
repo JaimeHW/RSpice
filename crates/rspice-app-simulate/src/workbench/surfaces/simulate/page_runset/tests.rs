@@ -887,6 +887,7 @@ fn a_sheet_line_that_does_not_read_is_named_and_nothing_lands() {
     assert!(!reason.contains("dimension-"), "no id: {reason}");
 }
 
+/// Every point pressed off at once is one edit and one step of Undo.
 #[test]
 fn ten_thousand_points_are_every_one_listed_and_the_41st_can_be_cleared() {
     let mut harness = seeded(&[("VCM", "0.45")]);
@@ -911,6 +912,17 @@ fn ten_thousand_points_are_every_one_listed_and_the_41st_can_be_cleared() {
             .excluded_points
             .contains(&forty_first)
     );
+
+    let before = state(&harness).revision;
+    let keys = frame.points().expect("points").rows[..9_999]
+        .iter()
+        .map(|row| row.key.clone())
+        .collect::<Vec<_>>();
+    switch_points(&mut harness.cx(), &keys, false);
+    assert_eq!(state(&harness).revision, before + 1, "one edit");
+    assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 1);
+    undo(&mut harness);
+    assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 9_999);
 }
 
 /// Every word a frame of the page painted.

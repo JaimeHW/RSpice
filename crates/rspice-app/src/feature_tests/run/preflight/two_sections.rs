@@ -75,7 +75,7 @@ fn two_sections_that_write_one_card_two_ways_are_one_models_row() {
     let apply = |run_set: &mut rspice_simulation_contract::run_set::RunSetState,
                  action: RunSetAction| {
         let transaction = rspice_simulation_contract::run_set::dispatch(run_set, action);
-        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+        assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     };
     apply(
         run_set,

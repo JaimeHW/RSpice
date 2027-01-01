@@ -185,7 +185,13 @@ fn a_trial_kept_as_a_corner_measures_exactly_what_the_trial_measured() {
         .map(|point| point.space_key())
         .collect();
     for key in swept {
-        let off = dispatch(run_set, RunSetAction::ExcludePoint { key });
+        let off = dispatch(
+            run_set,
+            RunSetAction::SwitchPoints {
+                keys: vec![key],
+                on: false,
+            },
+        );
         assert!(off.was_adopted(), "{:?}", off.refusal);
     }
     run(&mut state);

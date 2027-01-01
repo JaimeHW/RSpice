@@ -118,7 +118,13 @@ fn a_cleared_point_is_listed_and_not_counted() {
         let state = &mut app.state.model.sim_setup.run_set;
         let key = rspice_simulation_contract::run_set::compose(state).expect("the axes expand")[0]
             .point_key();
-        dispatch(state, RunSetAction::ExcludePoint { key });
+        dispatch(
+            state,
+            RunSetAction::SwitchPoints {
+                keys: vec![key],
+                on: false,
+            },
+        );
     });
     assert!(
         rendered.contains("26 of 27 on"),
@@ -153,7 +159,7 @@ fn paired(app: &mut crate::workbench::RSpiceApp, supply: &str) {
         RunSetAction::SetComposition(composition),
     ] {
         let transaction = dispatch(state, action);
-        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+        assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     }
 }
 
@@ -516,7 +522,7 @@ fn holding_values(app: &mut crate::workbench::RSpiceApp, kind: RunSetDimensionKi
             text: values.to_owned(),
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 fn written(replay: &Replay, kind: RunSetDimensionKind) -> WrittenValues {

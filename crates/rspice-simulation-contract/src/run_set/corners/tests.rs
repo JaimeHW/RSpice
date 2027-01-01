@@ -411,7 +411,13 @@ fn a_switched_off_corner_makes_no_point_and_a_corner_point_can_be_switched_off()
 
     let key = resolve(&state).expect("the space resolves")[1].point_key();
     assert_eq!(point_key_label(&state, &key), "SS · 125 °C");
-    let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key: key.clone() });
+    let excluded = dispatch(
+        &mut state,
+        RunSetAction::SwitchPoints {
+            keys: vec![key.clone()],
+            on: false,
+        },
+    );
     assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
     assert_eq!(state.point_count(), 3);
     assert!(
@@ -781,7 +787,13 @@ fn monte_carlo_draws_every_trial_at_every_point_of_the_space() {
 
     // A point switched off takes every trial drawn there with it.
     let off = resolve_space(&state).expect("the space resolves")[1].space_key();
-    let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key: off.clone() });
+    let excluded = dispatch(
+        &mut state,
+        RunSetAction::SwitchPoints {
+            keys: vec![off.clone()],
+            on: false,
+        },
+    );
     assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
     let points = resolve(&state).expect("the run resolves");
     assert_eq!(points.len(), 20);
@@ -1033,7 +1045,13 @@ fn monte_carlo_holds_a_trial_corner_fixed_and_draws_its_trials_elsewhere() {
         (space[4].space_key(), space[0].space_key())
     };
     for (key, count) in [(held_key, 19), (drawn_key, 16)] {
-        let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key });
+        let excluded = dispatch(
+            &mut state,
+            RunSetAction::SwitchPoints {
+                keys: vec![key],
+                on: false,
+            },
+        );
         assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
         assert_eq!(resolve(&state).expect("the run resolves").len(), count);
         assert_eq!(state.point_count(), count);

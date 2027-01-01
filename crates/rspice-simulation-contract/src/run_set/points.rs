@@ -24,6 +24,8 @@
 //! solves it once, with the points it runs at their own conditions, and
 //! draws none of its own trials there.
 
+use std::collections::{BTreeSet, HashMap};
+
 use super::{
     MonteCarloSample, RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetState,
     RunSetValue,
@@ -268,16 +270,6 @@ impl<'a> RunSetPoint<'a> {
     }
 }
 
-/// Whether the point `key` names is made by a switched-on corner that holds
-/// a trial.
-pub(super) fn holds_trial(state: &RunSetState, key: &str) -> bool {
-    key.split(POINT_KEY_SEPARATOR).any(|id| {
-        state
-            .enabled_corners()
-            .any(|corner| corner.sample.is_some() && corner.id == id)
-    })
-}
-
 /// Whether the point `key` names has a value of the axis `id`, or is made by
 /// the corner `id`.
 pub(super) fn key_names(key: &str, id: &str) -> bool {
@@ -311,17 +303,126 @@ fn parts_of_key<'a, 'k>(
     (axes, ids)
 }
 
-/// Whether the declared space still contains the point `key` names.
+/// The points of a declared space by their keys, which every value and corner
+/// is indexed for once, so each of many keys is a few lookups.
 ///
-/// Decided from the key itself rather than by expanding the space: a key is one
+/// A key is decided from itself rather than by expanding the space: it is one
 /// value identity per enabled dimension, and value identities are unique across
 /// the run set, so membership is a lookup per coordinate. A space of a million
-/// points is therefore checked in the size of its declaration. A corner's key
+/// points is therefore indexed in the size of its declaration. A corner's key
 /// also names the corner, and holds one value for each axis it leaves blank.
-#[must_use]
-pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
-    let (axes, ids) = parts_of_key(state, key);
-    holds(&axes, &ids, state.composition.mode)
+#[derive(Debug)]
+pub struct PointKeys<'a> {
+    /// The points switched off.
+    excluded: &'a BTreeSet<String>,
+    /// Whether the axes of more than one value step together.
+    paired: bool,
+    /// How many values each axis has.
+    lengths: Vec<usize>,
+    /// Each value's axis, by its place in `lengths`, and its place on it.
+    values: HashMap<&'a str, (usize, usize)>,
+    corners: HashMap<&'a str, CornerAxes>,
+}
+
+/// What a corner leaves of the axes to the sweep.
+#[derive(Debug)]
+struct CornerAxes {
+    /// Whether it leaves each axis blank.
+    blank: Vec<bool>,
+    holds_trial: bool,
+}
+
+impl<'a> PointKeys<'a> {
+    pub(super) fn of(state: &'a RunSetState) -> Self {
+        let dimensions = expandable_dimensions(state);
+        let mut values = HashMap::new();
+        for (axis, dimension) in dimensions.iter().enumerate() {
+            for (place, value) in dimension.values.iter().enumerate() {
+                values.entry(value.id.as_str()).or_insert((axis, place));
+            }
+        }
+        let corners = state
+            .enabled_corners()
+            .map(|corner| {
+                let axes = CornerAxes {
+                    blank: dimensions
+                        .iter()
+                        .map(|dimension| corner.value_for(&dimension.id).is_none())
+                        .collect(),
+                    holds_trial: corner.sample.is_some(),
+                };
+                (corner.id.as_str(), axes)
+            })
+            .collect();
+        Self {
+            excluded: &state.composition.excluded_points,
+            paired: state.composition.mode == RunSetCompositionMode::Zipped,
+            lengths: dimensions
+                .iter()
+                .map(|dimension| dimension.values.len())
+                .collect(),
+            values,
+            corners,
+        }
+    }
+
+    /// The keys of `state`'s points, or `None` where it declares none exactly,
+    /// as [`resolve_space`] resolves to none: a value does not read, or paired
+    /// rows have different numbers of values.
+    #[must_use]
+    pub fn declared(state: &'a RunSetState) -> Option<Self> {
+        let dimensions = expandable_dimensions(state);
+        let pairs = state.composition.mode != RunSetCompositionMode::Zipped
+            || paired_length(&dimensions).is_some();
+        (pairs && every_value_reads(state, &dimensions)).then(|| Self::of(state))
+    }
+
+    /// Whether the run reaches the point `key` names: the space has it, and it
+    /// is not switched off.
+    #[must_use]
+    pub fn runs(&self, key: &str) -> bool {
+        self.contains(key) && !self.excluded.contains(key)
+    }
+
+    /// Whether the declared space has the point `key` names, switched off or
+    /// not.
+    pub(super) fn contains(&self, key: &str) -> bool {
+        let mut corner: Option<&CornerAxes> = None;
+        let mut places: Vec<Option<usize>> = vec![None; self.lengths.len()];
+        // The nominal point of a space with no axis has an empty key.
+        for id in key.split(POINT_KEY_SEPARATOR).filter(|_| !key.is_empty()) {
+            let twice = match (self.corners.get(id), self.values.get(id)) {
+                (Some(named), _) => corner.replace(named).is_some(),
+                (None, Some((axis, place))) => places[*axis].replace(*place).is_some(),
+                (None, None) => return false,
+            };
+            if twice {
+                return false;
+            }
+        }
+        // One value of every axis left to the sweep, and of no other.
+        let swept = |axis: usize| corner.is_none_or(|corner| corner.blank[axis]);
+        if (0..places.len()).any(|axis| places[axis].is_some() != swept(axis)) {
+            return false;
+        }
+        // A paired space holds only the points whose coordinates share one
+        // position on every axis of more than one value.
+        let mut paired = places
+            .iter()
+            .zip(&self.lengths)
+            .filter(|(_, length)| self.paired && **length != 1)
+            .filter_map(|(place, _)| *place);
+        let first = paired.next();
+        paired.all(|place| Some(place) == first)
+    }
+
+    /// Whether the point `key` names is made by a switched-on corner that
+    /// holds a trial.
+    pub(super) fn holds_trial(&self, key: &str) -> bool {
+        key.split(POINT_KEY_SEPARATOR)
+            .filter_map(|id| self.corners.get(id))
+            .any(|corner| corner.holds_trial)
+    }
 }
 
 /// Whether the point `key` names was told apart by fewer axes than the space
@@ -341,7 +442,7 @@ pub(super) fn has_fewer_axes(state: &RunSetState, key: &str) -> bool {
 /// space has no such point.
 #[must_use]
 pub fn point_of_key<'a>(state: &'a RunSetState, key: &str) -> Option<RunSetPoint<'a>> {
-    if !contains_point_key(state, key) {
+    if !PointKeys::of(state).contains(key) {
         return None;
     }
     let ids: Vec<&str> = key.split(POINT_KEY_SEPARATOR).collect();
@@ -420,41 +521,11 @@ pub fn point_at<'a>(
         corner,
         trial: None,
     };
-    if contains_point_key(state, &point.space_key()) {
+    if PointKeys::of(state).contains(&point.space_key()) {
         Ok(point)
     } else {
         Err("the paired rows do not make this point.".to_owned())
     }
-}
-
-/// Whether `ids` is one value of every axis of `axes`, combined as `mode`
-/// combines them.
-fn holds(axes: &[&RunSetDimension], ids: &[&str], mode: RunSetCompositionMode) -> bool {
-    if ids.len() != axes.len() {
-        return false;
-    }
-    // Where each coordinate sits on its axis: one coordinate per axis.
-    let mut positions: Vec<(usize, usize)> = Vec::with_capacity(axes.len());
-    for dimension in axes {
-        let mut found = ids
-            .iter()
-            .filter_map(|id| dimension.values.iter().position(|value| value.id == *id));
-        let (Some(position), None) = (found.next(), found.next()) else {
-            return false;
-        };
-        positions.push((dimension.values.len(), position));
-    }
-    // A paired space holds only the points whose coordinates share one
-    // position on every axis of more than one value.
-    if mode == RunSetCompositionMode::Zipped {
-        let mut paired = positions
-            .iter()
-            .filter(|(length, _)| *length != 1)
-            .map(|(_, position)| *position);
-        let first = paired.next();
-        return paired.all(|position| Some(position) == first);
-    }
-    true
 }
 
 /// The dimensions an expansion draws coordinates from.
@@ -547,23 +618,13 @@ pub fn resolve_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
 /// the swept combinations.
 fn compose_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
-    let corners: Vec<&RunSetCorner> = state.enabled_corners().collect();
-    let unread = |value: &RunSetValue| !value.reads();
-    if dimensions
-        .iter()
-        .any(|dimension| dimension.values.iter().any(unread))
-        || corners.iter().any(|corner| {
-            dimensions
-                .iter()
-                .any(|dimension| corner.value_for(&dimension.id).is_some_and(unread))
-        })
-    {
+    if !every_value_reads(state, &dimensions) {
         return None;
     }
 
     let mode = state.composition.mode;
     let mut points = Vec::new();
-    for corner in corners {
+    for corner in state.enabled_corners() {
         for combination in combinations(&left_blank(corner, &dimensions), mode)? {
             // The combination holds the blank axes in declaration order, so
             // each blank axis takes the next of its values.
@@ -635,6 +696,29 @@ pub fn trial_label(trial: u64) -> String {
     rspice_results::provenance::trial_point_name("", trial)
 }
 
+/// Whether every value of `dimensions` reads, and every value a switched-on
+/// corner gives one of them.
+fn every_value_reads(state: &RunSetState, dimensions: &[&RunSetDimension]) -> bool {
+    dimensions.iter().all(|dimension| {
+        dimension.values.iter().all(RunSetValue::reads)
+            && state
+                .enabled_corners()
+                .filter_map(|corner| corner.value_for(&dimension.id))
+                .all(RunSetValue::reads)
+    })
+}
+
+/// How many points `dimensions` make when they step together: the length
+/// their axes of other than one value share, or `None` where they differ.
+fn paired_length(dimensions: &[&RunSetDimension]) -> Option<usize> {
+    let mut lengths = dimensions
+        .iter()
+        .map(|dimension| dimension.values.len())
+        .filter(|length| *length != 1);
+    let first = lengths.next().unwrap_or(1);
+    lengths.all(|length| length == first).then_some(first)
+}
+
 /// One coordinate of each of `dimensions`.
 type Combination<'a> = Vec<(&'a RunSetDimension, &'a RunSetValue)>;
 
@@ -668,17 +752,7 @@ fn combinations<'a>(
             Some(combinations)
         }
         RunSetCompositionMode::Zipped => {
-            let mut lengths: Vec<usize> = dimensions
-                .iter()
-                .map(|dimension| dimension.values.len())
-                .filter(|length| *length != 1)
-                .collect();
-            lengths.sort_unstable();
-            lengths.dedup();
-            if lengths.len() > 1 {
-                return None;
-            }
-            let length = lengths.first().copied().unwrap_or(1);
+            let length = paired_length(dimensions)?;
             Some(
                 (0..length)
                     .map(|index| {

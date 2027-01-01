@@ -341,36 +341,6 @@ pub enum OptimizationEdit {
 }
 
 impl OptimizationEdit {
-    /// Stable command name recorded in the receipt.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::SetMethod(_) => "set-optimization-method",
-            Self::SetSteps(_) => "set-optimization-steps",
-            Self::SetSeed(_) => "set-optimization-seed",
-            Self::SetStopWhenMet(_) => "set-optimization-stop",
-            Self::AddGoal { .. } => "add-goal",
-            Self::SetGoalOutput { .. } => "set-goal-output",
-            Self::SetGoalKind { .. } => "set-goal-kind",
-            Self::SetGoalTarget { .. } => "set-goal-target",
-            Self::SetGoalWeight { .. } => "set-goal-weight",
-            Self::RemoveGoal { .. } => "remove-goal",
-        }
-    }
-
-    /// The goal the edit acts on, where it acts on one.
-    #[must_use]
-    pub fn goal_id(&self) -> Option<&str> {
-        match self {
-            Self::SetGoalOutput { id, .. }
-            | Self::SetGoalKind { id, .. }
-            | Self::SetGoalTarget { id, .. }
-            | Self::SetGoalWeight { id, .. }
-            | Self::RemoveGoal { id } => Some(id),
-            _ => None,
-        }
-    }
-
     /// Apply the edit to `setup`, handing a new goal the identity `next_id`.
     /// Returns what refused it.
     pub(super) fn apply(

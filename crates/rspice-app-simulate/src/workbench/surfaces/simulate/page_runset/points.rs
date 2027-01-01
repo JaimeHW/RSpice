@@ -6,7 +6,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::Ui;
-use rspice_results::number_format::grouped_count;
 use rspice_simulation_contract::run_set::{self, RunSetAction};
 
 use crate::ui::widgets::table::{RowKey, TableState};
@@ -17,7 +16,7 @@ use crate::workbench::simulate::SimulateFeature;
 
 use super::super::run_points::{PointTableView, point_table};
 use super::{
-    RunSetFrame, commit_edit, family_query, family_target, leaves_an_analysis_nowhere_against,
+    RunSetFrame, commit_one, family_query, family_target, leaves_an_analysis_nowhere_against,
     open_point_in_family, run_set_targets,
 };
 
@@ -73,7 +72,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
             let why = leaves_an_analysis_nowhere_against(
                 cx.model,
                 targets.as_ref()?,
-                [RunSetAction::ExcludePoint { key: key.clone() }],
+                [RunSetAction::SwitchPoints {
+                    keys: vec![key.clone()],
+                    on: false,
+                }],
             )?;
             Some((key, why))
         })
@@ -170,21 +172,7 @@ pub(super) fn switch_points(cx: &mut Cx<'_, SimulateFeature>, keys: &[String], o
     if changed.is_empty() {
         return;
     }
-    let _ = commit_edit(cx, |edit| {
-        let label = run_set::point_key_label(edit.state(), &changed[0]);
-        for key in &changed {
-            edit.apply(if on {
-                RunSetAction::IncludePoint { key: key.clone() }
-            } else {
-                RunSetAction::ExcludePoint { key: key.clone() }
-            })?;
-        }
-        let state = if on { "on" } else { "off" };
-        Ok(match changed.len() {
-            1 => format!("Point {label} switched {state}"),
-            count => format!("{} points switched {state}", grouped_count(count)),
-        })
-    });
+    let _ = commit_one(cx, RunSetAction::SwitchPoints { keys: changed, on });
 }
 
 /// The id egui keeps the point menu's open state under.

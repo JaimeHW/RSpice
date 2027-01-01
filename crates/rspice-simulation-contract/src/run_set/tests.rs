@@ -62,7 +62,7 @@ fn enable(state: &mut RunSetState, kind: RunSetDimensionKind, enabled: bool) {
         .id
         .clone();
     let transaction = dispatch(state, RunSetAction::SetEnabled { id, enabled });
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
@@ -80,7 +80,7 @@ fn set_values(state: &mut RunSetState, kind: RunSetDimensionKind, text: &str) {
             text: text.to_owned(),
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 #[test]
@@ -552,15 +552,16 @@ fn a_refused_command_changes_nothing_and_still_leaves_a_receipt() {
     );
 
     assert!(!transaction.was_adopted());
-    assert_eq!(transaction.receipt.error_ids, ["RUNSET-DIMENSION-MISSING"]);
+    assert_eq!(
+        transaction.refusal.map(|error| error.id),
+        Some("RUNSET-DIMENSION-MISSING")
+    );
     assert_eq!(state.dimensions, before.dimensions);
     assert_eq!(state.revision, before.revision);
-    assert_eq!(state.receipts.len(), 1);
-    assert!(transaction.receipt.digest.starts_with("fnv1a64-"));
 }
 
 #[test]
-fn a_restored_snapshot_is_the_declaration_again_and_keeps_the_receipt_log() {
+fn a_restored_snapshot_is_the_declaration_again() {
     let mut state = RunSetState::pvt_fixture();
     let untouched = state.snapshot();
     set_values(&mut state, RunSetDimensionKind::Temperature, "0\n50");
@@ -572,11 +573,6 @@ fn a_restored_snapshot_is_the_declaration_again_and_keeps_the_receipt_log() {
     assert!(
         state.revision > edited,
         "a restored space is a new revision, so no revision names two spaces"
-    );
-    assert_eq!(
-        state.receipts.len(),
-        1,
-        "restoring a space does not unmake the record that the edit happened"
     );
 }
 
@@ -598,7 +594,7 @@ fn a_model_file_is_stepped_by_one_row_and_each_file_may_have_one() {
             state,
             RunSetAction::AddDimension(RunSetDimensionKind::ModelSection),
         );
-        assert!(add.was_adopted(), "{:?}", add.receipt);
+        assert!(add.was_adopted(), "{:?}", add.refusal);
         let row = state.dimensions.last_mut().expect("the added row");
         row.target = AxisTarget::ModelFile {
             file: Some(file.to_owned()),
@@ -640,7 +636,7 @@ fn a_model_file_is_stepped_by_one_row_and_each_file_may_have_one() {
             enabled: false,
         },
     );
-    assert!(off.was_adopted(), "{:?}", off.receipt);
+    assert!(off.was_adopted(), "{:?}", off.refusal);
     assert!(validate(&state, 1).is_ready());
 }
 
@@ -660,7 +656,10 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
         RunSetAction::AddDimension(RunSetDimensionKind::Supply),
     );
     assert!(!transaction.was_adopted());
-    assert_eq!(transaction.receipt.error_ids, ["RUNSET-DIMENSION-KIND"]);
+    assert_eq!(
+        transaction.refusal.map(|error| error.id),
+        Some("RUNSET-DIMENSION-KIND")
+    );
 
     let id = state
         .dimensions
@@ -684,7 +683,7 @@ fn singleton_environment_kinds_are_unique_but_named_authorities_are_repeatable()
         &mut state,
         RunSetAction::AddDimension(RunSetDimensionKind::Supply),
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     let added = state
         .dimensions
         .last()
@@ -711,7 +710,7 @@ fn distinct_parameter_authorities_compose_and_duplicate_authorities_fail_closed(
         &mut state,
         RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
     );
-    assert!(add.was_adopted(), "{:?}", add.receipt);
+    assert!(add.was_adopted(), "{:?}", add.refusal);
     let second_id = state
         .dimensions
         .last()
@@ -931,11 +930,12 @@ fn key_of(state: &RunSetState, index: usize) -> String {
 fn exclude(state: &mut RunSetState, key: &str) {
     let transaction = dispatch(
         state,
-        RunSetAction::ExcludePoint {
-            key: key.to_owned(),
+        RunSetAction::SwitchPoints {
+            keys: vec![key.to_owned()],
+            on: false,
         },
     );
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 }
 
 #[test]
@@ -970,10 +970,111 @@ fn excluding_one_point_shortens_the_space_by_exactly_that_point() {
     );
 
     // Putting it back is the same transaction in reverse.
-    let transaction = dispatch(&mut state, RunSetAction::IncludePoint { key });
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    let transaction = dispatch(
+        &mut state,
+        RunSetAction::SwitchPoints {
+            keys: vec![key],
+            on: true,
+        },
+    );
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
     assert_eq!(state.composition.mode, RunSetCompositionMode::Cartesian);
     assert_eq!(validate(&state, 1).forecast.point_count, 27);
+}
+
+/// Many points are switched together, all of them or none, and one of them
+/// that is not there to switch leaves the others as they were.
+#[test]
+fn points_are_switched_together_or_not_at_all() {
+    let mut state = bound_default();
+    let keys = compose(&state)
+        .expect("composes")
+        .iter()
+        .take(9)
+        .map(RunSetPoint::point_key)
+        .collect::<Vec<_>>();
+    let switch = |keys: &[String], on| RunSetAction::SwitchPoints {
+        keys: keys.to_vec(),
+        on,
+    };
+    let before = state.clone();
+    let off = switch(&keys, false);
+    assert!(dispatch(&mut state, off.clone()).was_adopted());
+    assert_eq!(off.describe(&before, &state), "9 points switched off");
+    assert_eq!(state.point_count(), 18);
+    assert_eq!(state.revision, before.revision + 1, "one edit");
+
+    let held = state.clone();
+    let mixed = [keys[0].clone(), key_of(&state, 20)];
+    let refused = dispatch(&mut state, switch(&mixed, true));
+    assert!(!refused.was_adopted(), "one of them is on already");
+    assert_eq!(state, held, "and the other stays off");
+
+    assert!(dispatch(&mut state, switch(&keys, true)).was_adopted());
+    assert_eq!(state.point_count(), 27);
+}
+
+/// The points read by key are the points the space expands to: every point
+/// of it, none switched off, in either composition and with a corner that
+/// leaves some rows to the sweep.
+#[test]
+fn the_points_read_by_key_are_the_points_the_space_makes() {
+    for mode in [
+        RunSetCompositionMode::Cartesian,
+        RunSetCompositionMode::Zipped,
+    ] {
+        let mut state = bound_default();
+        let supply = state
+            .dimensions
+            .iter()
+            .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
+            .expect("the supply row")
+            .id
+            .clone();
+        for action in [
+            RunSetAction::AddCorner {
+                name: "low".to_owned(),
+            },
+            RunSetAction::SetCornerValue {
+                id: format!("corner-{:03}", state.sequence),
+                dimension_id: supply,
+                text: "0.8".to_owned(),
+            },
+            RunSetAction::SetComposition(state.composition.with_mode(mode)),
+        ] {
+            let done = dispatch(&mut state, action);
+            assert!(done.was_adopted(), "{:?}", done.refusal);
+        }
+        let every = compose(&state)
+            .expect("composes")
+            .iter()
+            .map(RunSetPoint::space_key)
+            .collect::<Vec<_>>();
+        exclude(&mut state, &every[1]);
+        let runs = resolve_space(&state)
+            .expect("resolves")
+            .iter()
+            .map(RunSetPoint::space_key)
+            .collect::<Vec<_>>();
+        let keys = PointKeys::declared(&state).expect("the space is declared");
+        for key in &every {
+            assert_eq!(keys.runs(key), runs.contains(key), "{mode:?}: {key}");
+        }
+        for no_point in [
+            "",
+            "corner-001",
+            every[0].split('+').next().unwrap_or_default(),
+        ] {
+            assert!(!keys.runs(no_point), "{mode:?}: {no_point}");
+        }
+    }
+
+    // Paired rows of different lengths make no points, by key or expanded.
+    let mut unpaired = bound_default();
+    unpaired.composition.mode = RunSetCompositionMode::Zipped;
+    set_values(&mut unpaired, RunSetDimensionKind::Temperature, "25\n125");
+    assert!(resolve_space(&unpaired).is_none());
+    assert!(PointKeys::declared(&unpaired).is_none());
 }
 
 #[test]
@@ -989,7 +1090,7 @@ fn a_point_identity_survives_reordering_the_dimensions_that_built_it() {
         .id
         .clone();
     let transaction = dispatch(&mut state, RunSetAction::MoveDimension { id, later: true });
-    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
 
     let validation = validate(&state, 1);
     assert_eq!(
@@ -1106,13 +1207,17 @@ fn an_exclusion_naming_no_point_is_refused_at_the_transaction() {
     let mut state = RunSetState::pvt_fixture();
     let transaction = dispatch(
         &mut state,
-        RunSetAction::ExcludePoint {
-            key: "dimension-process-value-sf".to_owned(),
+        RunSetAction::SwitchPoints {
+            keys: vec!["dimension-process-value-sf".to_owned()],
+            on: false,
         },
     );
 
     assert!(!transaction.was_adopted());
-    assert_eq!(transaction.receipt.error_ids, ["RUNSET-EXCLUSION-UNKNOWN"]);
+    assert_eq!(
+        transaction.refusal.map(|error| error.id),
+        Some("RUNSET-EXCLUSION-UNKNOWN")
+    );
     assert_eq!(state.composition.mode, RunSetCompositionMode::Cartesian);
 }
 
@@ -1475,7 +1580,7 @@ fn add_variable_axis(state: &mut RunSetState) -> String {
         state,
         RunSetAction::AddDimension(RunSetDimensionKind::Parameter),
     );
-    assert!(added.was_adopted(), "{:?}", added.receipt);
+    assert!(added.was_adopted(), "{:?}", added.refusal);
     state
         .dimensions
         .last()
@@ -1763,7 +1868,7 @@ fn temperature_axis(state: &mut RunSetState) -> String {
         state,
         RunSetAction::AddDimension(RunSetDimensionKind::Temperature),
     );
-    assert!(added.was_adopted(), "{:?}", added.receipt);
+    assert!(added.was_adopted(), "{:?}", added.refusal);
     state
         .dimensions
         .last()
@@ -1790,7 +1895,7 @@ fn a_switched_off_point_stays_off_in_either_mode() {
                 enabled: true,
             },
         );
-        assert!(enabled.was_adopted(), "{:?}", enabled.receipt);
+        assert!(enabled.was_adopted(), "{:?}", enabled.refusal);
     }
     let paired = |state: &mut RunSetState| {
         let composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
@@ -1819,7 +1924,13 @@ fn a_switched_off_point_stays_off_in_either_mode() {
     // In the paired space, 3 at -40 degrees is no point at all.
     paired(&mut state);
     let unpaired = key_of_cartesian(&state, 2);
-    let refused = dispatch(&mut state, RunSetAction::ExcludePoint { key: unpaired });
+    let refused = dispatch(
+        &mut state,
+        RunSetAction::SwitchPoints {
+            keys: vec![unpaired],
+            on: false,
+        },
+    );
     assert!(!refused.was_adopted());
     let first = key_of(&state, 0);
     exclude(&mut state, &first);

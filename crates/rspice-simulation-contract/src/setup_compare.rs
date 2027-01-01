@@ -632,7 +632,6 @@ fn bookkeeping(key: &str) -> bool {
     key == "id"
         || key == "revision"
         || key == "sequence"
-        || key == "receipts"
         || key == "members"
         || key.ends_with("_id")
         || key.ends_with("_ids")

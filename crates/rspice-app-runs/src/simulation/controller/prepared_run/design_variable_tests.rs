@@ -417,7 +417,7 @@ fn a_swept_variable_reads_values_written_with_their_units() {
             text: "1kohm, 2.2 kohm".to_owned(),
         },
     );
-    assert!(written.was_adopted(), "{:?}", written.receipt);
+    assert!(written.was_adopted(), "{:?}", written.refusal);
 
     let mut spare = dispatched_decks(&mut state)
         .iter()
@@ -468,8 +468,14 @@ fn a_switched_off_point_is_not_run_in_either_mode() {
     state.model.sim_setup.run_set.dimensions = vec![axis];
     let run_set = &mut state.model.sim_setup.run_set;
     let key = compose(run_set).expect("the space composes")[1].point_key();
-    let switched = dispatch(run_set, RunSetAction::ExcludePoint { key });
-    assert!(switched.was_adopted(), "{:?}", switched.receipt);
+    let switched = dispatch(
+        run_set,
+        RunSetAction::SwitchPoints {
+            keys: vec![key],
+            on: false,
+        },
+    );
+    assert!(switched.was_adopted(), "{:?}", switched.refusal);
 
     for mode in [
         RunSetCompositionMode::Cartesian,
@@ -478,7 +484,7 @@ fn a_switched_off_point_is_not_run_in_either_mode() {
         let run_set = &mut state.model.sim_setup.run_set;
         let composition = run_set.composition.with_mode(mode);
         let changed = dispatch(run_set, RunSetAction::SetComposition(composition));
-        assert!(changed.was_adopted(), "{:?}", changed.receipt);
+        assert!(changed.was_adopted(), "{:?}", changed.refusal);
         let mut spare = dispatched_decks(&mut state)
             .iter()
             .map(|deck| {
