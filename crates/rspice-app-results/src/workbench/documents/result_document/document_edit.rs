@@ -378,7 +378,7 @@ pub fn add_pane_choices<'a>(
             .content
             .visualization_document(document_id)?;
         let pane = document.panes().iter().find(|pane| pane.id == pane_id)?;
-        Some(format!("{} · after {}", document.title(), pane.title))
+        Some(format!("{} · {}", document.title(), pane.title))
     });
     let refusal = if position.is_none() {
         Some("Open a result document to add a pane to it.".to_owned())

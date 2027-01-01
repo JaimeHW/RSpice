@@ -23,7 +23,7 @@ pub struct AddPaneDraft {
 
 /// What the form offers, resolved by the host against the retained datasets.
 pub struct AddPaneChoices<'a> {
-    /// The selected pane the new one follows.
+    /// The document and the selected pane in it, which the new one follows.
     pub anchor: String,
     /// Finished runs, named as the data browser names them.
     pub datasets: Vec<(DatasetId, String)>,
