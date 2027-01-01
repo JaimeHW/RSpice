@@ -62,12 +62,14 @@ EXPECTED_ABI_CHECKS = 92
 VERDICT_TIMEOUT_SECONDS = 180.0
 VERDICT_PATH = "/rspice-qualification"
 
-# Deliberately loose. The regression worth catching here is structural -- a
-# capability bound to a wasm-bindgen wrapper rather than a raw export, or a
-# model that stopped fusing -- and each costs a JavaScript call per operation
-# or per contribution, which is orders of magnitude. A tight ceiling would
-# instead track how loaded the CI runner happened to be.
-MAX_NANOSECONDS_PER_STAMP = 25000.0
+# Six to nine times what a stamp costs in each browser on a desktop PC: about
+# 3 us in Chromium, 4 us in WebKit and 11 us in Firefox. Firefox alone read 8 to
+# 27 us on hosted runners over four nights in which its cost on one PC did not
+# change, so a tighter ceiling would measure the runner. This is for a stamp
+# that became many times slower. It cannot see a capability bound through a
+# JavaScript wrapper, which adds about a tenth; the worker takes those from the
+# module's own exports, and the kernel probe refuses a model that stopped fusing.
+MAX_NANOSECONDS_PER_STAMP = {"chromium": 25000.0, "webkit": 25000.0, "firefox": 100000.0}
 
 VERDICT: dict[str, str] = {}
 VERDICT_ARRIVED = threading.Event()
@@ -279,12 +281,11 @@ def main() -> None:
         )
 
     nanoseconds = read_nanoseconds_per_stamp(VERDICT.get("nsPerStamp"))
-    if nanoseconds > MAX_NANOSECONDS_PER_STAMP:
+    ceiling = MAX_NANOSECONDS_PER_STAMP[args.browser]
+    if nanoseconds > ceiling:
         raise SystemExit(
             f"browser WASM JIT stamp cost regressed: {nanoseconds:.1f} ns/stamp "
-            f"exceeds the {MAX_NANOSECONDS_PER_STAMP} ns ceiling. A capability bound to a "
-            "wasm-bindgen wrapper instead of a raw export, or a driver that stopped "
-            "fusing, still computes the right answer and only shows up here."
+            f"in {args.browser} exceeds the {ceiling} ns ceiling, many times its usual cost."
         )
     print(
         f"{args.browser} WASM JIT qualification passed: ABI {EXPECTED_WASM_JIT_ABI_VERSION}, "

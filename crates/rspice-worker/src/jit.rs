@@ -233,9 +233,8 @@ fn expect_exact_probe_values(what: &str, actual: &[f64], expected: &[f64]) -> Re
 ///
 /// The three checks reach three different paths: the contributions come from
 /// the fused evaluation driver, the derivatives from the per-entry Jacobian
-/// exports, and the timing from the fused stamp driver. The timing is the only
-/// evidence that catches a capability bound to a JavaScript wrapper rather
-/// than a raw export, because such a build still computes the right answer.
+/// exports, and the timing from the fused stamp driver. The timing shows a
+/// stamp that became many times slower and still computes the right answer.
 pub fn rspice_ui_wasm_jit_run_kernel_probe() -> Result<wasm_bindgen::JsValue, String> {
     let report = compile_wasm_jit_kernel_probe()?;
     let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
