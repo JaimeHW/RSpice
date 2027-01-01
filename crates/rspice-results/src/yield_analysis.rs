@@ -211,11 +211,12 @@ pub fn calculate_distribution_stats(values: &[f64], spec: &YieldSpec) -> Distrib
         .map(|value| (value - mean).powi(2))
         .sum::<f64>();
     let variance = variance_num / (n - 1.0);
-    let std_dev = if variance.is_finite() && variance > 0.0 {
-        variance.sqrt()
-    } else {
-        0.0
-    };
+    let std_dev =
+        if variance.is_finite() && crate::population_statistics::has_spread(&finite_values) {
+            variance.sqrt()
+        } else {
+            0.0
+        };
 
     finite_values.sort_by(f64::total_cmp);
     let lower_mid = finite_values[(finite_values.len() - 1) / 2];
@@ -252,6 +253,33 @@ pub fn calculate_distribution_stats(values: &[f64], spec: &YieldSpec) -> Distrib
         cp,
         cpk,
     }
+}
+
+/// Trials that all gave one value have no spread, so no capability, no shape
+/// and no normality, though their mean is rounded; a spread past the rounding
+/// of the values counts.
+#[cfg(test)]
+#[test]
+fn values_that_are_all_one_number_have_no_capability_and_no_normality() {
+    let limit = YieldSpec::lower("reference", 0.0, "");
+    for value in [0.1, 4.999_7] {
+        let same = vec![value; 10];
+        let mean = same.iter().sum::<f64>() / 10.0;
+        let stats = calculate_distribution_stats(&same, &limit);
+        assert_eq!((stats.std_dev, stats.cpk), (0.0, None), "{value}");
+        assert_eq!((stats.skewness, stats.kurtosis), (None, None), "{value}");
+        assert_eq!(crate::population::std_dev(&same), Some(0.0), "{value}");
+        assert!(
+            crate::population_statistics::ppcc_normality(&same).is_none(),
+            "{value} with the mean {mean}"
+        );
+    }
+    let apart = (0..10)
+        .map(|trial| 0.1 * (1.0 + 1e-12 * f64::from(trial)))
+        .collect::<Vec<_>>();
+    let stats = calculate_distribution_stats(&apart, &limit);
+    assert!(stats.std_dev > 0.0 && stats.cpk.is_some());
+    assert!(crate::population_statistics::ppcc_normality(&apart).is_some());
 }
 
 #[cfg(test)]

@@ -546,10 +546,16 @@ pub fn mean(values: &[f64]) -> Option<f64> {
 }
 
 /// Sample standard deviation (n − 1). `None` below two samples, where the
-/// quantity is not defined rather than zero.
+/// quantity is not defined rather than zero; zero for values that differ by
+/// no more than their rounding.
 pub fn std_dev(values: &[f64]) -> Option<f64> {
     if values.len() < 2 {
         return None;
+    }
+    if values.iter().all(|value| value.is_finite())
+        && !crate::population_statistics::has_spread(values)
+    {
+        return Some(0.0);
     }
     let mean = mean(values)?;
     let variance = values
@@ -692,7 +698,8 @@ pub fn cpk(values: &[f64], limit: &PopulationLimit) -> Option<f64> {
 
 /// Pearson's r over paired samples.
 pub fn pearson(xs: &[f64], ys: &[f64]) -> Option<f64> {
-    if xs.len() != ys.len() || xs.len() < 2 {
+    let spread = crate::population_statistics::has_spread;
+    if xs.len() != ys.len() || xs.len() < 2 || !spread(xs) || !spread(ys) {
         return None;
     }
     let (mean_x, mean_y) = (mean(xs)?, mean(ys)?);

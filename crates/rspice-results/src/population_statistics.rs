@@ -8,9 +8,24 @@ fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
 }
 
+/// Whether the finite values of `values` differ by more than their own
+/// rounding. The mean of values that are all one number is not always that
+/// number, as ten times 0.1 adds up to 0.9999999999999999, and what each then
+/// lies from it is no spread to work a capability or a shape out of.
+#[must_use]
+pub fn has_spread(values: &[f64]) -> bool {
+    let (min, max) = values
+        .iter()
+        .filter(|value| value.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(*value), high.max(*value))
+        });
+    max - min > 4.0 * f64::EPSILON * max.abs().max(min.abs())
+}
+
 /// Pearson's r over paired samples; `None` where either has no spread.
 pub fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
-    if xs.len() != ys.len() || xs.len() < 2 {
+    if xs.len() != ys.len() || xs.len() < 2 || !has_spread(xs) || !has_spread(ys) {
         return None;
     }
     let (mean_x, mean_y) = (mean(xs)?, mean(ys)?);
@@ -29,12 +44,7 @@ pub fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
 /// the set has any spread at all.
 fn central_moments(values: &[f64]) -> Option<(f64, f64, f64)> {
     let mean = mean(values)?;
-    let (min, max) = values
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
-            (lo.min(*value), hi.max(*value))
-        });
-    if max <= min || max.is_nan() || min.is_nan() {
+    if !has_spread(values) {
         return None;
     }
     let n = values.len() as f64;
