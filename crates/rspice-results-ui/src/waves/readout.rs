@@ -258,8 +258,8 @@ struct MeasuredTrace {
     stats: WindowStats,
     /// Whether its kind reads an average and an rms.
     rms: bool,
-    /// Its mean period over the window, where it repeats there and is a
-    /// time signal a reading keeps.
+    /// Its mean period over the window, where it is a value over time that
+    /// repeats there.
     period: Option<f64>,
     /// The lowest and highest it reaches over its record, which a reading
     /// finer than it resolves is settled against.
@@ -437,6 +437,12 @@ impl Measurements {
     }
 }
 
+/// Whether the period of `trace`, or of `branch` of it, is read: a value
+/// over time, the shown run's as another run's or another point's.
+fn reads_period(model: &StripModel, trace: &StripTrace, branch: Option<usize>) -> bool {
+    model.x_unit == "s" && branch.is_none() && trace.kind == TraceKind::Value
+}
+
 fn has_rms(kind: TraceKind) -> bool {
     matches!(
         kind,
@@ -491,13 +497,12 @@ struct PlannedTrace {
     y: SharedWaveformValues,
     shape: Arc<SweepShape>,
     rms: bool,
-    /// Whether its period is read: a time signal's, that a reading keeps.
+    /// Whether its period is read; see [`reads_period`].
     period: bool,
 }
 
 impl MeasurementPlan {
     fn of(model: &StripModel, window: Option<(f64, f64)>) -> Self {
-        let time = model.x_unit == "s";
         let mut traces = Vec::new();
         for (index, trace) in model.traces.iter().enumerate() {
             if !trace.visible {
@@ -511,7 +516,7 @@ impl MeasurementPlan {
                     y: trace.y.clone(),
                     shape: Arc::clone(&trace.shape),
                     rms: has_rms(trace.kind),
-                    period: time && keeps(trace, branch),
+                    period: reads_period(model, trace, branch),
                 });
             }
         }
@@ -1208,7 +1213,6 @@ pub fn measurement_values(
     quantity_policy: QuantityPresentationPolicy,
     display_name: DisplayName<'_>,
 ) -> Vec<MeasurementRow> {
-    let time = model.x_unit == "s";
     let mut rows = 0;
     let mut traces = Vec::new();
     for (index, trace) in model.traces.iter().enumerate() {
@@ -1222,7 +1226,7 @@ pub fn measurement_values(
                 &trace.y,
                 &trace.shape,
                 window,
-                time && keeps(trace, branch),
+                reads_period(model, trace, branch),
                 stats,
             );
             let extent = if trace.y.is_stored() {

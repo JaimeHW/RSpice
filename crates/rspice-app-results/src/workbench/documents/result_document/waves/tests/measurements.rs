@@ -57,6 +57,23 @@ fn a_repeating_trace_reads_its_period_and_frequency() {
     );
     assert_eq!(rows[5].keep.as_deref(), Some("period(V(out))"));
     assert_eq!(rows[6].keep.as_deref(), Some("freq(V(out))"));
+
+    // Another run's curve of it, or another point's, reads the same seven,
+    // and none of them is a function the calculator could keep.
+    let mut behind = model.clone();
+    behind.traces[0].overlay = true;
+    let others = readout::measurement_values(
+        &mut state.results.results.session.derived,
+        &behind,
+        Some((2.5e-3, 7.5e-3)),
+        4,
+        state.model.preferences.quantity_presentation_policy(),
+        &rspice_results_ui::waves::as_returned,
+    );
+    let values: Vec<&str> = others.iter().map(|row| row.value.as_str()).collect();
+    let own: Vec<&str> = rows.iter().map(|row| row.value.as_str()).collect();
+    assert_eq!(values, own);
+    assert!(others.iter().all(|row| row.keep.is_none()), "{others:?}");
 }
 
 fn transient(x: Vec<f64>, y: Vec<f64>) -> ResultsTestHost {
