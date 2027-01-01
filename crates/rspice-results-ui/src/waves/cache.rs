@@ -109,8 +109,8 @@ struct CachedModels {
     /// is worked out from it, a level in decibels, a noise density or the
     /// shape of a sweep that falls.
     awaiting: Vec<SharedWaveformValues>,
-    /// The axes held in memory being classified away from the frame as the
-    /// models were built: once one has arrived, a build gives its curves
+    /// The axes held in memory the models were made without, each classified
+    /// away from the frame: once one has arrived, a build gives its curves
     /// their shape.
     classifying: Vec<crate::derived::Classification>,
 }
@@ -216,6 +216,14 @@ impl CachedModels {
 }
 
 impl ModelsCache {
+    /// The axes the models the view last asked for holds were made without,
+    /// each classified away from the frame.
+    pub fn unshaped(&self) -> &[crate::derived::Classification] {
+        self.views
+            .get(&self.serving)
+            .map_or(&[], |cached| &cached.classifying)
+    }
+
     /// Which generation of strip models the view last asked for holds.
     /// Anything derived from the models keys on this rather than on the data
     /// version alone: hiding a trace changes the models without changing the
@@ -397,6 +405,7 @@ impl ModelsCache {
         }
         // What was noted since the last build is no part of this one.
         input.derived.take_unread();
+        input.derived.take_unshaped();
         let mut built = (maker.build)(input.derived, input.projection, input.waveform_visibility);
         // The reader's X scale replaces the analysis' own, unless a
         // logarithmic axis cannot show the strip's domain.
@@ -438,7 +447,7 @@ impl ModelsCache {
             _ => true,
         });
         let awaiting = input.derived.take_unread();
-        let classifying = input.derived.classifications_under_way();
+        let classifying = input.derived.take_unshaped();
         let models = Arc::new(built);
         self.next_generation(envelopes);
         self.views.insert(
@@ -487,6 +496,7 @@ impl ModelsCache {
         }
         let mut models = Arc::try_unwrap(cached.models).ok()?;
         input.derived.take_unread();
+        input.derived.take_unshaped();
         let touched = retick(&mut *input.derived, &mut models, &edited, input.projection)?;
         for &place in &touched {
             let model = &mut models[place];
@@ -495,6 +505,8 @@ impl ModelsCache {
         }
         let mut awaiting = cached.awaiting;
         awaiting.extend(input.derived.take_unread());
+        let mut classifying = cached.classifying;
+        classifying.extend(input.derived.take_unshaped());
         let models = Arc::new(models);
         self.next_generation(envelopes);
         self.views.insert(
@@ -507,7 +519,7 @@ impl ModelsCache {
                 models: Arc::clone(&models),
                 inks: Default::default(),
                 awaiting,
-                classifying: input.derived.classifications_under_way(),
+                classifying,
             },
         );
         self.keep_envelopes(envelopes);

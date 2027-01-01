@@ -59,6 +59,8 @@ struct Host<'r> {
     looks: HashMap<SourceWaveformPresentationKey, WaveformLook>,
     phase_continuous: bool,
     builds: usize,
+    /// Whether a build lasts until the axes it handed away have arrived.
+    slow: bool,
 }
 
 impl<'r> Host<'r> {
@@ -76,6 +78,7 @@ impl<'r> Host<'r> {
             looks: HashMap::new(),
             phase_continuous: false,
             builds: 0,
+            slow: false,
         }
     }
 
@@ -87,6 +90,7 @@ impl<'r> Host<'r> {
         let run = self.run;
         let (colors, looks) = (&self.colors, &self.looks);
         let builds = &mut self.builds;
+        let slow = self.slow;
         self.cache.get_or_build(
             ModelCacheInput {
                 view: self.view,
@@ -112,7 +116,11 @@ impl<'r> Host<'r> {
                         projection: ProjectionOptions<'_>,
                         visibility: &VisibilityOverrides| {
                     *builds += 1;
-                    built(run, derived, projection, visibility, colors)
+                    let models = built(run, derived, projection, visibility, colors);
+                    while slow && crate::derived::classifying_off_frame() {
+                        std::thread::yield_now();
+                    }
+                    models
                 },
                 retick: |derived: &mut DerivedSeries,
                          models: &mut [StripModel],
@@ -621,4 +629,25 @@ fn panes_that_put_their_own_ticks_in_keep_their_own_models() {
         host.builds, builds,
         "a pane drawn after the other built its models again"
     );
+}
+
+/// A long axis whose shape arrives while the build that handed it away still
+/// goes on is drawn by the next frame, as one that arrives later is.
+#[test]
+fn an_axis_that_arrives_during_its_build_is_drawn_by_the_next() {
+    let samples = crate::derived::FRAME_AXIS_SAMPLES + 1;
+    let time: Vec<f64> = (0..samples).map(|index| index as f64 * 1.0e-9).collect();
+    let trace = RetainedTrace::new("V(out)", time.clone(), time, "").with_unit("V");
+    let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+    run.analyses.push(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN", 0.0).with_waveforms(vec![trace]),
+    );
+    let ticks = VisibilityOverrides::default();
+    let mut host = Host::new(&run);
+    host.slow = true;
+    let shaped = |models: &[StripModel]| !models[0].traces[0].shape.runs().is_empty();
+    assert!(!shaped(&host.models(&ticks)));
+    assert!(shaped(&host.models(&ticks)));
+    host.models(&ticks);
+    assert_eq!(host.builds, 2);
 }

@@ -55,6 +55,8 @@ pub struct DerivedSeries {
         std::collections::HashMap<u64, std::sync::Arc<rspice_results::sampling::SweepShape>>,
     /// The axes held in memory that builds handed away from the frame to classify.
     classifying: classifying::Classifying,
+    /// The axes the build under way did without, each as it was classified away from the frame.
+    unshaped: std::collections::HashMap<SharingKey, Classification>,
     /// How many samples of axes held in memory the build under way classified itself.
     classified_here: usize,
     /// The structure of each distinct X axis one build of the strips classified, with the axis,
@@ -212,6 +214,7 @@ impl DerivedSeries {
             self.classifying.keep_under_way();
             self.axis_shapes.clear();
             self.unread.clear();
+            self.unshaped.clear();
             self.event_lanes.clear();
             self.bus_lanes.clear();
             self.xy_curves.clear();
@@ -308,15 +311,16 @@ impl DerivedSeries {
         } else if let Some(samples) = x.in_memory() {
             if let Some(shape) = self.classifying.arrived(x) {
                 shape
-            } else if !held
-                || samples.len() < rspice_results::waveform::BLOCK_SAMPLES
-                || self.classified_here + samples.len() <= FRAME_AXIS_SAMPLES
-                || !self.classifying.ask(x)
-            {
+            } else {
+                let away = held
+                    && samples.len() >= rspice_results::waveform::BLOCK_SAMPLES
+                    && self.classified_here + samples.len() > FRAME_AXIS_SAMPLES;
+                if let Some(classification) = away.then(|| self.classifying.ask(x)).flatten() {
+                    self.unshaped.insert(sharing, classification);
+                    return None;
+                }
                 self.classified_here += samples.len();
                 std::sync::Arc::new(SweepShape::of(samples))
-            } else {
-                return None;
             }
         } else {
             std::sync::Arc::new(SweepShape::of(&self.whole(x)?))
@@ -332,10 +336,11 @@ impl DerivedSeries {
         self.classified_here = 0;
     }
 
-    /// The axes held in memory still being classified away from the frame: a build after one
-    /// has arrived gives the curves on it their shape.
-    pub fn classifications_under_way(&self) -> Vec<Classification> {
-        self.classifying.under_way()
+    /// The axes held in memory that builds did without since they were last taken: a build after
+    /// one has arrived gives the curves on it their shape. One that arrived while its build went
+    /// on is among them, as that build drew its curves without it.
+    pub(crate) fn take_unshaped(&mut self) -> Vec<Classification> {
+        self.unshaped.drain().map(|(_, axis)| axis).collect()
     }
 
     /// Fetch or classify the monotone structure of a series' X column.

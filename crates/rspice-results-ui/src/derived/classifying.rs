@@ -66,9 +66,13 @@ impl std::fmt::Debug for Classifying {
 }
 
 impl Classifying {
-    /// Wake `ctx` when an axis's shape arrives.
+    /// Wake `ctx` when an axis's shape arrives, and now for one that arrived before the threads
+    /// had a window to wake.
     pub(super) fn wake(&mut self, ctx: &egui::Context) {
-        let _ = self.waker.get_or_init(|| ctx.clone());
+        let named = self.waker.set(ctx.clone()).is_ok();
+        if named && self.axes.values().any(|(_, axis)| axis.arrived()) {
+            ctx.request_repaint();
+        }
     }
 
     /// The shape of the in-memory axis `x` when it has been classified away from the frame.
@@ -77,12 +81,12 @@ impl Classifying {
         classification.0.get().cloned()
     }
 
-    /// Hand `x` to a thread to classify, unless it already is: `false` when no thread could take
+    /// Hand `x` to a thread to classify, unless it already is: `None` when no thread could take
     /// it, for the frame to classify it itself.
-    pub(super) fn ask(&mut self, x: &SharedWaveformValues) -> bool {
+    pub(super) fn ask(&mut self, x: &SharedWaveformValues) -> Option<Classification> {
         let key = x.sharing_key();
-        if self.axes.contains_key(&key) {
-            return true;
+        if let Some((_, classification)) = self.axes.get(&key) {
+            return Some(classification.clone());
         }
         let held = Arc::new(OnceLock::new());
         let (axis, arrived, waker) = (x.clone(), Arc::clone(&held), Arc::clone(&self.waker));
@@ -99,20 +103,11 @@ impl Classifying {
             });
         if spawned.is_err() {
             UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
-            return false;
+            return None;
         }
-        self.axes.insert(key, (x.clone(), Classification(held)));
-        true
-    }
-
-    /// The axes still being classified.
-    pub(super) fn under_way(&self) -> Vec<Classification> {
-        self.axes
-            .values()
-            .map(|(_, classification)| classification)
-            .filter(|classification| !classification.arrived())
-            .cloned()
-            .collect()
+        let classification = Classification(held);
+        self.axes.insert(key, (x.clone(), classification.clone()));
+        Some(classification)
     }
 
     /// Let go of the axes already classified, as of data that changed: an axis still shown is

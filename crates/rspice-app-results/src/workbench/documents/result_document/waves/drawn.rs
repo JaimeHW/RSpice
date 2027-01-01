@@ -47,9 +47,9 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
     let mut models = cached_models(simulation, &mut results, complex_display, &paper);
     // The shape of a long axis arrives a frame later on the sheet. A page is
     // taken once, and may be of a pane no frame has drawn.
-    let classifying = results.session.derived.classifications_under_way();
-    if !classifying.is_empty() {
-        classifying.iter().for_each(Classification::wait);
+    let unshaped = results.models.unshaped();
+    if !unshaped.is_empty() {
+        unshaped.iter().for_each(Classification::wait);
         results.models.invalidate();
         models = cached_models(simulation, &mut results, complex_display, &paper);
     }
