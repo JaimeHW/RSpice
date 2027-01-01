@@ -86,9 +86,10 @@ impl DrawnPoint {
     /// The drawing's, as `model` stands; none where the run has one point.
     pub(in crate::workbench) fn of(model: &Model) -> Option<Self> {
         let point = model.simulation.point_shown_of_several()?;
+        let run = model.simulation.active_run()?;
         Some(Self {
-            run: model.simulation.active_run()?.id,
-            name: crate::state::point_name(point),
+            run: run.id,
+            name: crate::state::point_name(run, point),
         })
     }
 }
@@ -1014,12 +1015,13 @@ impl PopoverRows {
                     .flatten(),
             })
             .collect();
-        let drawing = drawn.map(|drawn| {
+        let run = model.simulation.active_run();
+        let drawing = drawn.zip(run).map(|(drawn, run)| {
             let points: Vec<_> = model
                 .simulation
                 .points_of_the_run_shown()
                 .into_iter()
-                .map(|(at, point)| (at, crate::state::point_name(point)))
+                .map(|(at, point)| (at, crate::state::point_name(run, point)))
                 .collect();
             let shown = points
                 .iter()

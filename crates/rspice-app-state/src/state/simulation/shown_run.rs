@@ -67,12 +67,18 @@ fn point_of(analysis: &AnalysisResult) -> Option<&AnalysisResultPvtPoint> {
     analysis.provenance()?.pvt_point()
 }
 
-/// A run's point as a list of its points names it: by its corner or trial
-/// where it has one, else by every value it holds, the nominal one said to
-/// be it.
+/// A point of `run` as a list of its points names it: by its corner or trial
+/// where it has one, else by the values it differs from the others in, as the
+/// data browser names it, the nominal one said to be it. A run that kept no
+/// account of its points has every value of each named.
 #[must_use]
-pub fn point_name(point: &AnalysisResultPvtPoint) -> String {
-    let named = point.corner().map_or_else(|| point.words(), str::to_owned);
+pub fn point_name(run: &SimulationRun, point: &AnalysisResultPvtPoint) -> String {
+    let named = run
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.point_words(point))
+        .or_else(|| point.corner().map(str::to_owned))
+        .unwrap_or_else(|| point.words());
     if point.is_nominal() && point.trial().is_none() {
         format!("{named} (nominal)")
     } else {
@@ -223,7 +229,7 @@ impl SimulationState {
             .iter()
             .enumerate()
             .filter_map(|(index, analysis)| Some((index, point_of(analysis)?)))
-            .filter(|(_, point)| seen.insert(point_name(point)))
+            .filter(|(_, point)| seen.insert((point.corner(), point.words())))
             .collect()
     }
 

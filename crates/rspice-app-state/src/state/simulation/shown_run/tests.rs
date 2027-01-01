@@ -257,9 +257,10 @@ fn a_value_beside_the_analysis_shown_is_read_at_its_point() {
 
     // Each point is listed once, and picking one shows it.
     let points = state.points_of_the_run_shown();
+    let run = state.active_run().expect("the run shown");
     let names: Vec<_> = points
         .iter()
-        .map(|(at, point)| (*at, point_name(point)))
+        .map(|(at, point)| (*at, point_name(run, point)))
         .collect();
     assert_eq!(
         names,
@@ -270,7 +271,10 @@ fn a_value_beside_the_analysis_shown_is_read_at_its_point() {
         ]
     );
     assert!(state.select_point_of(2));
-    let shown = state.point_shown_of_several().map(point_name);
+    let run = state.active_run().expect("the run shown");
+    let shown = state
+        .point_shown_of_several()
+        .map(|point| point_name(run, point));
     assert_eq!(shown.as_deref(), Some("27 \u{b0}C (nominal)"));
 }
 
