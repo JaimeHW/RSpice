@@ -697,7 +697,7 @@ mod tests {
             block.card(),
             ".CONNECTRULES run_rules\n+ connect a2d #(.vsup(vdd), .ftlo(0.3), .txdel(1e-9), \
              .vthi(1.2));\n+ connect d2a #(.vsup(3.3), .trise(1e-10), .tfall(1e-10), \
-             .rhi(50.0));\n+ connect bidir #(.vsup(3.3), .ftlo(0.3), .fthi(0.7), .txdel(1e-9), \
+             .rhi(50.0));\n+ connect bidir #(.vsup(3.3), .fthi(0.7), .ftlo(0.3), .txdel(1e-9), \
              .trise(1e-10), .tfall(1e-10));"
         );
 
@@ -710,7 +710,7 @@ mod tests {
                 .map(|statement| {
                     let mut statement = statement.clone();
                     // Cleared values come back after the ones that stayed.
-                    let fthi = statement.parameters.remove(1);
+                    let fthi = statement.parameters.remove(0);
                     statement.parameters.push(fthi);
                     statement
                 })
