@@ -62,6 +62,7 @@ use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::commands::ProjectRequest;
 use rspice_app_results::workbench::commands::schematic_cross_probe::ShowSignalOnSchematic;
 use rspice_app_results::workbench::results::ResultsFeature;
+use rspice_app_runs::workbench::app_state::run_preflight::HeldRun;
 use rspice_app_sheets::workbench::sheets::SheetsFeature;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_state::state::command_catalog::CommandKey;
@@ -1148,16 +1149,22 @@ fn run_plan_anyway(app: &mut RSpiceApp) {
         (None, Some(warning)) => Some(warning.drive.clone()),
         _ => None,
     };
-    if !rspice_app_runs::workbench::preflight::run_held_run_anyway(&mut app.state) {
+    let Some(held) = rspice_app_runs::workbench::preflight::run_held_run_anyway(
+        &mut app.state,
+        &mut app.simulation_controller,
+    ) else {
         return;
-    }
-    let plan = app
-        .state
-        .model
-        .sim_setup
-        .active_plan_name()
-        .as_str()
-        .to_owned();
+    };
+    let plan = match held {
+        HeldRun::Tests => "the enabled tests".to_owned(),
+        HeldRun::Plan => app
+            .state
+            .model
+            .sim_setup
+            .active_plan_name()
+            .as_str()
+            .to_owned(),
+    };
     let said = match disk {
         Some(drive) => {
             format!("Running {plan} though it may write more than {drive} has above its reserve.")

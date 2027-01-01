@@ -166,13 +166,7 @@ impl SimulationController {
                 // Its time is from when it starts, not from when it was queued.
                 campaign.started = crate::time_compat::Instant::now();
                 self.active_campaign = Some(campaign);
-                if let Err(error) = self.dispatch_next_campaign_member(state) {
-                    state.model_mut().record(
-                        LogSeverity::Error,
-                        crate::diagnostics::LogSource::Run,
-                        format!("The enabled tests could not start: {error}"),
-                    );
-                }
+                self.dispatch_next_campaign_member(state);
             }
         }
         self.publish_pool(state.model_mut());
@@ -236,7 +230,7 @@ impl SimulationController {
             campaign
                 .pending
                 .iter()
-                .filter_map(|member| member.snapshot.simulation_plan_id())
+                .map(|member| member.test)
                 .collect::<Vec<_>>()
         };
         let mut tests = self

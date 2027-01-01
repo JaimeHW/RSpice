@@ -100,6 +100,7 @@ pub mod workbench {
     pub mod app_state {
         pub mod run_preflight;
     }
+    pub mod enabled_tests;
     pub mod model_bins;
     pub mod preflight;
     pub mod slots {

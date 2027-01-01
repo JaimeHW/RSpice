@@ -143,7 +143,8 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     // A check preparing its run or building its decks, a deck's run being
     // prepared, and a plan's run waiting for memory are stopped the way a
     // run is: Stop stands beside Run until they finish.
-    let checking = cx.runs.preflight.checking.is_some();
+    let checking =
+        cx.runs.preflight.checking.is_some() || cx.runs.preflight.checking_tests.is_some();
     let preparing_deck = cx.runs.preparing_deck.is_some();
     let held_for_memory = cx.runs.preflight.held_for_memory.is_some();
     let held_for_disk = cx.runs.preflight.held_for_disk.is_some();

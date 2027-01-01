@@ -1,7 +1,7 @@
-//! A deck's run, or the enabled tests' start, that waits for a
-//! Verilog-A compile instead of holding the frame.
+//! A deck's run that waits for a Verilog-A compile instead of holding the
+//! frame.
 //!
-//! Both are prepared in the frame that takes the press. A PDK's or a model
+//! It is prepared in the frame that takes the press. A PDK's or a model
 //! library's Verilog-A source compiles on a background thread once a frame
 //! names it, and a preparation that reached a source still compiling waited
 //! for that compile in the frame: the window froze for as long as the compile
@@ -9,8 +9,6 @@
 //! beside the frame instead. The status bar says what waits, the frame loop
 //! carries it out once the sources its preparations read are compiled, and
 //! Stop drops it.
-
-use crate::product::SimulationPlanId;
 
 /// What a queued Run was asked to run. Recheck before consuming it, so
 /// waiting cannot turn a user's next edits into an implicit save and run.
@@ -28,36 +26,24 @@ pub struct QueuedDeck {
 pub struct WaitingPreparations {
     /// Run, pressed for the deck the Netlist workspace runs.
     pub deck_run: Option<Box<QueuedDeck>>,
-    /// The enabled tests' start: the tests, in the order they run.
-    pub enabled_tests: Option<Vec<SimulationPlanId>>,
 }
 
 impl WaitingPreparations {
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
-        self.deck_run.is_none() && self.enabled_tests.is_none()
+        self.deck_run.is_none()
     }
 
-    /// Drop everything that waits. Returns what was dropped, each as the
-    /// reader would name it, for the log line that says so.
-    pub fn cancel(&mut self) -> Vec<String> {
-        let deck_run = self.deck_run.take().map(|_| "the deck's run".to_owned());
-        let tests = self
-            .enabled_tests
-            .take()
-            .map(|_| "the enabled tests".to_owned());
-        deck_run.into_iter().chain(tests).collect()
+    /// Drop what waits. Whether anything did.
+    pub fn cancel(&mut self) -> bool {
+        self.deck_run.take().is_some()
     }
 
     /// What the status bar says while something waits.
-    pub fn status(&self) -> Option<String> {
-        let what = match (self.deck_run.is_some(), self.enabled_tests.is_some()) {
-            (false, false) => return None,
-            (true, false) => "Running the deck",
-            (false, true) => "Running the enabled tests",
-            (true, true) => "Running the deck and the enabled tests",
-        };
-        Some(format!("{what} \u{b7} waiting for the Verilog-A compile"))
+    pub fn status(&self) -> Option<&'static str> {
+        self.deck_run
+            .is_some()
+            .then_some("Running the deck \u{b7} waiting for the Verilog-A compile")
     }
 }
 
@@ -69,13 +55,6 @@ pub fn compiling() -> bool {
         return true;
     }
     rspice_simulation::project_veriloga::external_runtimes::compiling()
-}
-
-/// `prepare`'s result, or `None` when it reached a Verilog-A source another
-/// thread is compiling: it stops there instead of waiting, and [`compiling`]
-/// holds until that compile ends.
-pub fn unless_compiling<R>(prepare: impl FnOnce() -> R) -> Option<R> {
-    rspice_simulation::project_veriloga::external_runtimes::unless_compiling(prepare)
 }
 
 /// Hold [`compiling`] on this thread until the returned guard drops, as a

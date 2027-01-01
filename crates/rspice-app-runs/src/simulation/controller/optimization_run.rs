@@ -33,7 +33,10 @@ use crate::simulation::execution::PreparedRunSnapshot;
 use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisType, RetainedTrace, SimulationRun,
 };
+use rspice_app_state::state::SimulationCampaignMembership;
 use rspice_app_state::workbench::app_state::model::Model;
+use rspice_simulation::execution::preparation::MachineMemory;
+use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 
 /// The optimization a Run press started, between its candidates' runs.
 pub(crate) struct ActiveOptimization {
@@ -57,6 +60,9 @@ pub(crate) struct ActiveOptimization {
     /// The best scored candidate and the run that holds its results.
     best: Option<(usize, u64)>,
     stopped: bool,
+    /// Its place among the enabled tests and the test's name, for the search
+    /// of one of them: each candidate's run is that test's.
+    member: Option<(SimulationCampaignMembership, String)>,
 }
 
 /// What every candidate of a search is prepared from: the session's model as
@@ -64,8 +70,8 @@ pub(crate) struct ActiveOptimization {
 struct CandidateBase {
     model: Model,
     plan: SimulationPlanId,
-    compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
-    machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
+    compilation: Option<ProjectCompileReceipt>,
+    machine_memory: Option<MachineMemory>,
 }
 
 /// A candidate a worker is preparing. Dropped, it tells the worker to stop.
@@ -88,8 +94,13 @@ struct PreparedCandidate {
 }
 
 impl CandidateBase {
-    fn of(state: &impl RunHost, plan: SimulationPlanId) -> Self {
-        let mut model = state.model().clone();
+    fn of(
+        model: &Model,
+        plan: SimulationPlanId,
+        compilation: Option<ProjectCompileReceipt>,
+        machine_memory: Option<MachineMemory>,
+    ) -> Self {
+        let mut model = model.clone();
         let run_set = &mut model.sim_setup.run_set;
         run_set.dimensions.clear();
         run_set.corners.clear();
@@ -97,8 +108,8 @@ impl CandidateBase {
         Self {
             model,
             plan,
-            compilation: state.veriloga_compilation().cloned(),
-            machine_memory: super::machine_memory::machine_memory(),
+            compilation,
+            machine_memory,
         }
     }
 
@@ -328,10 +339,15 @@ fn words_of(sentence: &str) -> String {
 }
 
 impl ActiveOptimization {
-    /// The optimization the active test's setup asks for, or, in a few
-    /// words, what to change before it can run.
-    fn resolve(state: &impl RunHost) -> Result<Self, String> {
-        let model = state.model();
+    /// The optimization the setup of `model`'s open test asks for, or, in a
+    /// few words, what to change before it can run. Its candidates are
+    /// prepared with the project's Verilog-A as `compilation` has it and the
+    /// machine's memory as `machine_memory` read it.
+    pub(super) fn resolve(
+        model: &Model,
+        compilation: Option<ProjectCompileReceipt>,
+        machine_memory: Option<MachineMemory>,
+    ) -> Result<Self, String> {
         let (plan, _) = model
             .active_plan_revision()
             .ok_or_else(|| "no test is open".to_owned())?;
@@ -346,7 +362,12 @@ impl ActiveOptimization {
             outputs,
         } = Readied::of(model, plan, payload).map_err(|why| why.words())?;
         Ok(Self {
-            base: Some(Box::new(CandidateBase::of(state, plan))),
+            base: Some(Box::new(CandidateBase::of(
+                model,
+                plan,
+                compilation,
+                machine_memory,
+            ))),
             preparing: None,
             setup: model.sim_setup.run_set.optimization.clone(),
             search,
@@ -358,6 +379,7 @@ impl ActiveOptimization {
             in_flight: None,
             best: None,
             stopped: false,
+            member: None,
         })
     }
 
@@ -545,12 +567,13 @@ impl SimulationController {
         // runs, one candidate at a time.
         self.clear_prepared_run();
         state.runs_mut().preflight.invalidate();
-        match ActiveOptimization::resolve(&*state) {
-            Ok(active) => {
-                let start = active.search.start();
-                self.active_optimization = Some(active);
-                self.prepare_candidate(state, start);
-            }
+        let resolved = ActiveOptimization::resolve(
+            state.model(),
+            state.veriloga_compilation().cloned(),
+            super::machine_memory::machine_memory(),
+        );
+        match resolved {
+            Ok(active) => self.start_search(state, active),
             // Run is greyed while the setup will not run, so this answers a
             // setup that changed between the press and the start.
             Err(reason) => {
@@ -565,6 +588,26 @@ impl SimulationController {
                 state.prompt_warning(message);
             }
         }
+    }
+
+    /// Start the search `active` at its first candidate.
+    fn start_search(&mut self, state: &mut impl RunHost, active: ActiveOptimization) {
+        let start = active.search.start();
+        self.active_optimization = Some(active);
+        self.prepare_candidate(state, start);
+    }
+
+    /// Start the search of one of the enabled tests, named `name`, whose
+    /// place among them is `membership`. The next test starts when it ends.
+    pub(super) fn start_optimization_member(
+        &mut self,
+        state: &mut impl RunHost,
+        mut search: ActiveOptimization,
+        membership: SimulationCampaignMembership,
+        name: String,
+    ) {
+        search.member = Some((membership, name));
+        self.start_search(state, search);
     }
 
     /// Have a worker prepare the run of the candidate `values`, which starts
@@ -631,10 +674,14 @@ impl SimulationController {
         };
         active.preparing = None;
         let status = active.candidate_words();
+        let member = active.member.clone();
         let started = snapshot
             .and_then(|snapshot| self.run_authorization.authorize_campaign_member(*snapshot))
             .and_then(|dispatch| {
-                self.start_authorized_dispatch(state, dispatch, None, None, None)
+                let member = member
+                    .as_ref()
+                    .map(|(membership, name)| (membership.clone(), name.as_str()));
+                self.start_authorized_dispatch(state, dispatch, member, None, None)
                     .map_err(|error| error.to_string())
             });
         match started {
@@ -658,6 +705,7 @@ impl SimulationController {
         let execution = &mut state.model_mut().simulation.execution;
         execution.trigger_abort = false;
         execution.abort_request = None;
+        self.stop_campaign();
         if let Some(active) = self.active_optimization.take() {
             self.finish_optimization(state, active, Ending::Stopped);
         }
@@ -734,15 +782,28 @@ impl SimulationController {
         }
     }
 
-    /// End the search: the best run keeps the history of every candidate
-    /// and is shown, and the Console says how it ended. A search that could
-    /// not go on is a failure of the run asked for, so a notice says it too.
+    /// End the search and say how, and go on with the enabled tests where it
+    /// was one of them: a search that kept no run, or could not go on, is a
+    /// test that failed.
     fn finish_optimization(
         &mut self,
         state: &mut impl RunHost,
         active: ActiveOptimization,
         ending: Ending,
     ) {
+        let member = active.member.is_some();
+        let best = active.best.map(|(_, run)| run);
+        let succeeded = best.is_some() && !matches!(ending, Ending::Refused(_));
+        Self::conclude_optimization(state, active, ending);
+        if member {
+            self.complete_campaign_member(state, succeeded, best);
+        }
+    }
+
+    /// The best run keeps the history of every candidate and is shown, and
+    /// the Console says how the search ended. A search that could not go on
+    /// is a failure of the run asked for, so a notice says it too.
+    fn conclude_optimization(state: &mut impl RunHost, active: ActiveOptimization, ending: Ending) {
         let count = active.scored.len();
         let best_readings = active.best.map(|(index, _)| &active.readings[index]);
         let (setup, scales) = (&active.setup, active.scales());

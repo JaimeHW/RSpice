@@ -47,17 +47,12 @@ const fn docks_in(workspace: Workspace) -> SurfaceDocks {
     SurfaceDocks::of(SurfaceId::from_workspace(workspace))
 }
 
-/// Carry out a deck's run or the enabled tests' start that waits for a
-/// Verilog-A compile, once it has ended. Nothing is lent while nothing waits.
+/// Carry out a deck's run that waits for a Verilog-A compile, once it has
+/// ended. Nothing is lent while nothing waits.
 fn poll_waiting_preparations(app: &mut RSpiceApp) {
     if app.state.runs.waiting.deck_run.is_some() {
         rspice_app_code::workbench::code::deck_run::poll_waiting_deck_run(&mut features::cx::<
             rspice_app_code::workbench::code::SourceFeature,
-        >(app));
-    }
-    if app.state.runs.waiting.enabled_tests.is_some() {
-        rspice_app_simulate::workbench::simulate::enabled_tests::poll_waiting(&mut features::cx::<
-            rspice_app_simulate::workbench::simulate::SimulateFeature,
         >(app));
     }
 }
@@ -99,9 +94,11 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // is finished, or stopped, on whichever frame finds it so, whatever that
     // frame shows.
     preflight::poll(&mut app.state, &mut app.simulation_controller);
-    // So is a manual deck's validation, or the enabled tests' start, that
-    // waits for a Verilog-A compile: it is carried out on the first frame after the
-    // compile ends.
+    // The enabled tests are checked beside the window too, and start on the
+    // first frame after the last of them is ready.
+    rspice_app_runs::workbench::enabled_tests::poll(&mut app.state, &mut app.simulation_controller);
+    // So is a manual deck's validation that waits for a Verilog-A compile: it
+    // is carried out on the first frame after the compile ends.
     poll_waiting_preparations(app);
     // A file imported into a stimulus is read beside the window, and goes
     // in on the first frame after, whatever that frame shows.

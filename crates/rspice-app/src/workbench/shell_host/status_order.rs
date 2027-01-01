@@ -545,6 +545,7 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
                 availability,
                 app.state.model.simulation.execution.has_active_execution()
                     || checking.is_some()
+                    || app.state.runs.preflight.checking_tests.is_some()
                     || app.state.runs.preparing_deck.is_some()
                     || !app.state.runs.waiting.is_empty(),
             ),
@@ -596,6 +597,11 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
             }
             (None, DeckAction::Check) => format!("Checking {}. Stop drops it.", deck.name),
         })
+    } else if app.state.runs.preflight.checking_tests.is_some() {
+        Cow::Borrowed(
+            "Checking and preparing the enabled tests. They start when the last is ready; Stop \
+             drops them.",
+        )
     } else if !app.state.runs.waiting.is_empty() {
         Cow::Borrowed("Waits for the Verilog-A compile running in the background. Stop drops it.")
     } else if let Some(outcome) = &outcome {
@@ -853,6 +859,7 @@ fn engine_words(app: &RSpiceApp, availability: &EngineAvailability) -> Option<St
         None => paused_words(app)
             .or_else(|| memory_words(app))
             .or_else(|| deck_preparing_words(app))
+            .or_else(|| tests_checking_words(app))
             .or_else(|| waiting_words(app))
             .or_else(|| simulation_engine_status(&app.state.model.simulation, availability)),
     }
@@ -879,6 +886,13 @@ fn held_for_a_changed_file(app: &RSpiceApp) -> bool {
             .preparing_deck
             .as_ref()
             .is_some_and(|deck| deck.waits_for_answer().is_some())
+}
+
+/// What the bar says while the enabled tests are checked and prepared:
+/// which of them is in hand.
+fn tests_checking_words(app: &RSpiceApp) -> Option<String> {
+    let (test, tests) = app.state.runs.preflight.checking_tests?;
+    Some(format!("Checking enabled test {test} of {tests}"))
 }
 
 /// What a run waiting for more memory than is free needs, against what is
@@ -935,9 +949,9 @@ fn paused_for_disk(app: &RSpiceApp) -> bool {
 }
 
 /// What waits for a Verilog-A compile before it is prepared: a manual deck's
-/// validation or a campaign's start.
+/// validation.
 fn waiting_words(app: &RSpiceApp) -> Option<String> {
-    app.state.runs.waiting.status()
+    app.state.runs.waiting.status().map(str::to_owned)
 }
 
 /// The active run's specifications as the verification sheet judged them,

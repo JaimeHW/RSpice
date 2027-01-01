@@ -172,6 +172,23 @@ pub struct PreflightDialogState {
     /// may write, against what the drive has. It waits, as a run held for
     /// memory does, for Run anyway or Stop.
     pub held_for_disk: Option<rspice_simulation::execution::run_disk::DiskWarning>,
+    /// Whose run waits, while [`Self::held_for_memory`] or
+    /// [`Self::held_for_disk`] holds one.
+    pub held_run: HeldRun,
+    /// The enabled test being checked, from 1, and how many a press asked
+    /// for, while they are checked and prepared off the UI thread.
+    pub checking_tests: Option<(usize, usize)>,
+}
+
+/// Whose run waits for Run anyway or Stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeldRun {
+    /// The open test's, which the retained report authorizes.
+    #[default]
+    Plan,
+    /// The enabled tests', prepared as they stood at the press: an edit
+    /// since then leaves them as they are.
+    Tests,
 }
 
 /// The converters a started run's decks inserted, with the report its
@@ -233,8 +250,30 @@ impl PreflightDialogState {
     pub fn invalidate(&mut self) {
         self.report = None;
         self.converters.clear();
+        self.drop_held_run();
+    }
+
+    /// Drop the open test's run waiting for Run anyway or Stop.
+    pub(in crate::workbench) fn drop_held_run(&mut self) {
+        if self.held_run == HeldRun::Plan {
+            self.take_held_run();
+        }
+    }
+
+    /// Drop the enabled tests waiting for Run anyway or Stop.
+    pub(crate) fn drop_held_tests(&mut self) {
+        if self.held_run == HeldRun::Tests {
+            self.take_held_run();
+        }
+    }
+
+    /// Hold no run any more. Whose waited, when one did.
+    pub fn take_held_run(&mut self) -> Option<HeldRun> {
+        let held = self.holds_run().then_some(self.held_run);
         self.held_for_memory = None;
         self.held_for_disk = None;
+        self.held_run = HeldRun::Plan;
+        held
     }
 
     /// Spend the check on the run it let start: the report goes, as

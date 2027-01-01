@@ -72,6 +72,7 @@ pub use deck_preparation::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use deck_preparation::{DeckPreparationHold, prepare_deck_runs_away_here};
+pub(crate) mod enabled_tests;
 mod engine_check;
 #[cfg(any(test, feature = "test-support"))]
 pub use engine_check::HeldStage;
@@ -154,14 +155,22 @@ impl UnmetTest {
     }
 }
 
+/// What an enabled test runs when its turn comes.
+pub(crate) enum MemberRun {
+    /// The run of its corners, sweeps or trials.
+    Set(Box<crate::simulation::execution::PreparedRunSnapshot>),
+    /// The search of a test set to Optimization, which ends with the best
+    /// candidate's run.
+    Optimization(Box<optimization_run::ActiveOptimization>),
+}
+
 /// One enabled test, prepared and waiting for its turn.
-#[derive(Clone)]
 pub struct PreparedCampaignMember {
     test: crate::product::SimulationPlanId,
     plan_name: String,
     /// Its place among the enabled tests, from 1.
     member_index: u32,
-    snapshot: crate::simulation::execution::PreparedRunSnapshot,
+    run: MemberRun,
 }
 
 /// The enabled tests being run, one after another.
@@ -403,6 +412,11 @@ pub struct SimulationController {
     /// Each is an independent prepared run; this record only schedules them
     /// and sums them up.
     pub active_campaign: Option<ActiveSimulationCampaign>,
+    /// The enabled tests a worker is checking and preparing.
+    checking_tests: Option<enabled_tests::PendingTests>,
+    /// The enabled tests checked and not started: they wait for the reader's
+    /// answer where the largest of them needs more than the machine has.
+    held_tests: Option<Vec<enabled_tests::CheckedTest>>,
     /// The optimization a Run press started, between its candidates' runs.
     active_optimization: Option<optimization_run::ActiveOptimization>,
     /// The Monte Carlo run a Run press started, where it stops once its
@@ -528,6 +542,8 @@ impl SimulationController {
             deck_preparation_hold: None,
             touchstone_export_policy: TouchstoneExportPolicy::disabled(),
             active_campaign: None,
+            checking_tests: None,
+            held_tests: None,
             active_optimization: None,
             active_monte_carlo: None,
             stopped_short: false,
@@ -606,10 +622,7 @@ impl SimulationController {
                         self.clear_pending_tasks();
                     }
                     self.active_monte_carlo = None;
-                    if let Some(campaign) = self.active_campaign.as_mut() {
-                        campaign.pending.clear();
-                        campaign.cancelled = true;
-                    }
+                    self.stop_campaign();
                     self.stop_optimization();
                     model.simulation.execution.status = "Cancelling".to_owned();
                     self.run_line(model, LogSeverity::Info, "Cancellation requested");
@@ -1241,6 +1254,7 @@ impl SimulationController {
         let manual_run = &mut state.runs_mut().manual_run;
         manual_run.pending = None;
         manual_run.stopped_at = None;
+        state.runs_mut().preflight.drop_held_tests();
         self.design_execution_epoch = state.model().design_execution_epoch;
     }
 
@@ -1288,6 +1302,7 @@ impl SimulationController {
         self.running_task = None;
         self.transient_post = transient_post::TransientPostCoordinator::default();
         self.active_campaign = None;
+        self.drop_tests_before_they_run();
         self.active_optimization = None;
         self.active_monte_carlo = None;
         self.stopped_short = false;
@@ -2599,8 +2614,12 @@ impl SimulationController {
             None => "Completed with errors".to_string(),
         };
 
-        self.complete_campaign_member(state, run_success, completed_run_id);
-        self.complete_optimization_candidate(state, completed_run_id);
+        // A candidate's run ends no test: its search does.
+        if self.active_optimization.is_some() {
+            self.complete_optimization_candidate(state, completed_run_id);
+        } else {
+            self.complete_campaign_member(state, run_success, completed_run_id);
+        }
 
         log::info!("Simulation batch completed");
     }

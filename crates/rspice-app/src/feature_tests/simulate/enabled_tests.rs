@@ -1,7 +1,8 @@
-//! Run enabled tests through the whole application: it runs the ticked tests
-//! one after another in the tests list's order, skips one that cannot start
-//! and says which and why on the status bar, and is refused, with what to
-//! change, when no test is ticked or a run already goes.
+//! Run enabled tests through the whole application: the ticked tests are
+//! checked and prepared off the frame, and run one after another in the tests
+//! list's order. One that cannot start is skipped, and the status bar says
+//! which and why. Asked for while a run goes they wait behind it, and what
+//! they need of the machine is asked once, for the largest.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -51,6 +52,22 @@ fn three_tests() -> (RSpiceApp, [SimulationPlanId; 3]) {
     (app, [first, nothing_on, unticked])
 }
 
+/// The frames after the press, until each ticked test has been checked.
+fn settle(app: &mut RSpiceApp) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while app.state.runs.preflight.checking_tests.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tests were not checked"
+        );
+        rspice_app_runs::workbench::enabled_tests::poll(
+            &mut app.state,
+            &mut app.simulation_controller,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// The ticked tests run one after another, the list's order kept; one that
 /// cannot start is skipped, and the status bar names it and says why. The
 /// open test stays the one the reader had open.
@@ -72,6 +89,22 @@ fn run_enabled_tests_runs_the_ticked_tests_and_skips_one_that_cannot_start() {
     );
 
     app.execute_command_key(key);
+
+    assert_eq!(
+        app.state
+            .runs
+            .preflight
+            .checking_tests
+            .map(|(_, tests)| tests),
+        Some(2),
+        "the press only starts the check of the tests"
+    );
+    assert!(app.state.model.simulation.active_run().is_none());
+    assert_eq!(
+        app.command_availability(key),
+        CommandAvailability::Disabled("the enabled tests are still being checked")
+    );
+    settle(&mut app);
 
     assert_eq!(
         app.state.prompt_text(),
@@ -118,6 +151,93 @@ fn run_enabled_tests_runs_the_ticked_tests_and_skips_one_that_cannot_start() {
         "pressed again while they run, the tests wait behind them"
     );
 
+    app.simulation_controller.abort();
+}
+
+/// The enabled tests asked for while a run goes are checked beside it and
+/// wait behind it.
+#[test]
+fn the_enabled_tests_asked_for_while_a_run_goes_wait_behind_it() {
+    let (mut app, _) = three_tests();
+    let key = SimulateCommand::RunEnabledTests.key();
+    app.execute_command_key(key);
+    settle(&mut app);
+    let running = app.state.model.simulation.active_run().map(|run| run.id);
+    assert!(running.is_some(), "the first press runs its test");
+
+    app.execute_command_key(key);
+    settle(&mut app);
+
+    let simulation = &app.state.model.simulation;
+    assert_eq!(simulation.active_run().map(|run| run.id), running);
+    assert_eq!(
+        simulation
+            .execution
+            .queued_runs
+            .iter()
+            .map(|run| run.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Enabled tests"]
+    );
+
+    app.simulation_controller.abort();
+}
+
+/// Tests that need more memory than is free wait together for one answer,
+/// for the largest of them; Stop drops them all, and Run anyway starts them.
+#[test]
+fn the_enabled_tests_ask_once_for_the_memory_the_largest_needs() {
+    use rspice_app_runs::workbench::app_state::run_preflight::HeldRun;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+    use rspice_simulation::execution::run_memory::{
+        MachineMemory, forget_machine_memory_here, pretend_machine_memory_here,
+    };
+
+    pretend_machine_memory_here(MachineMemory {
+        installed_bytes: 16 << 30,
+        free_bytes: 0,
+    });
+    let (mut app, [first, _, unticked]) = three_tests();
+    app.state
+        .model
+        .set_tests_enabled(&[unticked], true)
+        .expect("the test is ticked");
+    let key = SimulateCommand::RunEnabledTests.key();
+    for answer in ["Stop", "Run anyway"] {
+        app.execute_command_key(key);
+        settle(&mut app);
+        let preflight = &app.state.runs.preflight;
+        assert!(preflight.held_for_memory.is_some());
+        assert_eq!(preflight.held_run, HeldRun::Tests);
+        assert!(app.state.model.simulation.active_run().is_none());
+
+        if answer == "Stop" {
+            app.execute_command_key(ids::STOP_SIMULATION);
+            assert_eq!(
+                app.state.prompt_text(),
+                Some("Stopped the enabled tests before they ran.")
+            );
+            assert!(app.state.model.simulation.active_run().is_none());
+        } else {
+            rspice_app_runs::workbench::preflight::run_held_run_anyway(
+                &mut app.state,
+                &mut app.simulation_controller,
+            )
+            .expect("the tests are held");
+            let run = app
+                .state
+                .model
+                .simulation
+                .active_run()
+                .expect("the first test runs");
+            assert_eq!(
+                run.prepared_receipt().unwrap().simulation_plan_id(),
+                Some(first)
+            );
+        }
+        assert!(!app.state.runs.preflight.holds_run());
+    }
+    forget_machine_memory_here();
     app.simulation_controller.abort();
 }
 

@@ -1445,190 +1445,16 @@ impl SimulationController {
         Ok(())
     }
 
-    /// Freeze and start the tests `test_ids`, one after another in that
-    /// order. Every test is prepared in a frozen copy of the host before any
-    /// engine work begins, so a later test never reads edits made while an
-    /// earlier one runs. A test that cannot be prepared is skipped: the
-    /// Console and the Problems page keep why, and the rest run.
-    pub fn prepare_and_start_tests(
-        &mut self,
-        state: &mut impl RunHost,
-        test_ids: &[crate::product::SimulationPlanId],
-    ) -> Result<super::TestsDispatchReceipt, String> {
-        let mut seen = HashSet::with_capacity(test_ids.len());
-        let test_ids = test_ids
-            .iter()
-            .copied()
-            .filter(|id| seen.insert(*id))
-            .collect::<Vec<_>>();
-        if test_ids.is_empty() {
-            return Err("No test is ticked: tick the tests to run in the tests list.".to_owned());
-        }
-        let member_count = u32::try_from(test_ids.len()).unwrap_or(u32::MAX);
-
-        let mut frozen_state = state.freeze();
-        let mut members = VecDeque::with_capacity(test_ids.len());
-        let mut skipped = Vec::new();
-        let mut task_count = 0_usize;
-        for (index, plan_id) in test_ids.into_iter().enumerate() {
-            let member_index = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            let plan_name = frozen_state
-                .model_mut()
-                .sim_setup
-                .plan_name(plan_id)
-                .map_or_else(
-                    || "A deleted test".to_owned(),
-                    |name| name.as_str().to_owned(),
-                );
-            let prepared =
-                activate_campaign_plan(frozen_state.model_mut(), plan_id).and_then(|_| {
-                    Self::build_prepared_snapshot(
-                        &frozen_state,
-                        SimulationRunIntent::SimulateRunSet,
-                    )
-                    .map_err(|error| error.to_string())
-                });
-            match prepared {
-                Ok(snapshot) if snapshot.simulation_plan_id() == Some(plan_id) => {
-                    task_count = task_count.saturating_add(snapshot.metadata().task_count);
-                    members.push_back(super::PreparedCampaignMember {
-                        test: plan_id,
-                        plan_name,
-                        member_index,
-                        snapshot,
-                    });
-                }
-                Ok(_) => skipped.push((
-                    member_index,
-                    plan_id,
-                    plan_name,
-                    "it was prepared as another test; run it again".to_owned(),
-                )),
-                Err(reason) => skipped.push((member_index, plan_id, plan_name, reason)),
-            }
-        }
-
-        let campaign_id = crate::product::SimulationCampaignId::new();
-        let started = members.len();
-        self.clear_prepared_run();
-        state.runs_mut().preflight.invalidate();
-        self.design_execution_epoch = state.model().design_execution_epoch;
-        let mut campaign = super::ActiveSimulationCampaign {
-            id: campaign_id,
-            member_count,
-            completed_count: 0,
-            failed_count: 0,
-            skipped_count: 0,
-            unmet: Vec::new(),
-            cancelled: false,
-            pending: members,
-            started: crate::time_compat::Instant::now(),
-        };
-        state.model_mut().record(
-            LogSeverity::Info,
-            crate::diagnostics::LogSource::Run,
-            format!("Running {member_count} enabled tests, {task_count} analyses"),
-        );
-        // A test that cannot be prepared is skipped at the press, whether the
-        // tests start now or wait.
-        for (member_index, test, plan_name, reason) in &skipped {
-            let line = state.model_mut().record(
-                LogSeverity::Error,
-                crate::diagnostics::LogSource::Run,
-                format!("{plan_name} was skipped: {reason}"),
-            );
-            campaign.skipped_count = campaign.skipped_count.saturating_add(1);
-            Self::report_refused_member(
-                state,
-                RefusedMember {
-                    campaign: campaign_id,
-                    index: *member_index,
-                    test: *test,
-                    name: plan_name,
-                },
-                CampaignMemberRefusal::Preparation,
-                reason,
-                line,
-            );
-        }
-        // The enabled tests asked for while a run goes wait behind it.
-        if self.has_active_batch() || self.active_campaign.is_some() {
-            self.queue_campaign(state.model_mut(), campaign, task_count);
-        } else {
-            self.active_campaign = Some(campaign);
-            self.dispatch_next_campaign_member(state)?;
-        }
-        Ok(super::TestsDispatchReceipt {
-            campaign_id,
-            started,
-            skipped: skipped
-                .into_iter()
-                .map(|(_, _, plan_name, reason)| (plan_name, reason))
-                .collect(),
-            task_count,
-        })
-    }
-
-    pub(super) fn dispatch_next_campaign_member(
-        &mut self,
-        state: &mut impl RunHost,
-    ) -> Result<(), String> {
+    /// Start the next of the enabled tests, or say how they went once none is
+    /// left.
+    pub(super) fn dispatch_next_campaign_member(&mut self, state: &mut impl RunHost) {
         loop {
             let Some(mut campaign) = self.active_campaign.take() else {
-                return Ok(());
+                return;
             };
             let Some(member) = campaign.pending.pop_front() else {
-                let failed = campaign.failed_count;
-                let skipped = campaign.skipped_count;
-                let (outcome, severity) = if campaign.cancelled {
-                    ("stopped", LogSeverity::Warning)
-                } else if failed == 0 && skipped == 0 {
-                    (
-                        "finished",
-                        if campaign.unmet.is_empty() {
-                            LogSeverity::Info
-                        } else {
-                            LogSeverity::Error
-                        },
-                    )
-                } else {
-                    ("finished with errors", LogSeverity::Error)
-                };
-                // Every run that ended is counted in `completed_count`, the
-                // failed ones too; the summary counts each test once.
-                let completed = campaign.completed_count.saturating_sub(failed);
-                let skipped_words = if skipped == 0 {
-                    String::new()
-                } else {
-                    format!(", {skipped} skipped")
-                };
-                let summary = state.model_mut().record(
-                    severity,
-                    crate::diagnostics::LogSource::Run,
-                    [format!(
-                        "Enabled tests {outcome}: {completed} completed, {failed} failed{skipped_words}"
-                    )]
-                    .into_iter()
-                    .chain(super::UnmetTest::told(&campaign.unmet))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                );
-                state.model_mut().simulation.execution.status = format!("Enabled tests {outcome}");
-                // Tests the reader stopped are not news to them.
-                if !campaign.cancelled {
-                    state
-                        .runs_mut()
-                        .run_watch
-                        .campaign_outcome(CampaignOutcome::Finished {
-                            completed,
-                            failed,
-                            skipped,
-                            unmet: campaign.unmet,
-                            elapsed_seconds: campaign.started.elapsed().as_secs_f64(),
-                            log_id: summary,
-                        });
-                }
-                return Ok(());
+                Self::conclude_campaign(state, campaign);
+                return;
             };
             let member_name = member.plan_name;
             let refused = RefusedMember {
@@ -1660,10 +1486,15 @@ impl SimulationController {
                     continue;
                 }
             };
-            let dispatch = self
-                .run_authorization
-                .authorize_campaign_member(member.snapshot);
             self.active_campaign = Some(campaign);
+            let snapshot = match member.run {
+                MemberRun::Set(snapshot) => snapshot,
+                MemberRun::Optimization(search) => {
+                    self.start_optimization_member(state, *search, membership, member_name);
+                    return;
+                }
+            };
+            let dispatch = self.run_authorization.authorize_campaign_member(*snapshot);
             let dispatch = match dispatch {
                 Ok(dispatch) => dispatch,
                 Err(error) => {
@@ -1689,7 +1520,7 @@ impl SimulationController {
                 None,
                 None,
             ) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return,
                 Err(error) => {
                     let line = state.model_mut().record(
                         LogSeverity::Error,
@@ -1705,6 +1536,71 @@ impl SimulationController {
                     );
                 }
             }
+        }
+    }
+
+    /// Say how the enabled tests went, now that none of them is left.
+    pub(super) fn conclude_campaign(
+        state: &mut impl RunHost,
+        campaign: super::ActiveSimulationCampaign,
+    ) {
+        let failed = campaign.failed_count;
+        let skipped = campaign.skipped_count;
+        let (outcome, severity) = if campaign.cancelled {
+            ("stopped", LogSeverity::Warning)
+        } else if failed == 0 && skipped == 0 {
+            (
+                "finished",
+                if campaign.unmet.is_empty() {
+                    LogSeverity::Info
+                } else {
+                    LogSeverity::Error
+                },
+            )
+        } else {
+            ("finished with errors", LogSeverity::Error)
+        };
+        // Every run that ended is counted in `completed_count`, the
+        // failed ones too; the summary counts each test once.
+        let completed = campaign.completed_count.saturating_sub(failed);
+        let skipped_words = if skipped == 0 {
+            String::new()
+        } else {
+            format!(", {skipped} skipped")
+        };
+        let summary = state.model_mut().record(
+            severity,
+            crate::diagnostics::LogSource::Run,
+            [format!(
+                "Enabled tests {outcome}: {completed} completed, {failed} failed{skipped_words}"
+            )]
+            .into_iter()
+            .chain(super::UnmetTest::told(&campaign.unmet))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        );
+        state.model_mut().simulation.execution.status = format!("Enabled tests {outcome}");
+        // Tests the reader stopped are not news to them.
+        if !campaign.cancelled {
+            state
+                .runs_mut()
+                .run_watch
+                .campaign_outcome(CampaignOutcome::Finished {
+                    completed,
+                    failed,
+                    skipped,
+                    unmet: campaign.unmet,
+                    elapsed_seconds: campaign.started.elapsed().as_secs_f64(),
+                    log_id: summary,
+                });
+        }
+    }
+
+    /// Start no more of the enabled tests: the reader stopped them.
+    pub(super) fn stop_campaign(&mut self) {
+        if let Some(campaign) = self.active_campaign.as_mut() {
+            campaign.pending.clear();
+            campaign.cancelled = true;
         }
     }
 
@@ -1734,7 +1630,7 @@ impl SimulationController {
 
     /// File the skipped test `member` with the Problems page and the status
     /// bar.
-    fn report_refused_member(
+    pub(super) fn report_refused_member(
         state: &mut impl RunHost,
         member: RefusedMember<'_>,
         refusal: CampaignMemberRefusal,
@@ -1771,15 +1667,7 @@ impl SimulationController {
         } else if let Some(unmet) = run.and_then(|run| unmet_test(state.model(), run)) {
             campaign.unmet.push(unmet);
         }
-        if let Err(error) = self.dispatch_next_campaign_member(state) {
-            state.model_mut().record(
-                LogSeverity::Error,
-                crate::diagnostics::LogSource::Run,
-                format!("The enabled tests stopped: {error}"),
-            );
-            self.active_campaign = None;
-            state.model_mut().simulation.execution.status = "Enabled tests stopped".to_owned();
-        }
+        self.dispatch_next_campaign_member(state);
     }
 
     pub fn clear_prepared_run(&mut self) {

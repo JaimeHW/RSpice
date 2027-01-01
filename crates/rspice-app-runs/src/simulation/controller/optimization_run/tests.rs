@@ -294,6 +294,122 @@ fn stop_keeps_the_best_candidate_so_far() {
     }
 }
 
+/// The divider test set to Optimization and a copy of it set to its corners
+/// and sweeps, in the tests list's order, with the copy open.
+fn a_search_and_a_run() -> (RunTestHost, [SimulationPlanId; 2]) {
+    let (mut state, vout, isupply) = divider_to_size();
+    state.model.sim_setup.run_set.optimization.goals = divider_goals(vout, isupply);
+    let search = state.model.sim_setup.stable_analysis_plan().unwrap().id();
+    let plain = state
+        .model
+        .duplicate_test(search, "As drawn")
+        .expect("the test duplicates and opens");
+    state.model.sim_setup.run_set.mode = RunMode::SweepsAndCorners;
+    (state, [search, plain])
+}
+
+/// Start `tests` as the enabled tests and step the controller until they
+/// have ended, calling `between` after every frame.
+fn run_tests(
+    state: &mut RunTestHost,
+    tests: &[SimulationPlanId],
+    mut between: impl FnMut(&mut RunTestHost, &SimulationController),
+) {
+    let export_io = MockExportWorkflowIo::default();
+    let mut controller = SimulationController::new();
+    controller
+        .prepare_and_start_tests(state, tests)
+        .expect("the tests start");
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while controller.has_active_batch() || controller.active_campaign.is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            state.model.simulation.execution.status
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        controller.update(state, &export_io);
+        between(state, &controller);
+    }
+}
+
+/// An enabled test set to Optimization is optimized, each candidate a run of
+/// that test, and the test after it runs once the search has ended.
+#[test]
+fn an_enabled_test_set_to_optimization_is_optimized_in_its_turn() {
+    let (mut state, [search, plain]) = a_search_and_a_run();
+
+    run_tests(&mut state, &[search, plain], |_, _| {});
+
+    let mut runs = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .collect::<Vec<_>>();
+    runs.sort_by_key(|run| run.id);
+    let ran = runs
+        .iter()
+        .map(|run| {
+            let place = run.campaign_membership().expect("one of the enabled tests");
+            let optimized = run
+                .analyses
+                .iter()
+                .any(|analysis| analysis.analysis_type == AnalysisType::Optimization);
+            (
+                run.prepared_receipt()
+                    .and_then(|receipt| receipt.simulation_plan_id()),
+                place.member_index(),
+                optimized,
+                run.success,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ran,
+        [(Some(search), 1, true, true), (Some(plain), 2, false, true)],
+        "the best candidate of the search, and the run after it"
+    );
+    assert_eq!(
+        state.model.simulation.execution.status,
+        "Enabled tests finished"
+    );
+}
+
+/// Stop pressed during the search of an enabled test ends the search and
+/// starts none of the tests after it, whether a candidate runs or is being
+/// prepared.
+#[test]
+fn stop_during_an_enabled_tests_search_ends_the_tests_after_it() {
+    for preparing in [false, true] {
+        let (mut state, tests) = a_search_and_a_run();
+        let mut asked = false;
+        run_tests(&mut state, &tests, |state, controller| {
+            let scored = controller
+                .active_optimization
+                .as_ref()
+                .map_or(0, |active| active.scored.len());
+            let simulation = &mut state.model.simulation;
+            if !asked
+                && scored >= 2
+                && simulation.execution.preparing_candidate == preparing
+                && simulation.can_request_abort_active_run()
+            {
+                asked = true;
+                simulation.request_abort_active_run().expect("it stops");
+            }
+        });
+        assert!(asked, "the search ran long enough to stop");
+        let runs = &state.model.simulation.retained.runs;
+        assert_eq!(runs.len(), 1, "only the search's best run");
+        assert_eq!(
+            state.model.simulation.execution.status,
+            "Enabled tests stopped"
+        );
+    }
+}
+
 /// Every candidate is the design and the test as they stood at Run: a part
 /// changed while the search runs, and another test opened, change none of
 /// them and do not end it.

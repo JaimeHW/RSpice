@@ -23,6 +23,7 @@ use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::simulate::drafts;
 use crate::workbench::surfaces::simulate::tests_list::TestsAction;
 use commands::SimulateCommand;
+use rspice_app_runs::workbench::app_state::run_preflight::HeldRun;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_simulation_contract::run_set::RunMode;
 
@@ -92,6 +93,10 @@ const HELD_FOR_DISK: &str =
 /// Why Run waits while the run it started has not started yet.
 const STILL_STARTING: &str = "the last Run is still starting";
 
+/// Why Run enabled tests waits while the tests of its last press have not
+/// started.
+const TESTS_STILL_CHECKED: &str = "the enabled tests are still being checked";
+
 /// Why Run refuses an optimization while any run goes: an optimization does
 /// not wait behind another run, as the other modes do.
 const RUN_IN_PROGRESS: &str = "A run is already in progress. Wait for it to finish, or cancel it.";
@@ -138,6 +143,14 @@ impl RunHeld {
     }
 }
 
+/// Drop the enabled tests asked for, none of which has started, and say so.
+fn stop_tests_before_they_run(cx: &mut Cx<'_, SimulateFeature>) {
+    cx.handles.run_controller.drop_tests_before_they_run();
+    let message = "Stopped the enabled tests before they ran.";
+    cx.model.record(LogSeverity::Info, LogSource::Run, message);
+    cx.wb.prompt(message);
+}
+
 impl CommandSet for SimulateCommand {
     type Feature = SimulateFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -182,9 +195,10 @@ impl CommandSet for SimulateCommand {
                     (false, HELD_FOR_DISK)
                 } else if simulation.execution.trigger_simulation
                     || reads.runs.preparing_deck.is_some()
-                    || reads.runs.waiting.enabled_tests.is_some()
                 {
                     (false, STILL_STARTING)
+                } else if reads.runs.preflight.checking_tests.is_some() {
+                    (false, TESTS_STILL_CHECKED)
                 } else {
                     (
                         !enabled_tests::enabled_tests(reads.model).is_empty(),
@@ -198,6 +212,7 @@ impl CommandSet for SimulateCommand {
             }
             Self::Stop => (
                 reads.runs.preflight.checking.is_some()
+                    || reads.runs.preflight.checking_tests.is_some()
                     || reads.runs.preparing_deck.is_some()
                     || reads.runs.preflight.holds_run()
                     || !reads.runs.waiting.is_empty()
@@ -272,21 +287,24 @@ impl CommandSet for SimulateCommand {
                     cx.model
                         .record(LogSeverity::Info, LogSource::Run, message.clone());
                     cx.wb.prompt(message);
-                } else if cx.runs.preflight.held_for_memory.take().is_some()
-                    | cx.runs.preflight.held_for_disk.take().is_some()
-                {
-                    // Nothing of the plan's run held for memory or for disk
-                    // space has started.
-                    let plan = cx.model.sim_setup.active_plan_name().as_str();
-                    let message = format!("Stopped {plan} before it ran.");
-                    cx.model
-                        .record(LogSeverity::Info, LogSource::Run, message.clone());
-                    cx.wb.prompt(message);
-                } else if !cx.runs.waiting.is_empty() {
-                    let dropped = cx.runs.waiting.cancel().join(" and ");
-                    let message = format!("Stopped {dropped} waiting for the Verilog-A compile.");
-                    cx.model
-                        .record(LogSeverity::Info, LogSource::Run, message.clone());
+                } else if cx.runs.preflight.checking_tests.take().is_some() {
+                    stop_tests_before_they_run(cx);
+                } else if let Some(held) = cx.runs.preflight.take_held_run() {
+                    // Nothing of what is held for memory or for disk space
+                    // has started.
+                    match held {
+                        HeldRun::Tests => stop_tests_before_they_run(cx),
+                        HeldRun::Plan => {
+                            let plan = cx.model.sim_setup.active_plan_name().as_str();
+                            let message = format!("Stopped {plan} before it ran.");
+                            cx.model
+                                .record(LogSeverity::Info, LogSource::Run, message.clone());
+                            cx.wb.prompt(message);
+                        }
+                    }
+                } else if cx.runs.waiting.cancel() {
+                    let message = "Stopped the deck's run waiting for the Verilog-A compile.";
+                    cx.model.record(LogSeverity::Info, LogSource::Run, message);
                     cx.wb.prompt(message);
                 } else if cx.model.simulation.can_request_abort_active_run()
                     && let Err(error) = cx.model.simulation.request_abort_active_run()

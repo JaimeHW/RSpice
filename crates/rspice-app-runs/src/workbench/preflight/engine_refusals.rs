@@ -57,7 +57,7 @@ pub(crate) fn is_uncovered_bin_code(code: &str) -> bool {
 }
 
 /// One blocker per object each refusal names.
-pub(super) fn engine_refusal_issues(
+pub(in crate::workbench) fn engine_refusal_issues(
     model: &Model,
     refusals: &[EngineRefusal],
 ) -> Vec<PreflightIssue> {

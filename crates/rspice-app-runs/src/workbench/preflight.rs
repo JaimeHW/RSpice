@@ -17,7 +17,7 @@
 //! pass finishes when the frame loop finds its verdict, and an edit made
 //! meanwhile leaves the verdict stale rather than racing it.
 
-mod engine_refusals;
+pub(super) mod engine_refusals;
 pub(crate) mod first_run;
 mod periodic_refusal;
 mod test_stimuli;
@@ -42,7 +42,7 @@ use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::field_refusal::FieldRefusal;
 use rspice_simulation_contract::spice_value::SpiceValueError;
 
-use super::app_state::run_preflight::PreflightCheck;
+use super::app_state::run_preflight::{HeldRun, PreflightCheck};
 
 /// Drop what the last check authorised, as any edit to what a run reads
 /// does: the check's verdict, and the run the controller prepared from it.
@@ -177,8 +177,7 @@ pub fn run_design_check(
 /// queued when [`poll`] finds that they authorize it, and not before.
 pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, queue: bool) {
     // A pass replaces the run a hold kept, and a Run press asks again.
-    state.runs_mut().preflight.held_for_memory = None;
-    state.runs_mut().preflight.held_for_disk = None;
+    state.runs_mut().preflight.drop_held_run();
     if queue {
         // A run already authorized and waiting for the next frame starts (or
         // queues) now, so this press prepares a run of its own behind it.
@@ -283,7 +282,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
 /// into the session, so the page lists what the pass decided from, even
 /// when the pass is stopped after it. The open view is not checked: it is
 /// not what the run executes.
-fn check_configured_design(model: &mut Model, facts: SlotFacts) -> DesignCheckRun {
+pub(super) fn check_configured_design(model: &mut Model, facts: SlotFacts) -> DesignCheckRun {
     // The model files are judged as they are on disk at the press.
     model.look_at_model_files();
     let root = model.plan_root_reference();
@@ -309,7 +308,7 @@ fn publish_stopped_design_checks(state: &mut impl RunHost, controller: &mut Simu
 /// say whether the design it checked is still the session's. A check that
 /// could not run, or whose findings the session's store refused, is said on
 /// the Console.
-fn publish_design_check(state: &mut impl RunHost, design_check: DesignCheckRun) -> bool {
+pub(super) fn publish_design_check(state: &mut impl RunHost, design_check: DesignCheckRun) -> bool {
     let failure = match design_check {
         None => return true,
         Some(Err(error)) => error,
@@ -378,10 +377,42 @@ pub fn analyses_run_runs(model: &Model) -> Vec<String> {
 /// netlist that could not be written or Verilog-A module that does not
 /// compile, else one for the failure.
 pub fn preparation_issues(state: &impl RunHost, error: &PreparationError) -> Vec<PreflightIssue> {
+    issues_of(state.model(), error, &|limit| state.resource_refusal(limit))
+}
+
+/// [`preparation_issues`], for the open test of `model`, a limit the run
+/// would go past in the words `limit_words` gives it.
+fn issues_of(
+    model: &Model,
+    error: &PreparationError,
+    limit_words: &dyn Fn(&rspice_core::ResourceLimitError) -> String,
+) -> Vec<PreflightIssue> {
     match (error.generation_errors(), error.refused_modules()) {
-        ([], []) => vec![preparation_issue(state, error)],
+        ([], []) => vec![preparation_issue(model, error, limit_words)],
         ([], modules) => modules.iter().map(refused_module_issue).collect(),
         (causes, _) => causes.iter().map(generation_issue).collect(),
+    }
+}
+
+/// The blockers a run that was not prepared stands as: [`issues_of`] its
+/// error, or each transistor no bin holds. Such a transistor refuses the test
+/// as it is prepared, before the engine pass could state it on the drawn
+/// device; the engine's decisions over the design deck name each one.
+pub(super) fn unprepared_issues(
+    model: &Model,
+    error: &PreparationError,
+    limit_words: &dyn Fn(&rspice_core::ResourceLimitError) -> String,
+) -> Vec<PreflightIssue> {
+    let uncovered =
+        if error.stage() == rspice_simulation::preparation::PreparationStage::ModelBindings {
+            engine_refusals::uncovered_design_bins(model)
+        } else {
+            Vec::new()
+        };
+    if uncovered.is_empty() {
+        issues_of(model, error, limit_words)
+    } else {
+        uncovered
     }
 }
 
@@ -449,13 +480,17 @@ fn generation_issue(cause: &rspice_simulation::netlist_gen::GenerationError) -> 
 }
 
 /// The blocker a preparation failure of one cause stands as: a limit the run
-/// would go past said in `state`'s words, never the engine's.
-fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
+/// would go past in the words `limit_words` gives it, never the engine's.
+fn preparation_issue(
+    model: &Model,
+    error: &PreparationError,
+    limit_words: &dyn Fn(&rspice_core::ResourceLimitError) -> String,
+) -> PreflightIssue {
     use rspice_simulation::preparation::PreparationSubject;
     if let Some(value) = error.undefined_instance_value() {
-        return engine_refusals::undefined_value_issue(state.model(), value);
+        return engine_refusals::undefined_value_issue(model, value);
     }
-    let mode = state.model().sim_setup.run_set.mode;
+    let mode = model.sim_setup.run_set.mode;
     let (check, required) = match error.subject() {
         // A finding that names no dimension is about the setup of the mode
         // Run uses.
@@ -492,11 +527,11 @@ fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> Prefligh
         check: check.to_owned(),
         headline: None,
         observed: match (error.catalogued_limit(), error.unrepeated_source()) {
-            (Some(refusal), _) => state.resource_refusal(refusal),
+            (Some(refusal), _) => limit_words(refusal),
             // A source that does not repeat over a periodic analysis's
             // period is said in the project's words, not the engine's.
             (None, Some(unrepeated)) => {
-                periodic_refusal::unrepeated_source_sentence(state.model(), unrepeated)
+                periodic_refusal::unrepeated_source_sentence(model, unrepeated)
             }
             (None, None) => error.message().to_owned(),
         },
@@ -639,21 +674,11 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             state
                 .model_mut()
                 .keep_refused_veriloga(error.refused_modules());
-            // A transistor no bin holds refuses the test as it is prepared,
-            // before the engine pass could state it on the drawn device; the
-            // engine's decisions over the design deck name each one.
-            let uncovered = if error.stage()
-                == rspice_simulation::preparation::PreparationStage::ModelBindings
-            {
-                engine_refusals::uncovered_design_bins(state.model())
-            } else {
-                Vec::new()
-            };
-            if uncovered.is_empty() {
-                report.blockers.extend(preparation_issues(state, &error));
-            } else {
-                report.blockers.extend(uncovered);
-            }
+            report
+                .blockers
+                .extend(unprepared_issues(state.model(), &error, &|limit| {
+                    state.resource_refusal(limit)
+                }));
         }
         PreflightVerdict::Checked {
             mut metadata,
@@ -893,23 +918,42 @@ pub fn queue_retained_run(state: &mut impl RunHost) -> bool {
 }
 
 /// Run anyway: queue the run held for memory or for disk space, the run the
-/// retained report authorizes, as Run queues it. A run let past the memory
-/// warning is weighed against the disk next, and may be held again for it.
-/// Whether one was held and is still authorized; the caller keeps the
-/// project's unsaved work as an autosave before the run dispatches.
-pub fn run_held_run_anyway(state: &mut impl RunHost) -> bool {
-    let preflight = &mut state.runs_mut().preflight;
-    let for_memory = preflight.held_for_memory.take().is_some();
-    let for_disk = preflight.held_for_disk.take().is_some();
-    if !(for_memory || for_disk) || !retained_run_is_runnable(&*state) {
-        return false;
+/// retained report authorizes, as Run queues it, or start the enabled tests
+/// held. What is let past the memory warning is weighed against the disk
+/// next, and may be held again for it. What was held, where it is still
+/// authorized; the caller keeps the project's unsaved work as an autosave
+/// before the run dispatches.
+pub fn run_held_run_anyway(
+    state: &mut impl RunHost,
+    controller: &mut SimulationController,
+) -> Option<HeldRun> {
+    let for_memory = state.runs().preflight.held_for_memory.is_some();
+    let held = state.runs_mut().preflight.take_held_run()?;
+    match held {
+        HeldRun::Tests => {
+            super::enabled_tests::run_held_tests_anyway(state, controller, for_memory);
+        }
+        HeldRun::Plan if !retained_run_is_runnable(&*state) => return None,
+        HeldRun::Plan if for_memory => queue_unless_short_of_disk(state),
+        HeldRun::Plan => state.queue_run_set(),
     }
-    if for_memory {
-        queue_unless_short_of_disk(state);
-    } else {
-        state.queue_run_set();
-    }
-    true
+    Some(held)
+}
+
+/// The warning for a run of `model` that writes at most `bytes`, where that
+/// is more than its results drive has above the reserve and no cap on what a
+/// run keeps stops it before.
+pub(super) fn disk_warning(
+    model: &Model,
+    bytes: u64,
+) -> Option<rspice_simulation::execution::run_disk::DiskWarning> {
+    let cap = model.run_retention().cap(cfg!(target_arch = "wasm32"));
+    rspice_simulation::execution::run_disk::DiskWarning::of(
+        bytes,
+        rspice_simulation::execution::run_disk::results_drive(),
+        model.preferences.disk_reserve_bytes(),
+    )
+    .filter(|warning| warning.waits_under(cap))
 }
 
 /// Queue the retained run, unless the most it may write is more than its
@@ -917,20 +961,11 @@ pub fn run_held_run_anyway(state: &mut impl RunHost) -> bool {
 /// Never refused for it: a run that reaches the reserve pauses.
 fn queue_unless_short_of_disk(state: &mut impl RunHost) {
     let model = state.model();
-    let warning = SimulationController::run_size_bound(model).and_then(|bytes| {
-        rspice_simulation::execution::run_disk::DiskWarning::of(
-            bytes,
-            rspice_simulation::execution::run_disk::results_drive(),
-            model.preferences.disk_reserve_bytes(),
-        )
-    });
-    let cap = state
-        .model()
-        .run_retention()
-        .cap(cfg!(target_arch = "wasm32"));
+    let warning =
+        SimulationController::run_size_bound(model).and_then(|bytes| disk_warning(model, bytes));
     match warning {
-        Some(warning) if warning.waits_under(cap) => hold_for_disk(state, warning),
-        _ => state.queue_run_set(),
+        Some(warning) => hold_for_disk(state, warning),
+        None => state.queue_run_set(),
     }
 }
 
@@ -952,7 +987,9 @@ fn hold_for_disk(
         LogSource::Run,
         format!("{plan}: {}", warning.message()),
     );
-    state.runs_mut().preflight.held_for_disk = Some(warning);
+    let preflight = &mut state.runs_mut().preflight;
+    preflight.held_for_disk = Some(warning);
+    preflight.held_run = HeldRun::Plan;
     state.show_held_run();
 }
 
@@ -975,7 +1012,9 @@ fn hold_for_memory(
         LogSource::Run,
         format!("{plan}: {}", warning.message()),
     );
-    state.runs_mut().preflight.held_for_memory = Some(warning);
+    let preflight = &mut state.runs_mut().preflight;
+    preflight.held_for_memory = Some(warning);
+    preflight.held_run = HeldRun::Plan;
     state.show_held_run();
 }
 
@@ -1078,7 +1117,7 @@ fn unless_stopped() -> Option<()> {
 
 /// What stops the run and what is said beside it, collected from `model`.
 /// `None` once the run's worker has been told to stop.
-fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
+pub(super) fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     let mut blockers = Vec::new();
     let mut advisories = Vec::new();
     let root_reference = model.plan_root_reference();
