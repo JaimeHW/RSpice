@@ -481,6 +481,9 @@ fn execute_with_destinations(
     }
     naming::disambiguate_run_labels(&mut plan);
     let multi_run = plan.len() > 1;
+    if !multi_run && args.corners.is_none() && args.campaign.is_none() {
+        crate::abort::publishes_once();
+    }
     if stdout_table(&args) && (multi_run || plan.iter().any(|d| d.label.is_some())) {
         return Err(stream_error(
             "-o - cannot stream multiple deck variants to stdout",

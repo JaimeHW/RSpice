@@ -806,7 +806,7 @@ fn run_implicit_step_op_table(
         if let Some(set_manifest_path) = &set_manifest_path {
             write_axis_set_manifest(set_manifest_path, args, plan, &set_coordinates)?;
         }
-        if crate::abort::reason().is_some() {
+        if crate::abort::before_publication().is_some() {
             drop(transaction);
             return Err(cancellation_cli_error(args.timeout));
         }
@@ -1386,6 +1386,13 @@ pub(super) fn run_deck(
     if let Some(manifest_path) = axis_set_manifest_path(args, config, run_label)? {
         write_axis_set_manifest(&manifest_path, args, &canonical_plan, &coordinates)?;
         outputs.push(manifest_path);
+    }
+    if crate::abort::before_publication().is_some() {
+        drop(transaction);
+        return Ok(DeckOutcome {
+            reports,
+            outputs: Vec::new(),
+        });
     }
     transaction.commit()?;
     Ok(DeckOutcome { reports, outputs })

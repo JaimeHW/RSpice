@@ -28,6 +28,9 @@ const TIMEOUT: u8 = 2;
 /// two abort reasons: nothing may claim the flag afterwards.
 const COMPLETE: u8 = 3;
 
+/// Whether the run publishes its results once, as one set.
+static PUBLISHES_ONCE: AtomicBool = AtomicBool::new(false);
+
 static STATE: AtomicU8 = AtomicU8::new(NONE);
 // Like STATE, the command's timeout region is one-shot. Polling this absolute
 // deadline does not depend on when the operating system starts the timer thread.
@@ -71,6 +74,23 @@ pub fn finish() -> Option<AbortReason> {
     polled_state();
     claim(&STATE, COMPLETE);
     reason()
+}
+
+/// Note that the run publishes its results once, as one set.
+pub fn publishes_once() {
+    PUBLISHES_ONCE.store(true, Ordering::Relaxed);
+}
+
+/// The recorded abort reason, if any, asked right before a set of results is
+/// published. Where that set is all the run publishes, the run ends here: a
+/// deadline that expires while the files are put in place would report a
+/// timeout of a run whose results are there.
+pub fn before_publication() -> Option<AbortReason> {
+    if PUBLISHES_ONCE.load(Ordering::Relaxed) {
+        finish()
+    } else {
+        reason()
+    }
 }
 
 /// The recorded abort reason, if any.

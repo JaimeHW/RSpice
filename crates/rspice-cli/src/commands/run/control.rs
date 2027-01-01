@@ -433,6 +433,9 @@ pub(super) fn run(
         {
             outputs.extend(control_files.publish(args)?);
         }
+        if transaction.is_some() && crate::abort::before_publication().is_some() {
+            return Err(cancellation_cli_error(args.timeout));
+        }
         Ok(())
     });
     let mut error = None;
