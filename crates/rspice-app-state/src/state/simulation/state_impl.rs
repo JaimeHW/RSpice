@@ -351,6 +351,25 @@ impl SimulationState {
             .collect()
     }
 
+    /// What `run` wrote of `output` where its one value is read: at the
+    /// nominal point of a run that solved the output there, which answers for
+    /// the circuit even where it has no value, else anywhere.
+    #[must_use]
+    pub fn nominal_output_receipts<'a>(
+        &'a self,
+        run: &'a SimulationRun,
+        output: crate::product::SavedOutputId,
+    ) -> Vec<(usize, &'a SavedOutputReceipt)> {
+        let mut receipts = self.output_receipts(run, output);
+        if receipts
+            .iter()
+            .any(|(position, _)| at_nominal(run, *position) == Some(true))
+        {
+            receipts.retain(|(position, _)| at_nominal(run, *position) != Some(false));
+        }
+        receipts
+    }
+
     /// The scalar at the nominal point, or the first scalar when a study
     /// has no nominal. Use the same receipt for the value and its unit.
     #[must_use]
@@ -360,24 +379,22 @@ impl SimulationState {
         output: crate::product::SavedOutputId,
     ) -> Option<NominalOutput<'a>> {
         let mut first = None;
-        for (position, receipt) in self.output_receipts(run, output) {
+        for (position, receipt) in self.nominal_output_receipts(run, output) {
             if receipt.value().is_none() {
                 continue;
             }
-            let analysis = run.analyses.get(position);
-            let nominal = analysis
-                .and_then(|analysis| analysis.provenance())
-                .and_then(|provenance| provenance.pvt_point())
-                .is_none_or(|point| point.is_nominal());
-            if nominal {
-                first = Some((analysis, receipt));
+            if at_nominal(run, position) != Some(false) {
+                first = Some((position, receipt));
                 break;
             }
-            first.get_or_insert((analysis, receipt));
+            first.get_or_insert((position, receipt));
         }
-        first.map(|(analysis, receipt)| NominalOutput {
+        first.map(|(position, receipt)| NominalOutput {
             receipt,
-            open: analysis.and_then(|analysis| analysis.open_output(receipt)),
+            open: run
+                .analyses
+                .get(position)
+                .and_then(|analysis| analysis.open_output(receipt)),
         })
     }
 
@@ -1096,6 +1113,13 @@ impl SimulationState {
             self.replace_yield_evidence(Vec::new(), None);
         }
     }
+}
+
+/// Whether the analysis of `run` at `position` was solved at the nominal
+/// point; `None` for one solved at no point of its own.
+fn at_nominal(run: &SimulationRun, position: usize) -> Option<bool> {
+    let point = run.analyses.get(position)?.provenance()?.pvt_point()?;
+    Some(point.is_nominal())
 }
 
 /// The analyses of `run` that are Monte Carlo trials of Corners & sweeps:

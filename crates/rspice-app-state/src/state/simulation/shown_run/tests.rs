@@ -144,6 +144,35 @@ fn an_output_is_undecided_where_the_nominal_point_was_cut_short() {
     assert_eq!(read(&state), (2.0, Some(cut.reason())));
 }
 
+/// A nominal point that did not solve leaves an output without a value;
+/// another point's is not shown in its place.
+#[test]
+fn an_output_the_nominal_point_could_not_give_reads_no_other_point() {
+    let output = crate::product::SavedOutputId::new();
+    let mut state = SimulationState::default();
+    let run = state.start_imported_run().expect("a run starts");
+    let corner = (AnalysisType::Transient, 125.0, false, None);
+    let nominal = (AnalysisType::Transient, 27.0, true, None);
+    let given = [Ok(1.0), Err("The circuit did not converge")];
+    for (mut analysis, read) in run_of_points(&[corner, nominal]).into_iter().zip(given) {
+        analysis
+            .saved_output_receipts
+            .push(receipt(output, "max(V(out))", read));
+        run.add_analysis(analysis);
+    }
+    let run = &state.retained.runs[0];
+    assert!(state.nominal_scalar_output(run, output).is_none());
+    let read = state.nominal_output_receipts(run, output);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].1.value(), None);
+
+    // A run that did not solve the nominal point reads its first point.
+    state.retained.runs[0].analyses.pop();
+    let run = &state.retained.runs[0];
+    let first = state.nominal_scalar_output(run, output).expect("a value");
+    assert_eq!(first.receipt.value().unwrap().value(), 1.0);
+}
+
 /// A run whose first points are a corner and a trial is shown at its nominal
 /// point once it is over; one of its analyses picked as it went stays shown.
 #[test]

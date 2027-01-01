@@ -224,6 +224,47 @@ mod tests {
         }
     }
 
+    /// An output of an analysis that did not solve has no value because of
+    /// that, not because its signal is missing; of one that kept a part, the
+    /// signals it does hold are still read.
+    #[test]
+    fn an_output_of_a_failed_analysis_gives_the_failure_as_its_reason() {
+        let contract = |expression: &str| {
+            let output = SavedOutput::new(
+                "peak",
+                expression,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("valid output");
+            PreparedSavedOutput::prepare(&output, AnalysisInstanceId::new(), &transient_spec())
+                .expect("prepare")
+                .expect("applies")
+        };
+        let outputs = [contract("max(V(out))"), contract("max(V(mid))")];
+        let failed = |waveforms: Vec<RetainedTrace>| {
+            let mut analysis = AnalysisResult::failed(
+                1,
+                AnalysisType::Transient,
+                "TRAN",
+                "The circuit did not converge.",
+            )
+            .with_waveforms(waveforms);
+            materialize_saved_outputs(&mut analysis, &outputs);
+            analysis
+                .saved_output_receipts
+                .iter()
+                .map(|receipt| match &receipt.status {
+                    SavedOutputMaterializationStatus::Unavailable { reason } => Err(reason.clone()),
+                    _ => Ok(receipt.value().map(|value| value.value())),
+                })
+                .collect::<Vec<_>>()
+        };
+        let ended = || Err("The circuit did not converge".to_owned());
+        assert_eq!(failed(Vec::new()), [ended(), ended()]);
+        let part = RetainedTrace::new("out", vec![0.0, 0.5], vec![0.0, 4.0], "#fff");
+        assert_eq!(failed(vec![part]), [Ok(Some(4.0)), ended()]);
+    }
+
     #[test]
     fn on_demand_is_deferred_then_materializes_from_retained_source() {
         let contract = PreparedSavedOutput::prepare(

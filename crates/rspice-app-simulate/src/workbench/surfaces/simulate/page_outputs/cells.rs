@@ -11,7 +11,7 @@ use std::hash::{Hash, Hasher};
 
 use rspice_results::calculator::domain::ExpressionDomain;
 use rspice_results::specification::{SpecificationComparison, SpecificationDefinition};
-use rspice_results::verification::{CellStatus, Row as SheetRow, RowStatus, Sheet};
+use rspice_results::verification::{CellStatus, Row as SheetRow, RowStatus, Sheet, Worst};
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
@@ -205,17 +205,21 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
 
 /// Why the run gives `output` no value or trace, in its own words and with
 /// the analyses it was read from, when it says so and gives it nothing
-/// anywhere else; for an output it holds nothing of, that it ran no analysis
-/// the output reads.
+/// anywhere else the output is read; for an output it holds nothing of, that
+/// it ran no analysis the output reads.
 fn unmeasured(
     simulation: &SimulationState,
     run: &SimulationRun,
     output: &SavedOutput,
 ) -> Option<String> {
-    let receipts = simulation.output_receipts(run, output.id);
+    let receipts = simulation.nominal_output_receipts(run, output.id);
     if receipts.is_empty() {
         return unread_by_run(run, output);
     }
+    let at = match simulation.output_receipts(run, output.id).len() > receipts.len() {
+        true => " at the nominal point",
+        false => "",
+    };
     let mut reason: Option<&str> = None;
     let mut read = Vec::<&str>::new();
     for (position, receipt) in receipts {
@@ -237,7 +241,7 @@ fn unmeasured(
     Some(if read.is_empty() {
         reason
     } else {
-        format!("{reason} (read from {})", read.join(", "))
+        format!("{reason} (read from {}{at})", read.join(", "))
     })
 }
 
@@ -319,28 +323,44 @@ fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -
         RowStatus::Fail => {
             let worst = row.worst.as_ref()?;
             let by = worst.signed_margin?.abs();
-            let of_a_trial = worst
-                .member
-                .as_ref()
-                .is_some_and(|member| member.trial_number().is_some());
-            let elsewhere = sheet.points.len() > 1
-                && worst
-                    .point
-                    .and_then(|point| sheet.points.get(point))
-                    .is_some_and(|point| !point.nominal);
-            let at = sheet
-                .worst_at(worst)
-                .filter(|label| (of_a_trial || elsewhere) && !label.is_empty());
+            let at = worst_elsewhere(sheet, worst);
             Some(Wrong::Fails { by, at })
         }
         RowStatus::Error | RowStatus::NotMeasured => {
-            Some(Wrong::NotMeasured(row.failure.clone().map_or_else(
-                || "The last run gave it no value".to_owned(),
-                |why| sentence(&why),
-            )))
+            let why = row
+                .failure
+                .as_deref()
+                .map_or_else(|| "The last run gave it no value".to_owned(), sentence);
+            // The value beside it is the nominal point's.
+            let at = row
+                .worst
+                .as_ref()
+                .filter(|worst| worst.value.is_none())
+                .and_then(|worst| worst_elsewhere(sheet, worst));
+            Some(Wrong::NotMeasured(match at {
+                Some(at) => format!("{why} (at {at})"),
+                None => why,
+            }))
         }
         _ => None,
     }
+}
+
+/// Where a row's worst value was, when it was not at the nominal point: the
+/// trial, or the point.
+fn worst_elsewhere(sheet: &Sheet, worst: &Worst) -> Option<String> {
+    let of_a_trial = worst
+        .member
+        .as_ref()
+        .is_some_and(|member| member.trial_number().is_some());
+    let elsewhere = sheet.points.len() > 1
+        && worst
+            .point
+            .and_then(|point| sheet.points.get(point))
+            .is_some_and(|point| !point.nominal);
+    sheet
+        .worst_at(worst)
+        .filter(|label| (of_a_trial || elsewhere) && !label.is_empty())
 }
 
 /// A row's mark, alone in its leading column: the cross of a failure, the

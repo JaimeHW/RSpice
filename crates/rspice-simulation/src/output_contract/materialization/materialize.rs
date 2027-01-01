@@ -245,6 +245,18 @@ pub fn materialize_saved_outputs_preserving_engine<W: OutputWaveform>(
     materialize_with_engine_policy(analysis, contracts, true);
 }
 
+/// Why an analysis that failed gives an output nothing: how it ended. What it
+/// holds is no circuit's whole result, so a signal it lacks is not a wrong name.
+fn failure_of<W: OutputWaveform>(analysis: &AnalysisResult<W>) -> Option<String> {
+    (!analysis.success).then(|| {
+        let message = analysis.error_message.as_deref().unwrap_or_default();
+        match message.trim().trim_end_matches('.') {
+            "" => "the analysis failed".to_owned(),
+            message => message.to_owned(),
+        }
+    })
+}
+
 fn materialize_with_engine_policy<W: OutputWaveform>(
     analysis: &mut AnalysisResult<W>,
     contracts: &[PreparedSavedOutput],
@@ -253,9 +265,11 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
     if contracts.is_empty() {
         return;
     }
+    let failure = failure_of(analysis);
     let source = match source_waveforms(analysis) {
         Ok(source) => source,
         Err(reason) => {
+            let reason = failure.unwrap_or(reason);
             for contract in contracts {
                 analysis.saved_output_receipts.push(contract.receipt(
                     SavedOutputMaterializationStatus::Unavailable {
@@ -312,6 +326,14 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 }
                 Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
             }
+        };
+        let status = match (status, &failure) {
+            (SavedOutputMaterializationStatus::Unavailable { .. }, Some(failure)) => {
+                SavedOutputMaterializationStatus::Unavailable {
+                    reason: failure.clone(),
+                }
+            }
+            (status, _) => status,
         };
         let mut receipt = contract.receipt(status, captured.ok().flatten());
         receipt.scalar_unit = scalar_unit;
