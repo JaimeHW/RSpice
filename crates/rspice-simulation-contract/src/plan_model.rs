@@ -967,6 +967,21 @@ impl SimulationPlan {
         Ok(receipt)
     }
 
+    /// This plan as a run reads it once `work_out` has put numbers in place of
+    /// what its analyses' fields say. Nothing about the plan was edited, so
+    /// its identity and revisions stay.
+    #[must_use]
+    pub fn with_settings(
+        &self,
+        mut work_out: impl FnMut(AnalysisInstanceId, &mut AnalysisDraft),
+    ) -> Self {
+        let mut plan = self.clone();
+        for instance in &mut plan.instances {
+            work_out(instance.id, &mut instance.draft);
+        }
+        plan
+    }
+
     #[must_use]
     pub fn instance(&self, id: AnalysisInstanceId) -> Option<&AnalysisInstance> {
         self.instances.iter().find(|instance| instance.id == id)

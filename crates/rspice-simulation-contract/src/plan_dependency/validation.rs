@@ -8,6 +8,7 @@ use crate::dependency_contract::{
     validate_periodic_state_contract,
 };
 use crate::drafts::TranSetup;
+use crate::field_expressions::reads_expressions;
 use crate::fourier_draft::FourierDialogState;
 use crate::pnoise_draft::NoiseReferenceType;
 use crate::quasi_periodic_draft::{QpssDraft, QuasiPeriodicSParameterDraft};
@@ -60,10 +61,18 @@ impl DependencyConfigurationIssue {
     }
 }
 
+/// Why `dependent` cannot read `prerequisite`, judged by the settings of both.
+///
+/// A field that holds an expression has no number here, so such a pair is not
+/// refused: the check before a run judges it again with every field worked
+/// out.
 pub fn dependency_configuration_issue(
     dependent: &AnalysisDraft,
     prerequisite: &AnalysisDraft,
 ) -> Option<DependencyConfigurationIssue> {
+    if reads_expressions(dependent) || reads_expressions(prerequisite) {
+        return None;
+    }
     if matches!(
         dependent,
         AnalysisDraft::Pac(_)

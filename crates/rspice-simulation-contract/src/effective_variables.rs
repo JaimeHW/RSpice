@@ -113,6 +113,44 @@ impl EffectiveDesignVariables {
             .find(|(_, variable)| variable.name.eq_ignore_ascii_case(name))
     }
 
+    /// These variables where a point of a run gives each of `given` its
+    /// number: the point's value stands in place of the variable's own, and
+    /// of its bounds, and whatever uses the variable follows it.
+    #[must_use]
+    pub fn with_values(&self, given: &[(String, f64)]) -> Self {
+        let mut variables = self.clone();
+        for variable in &mut variables.variables {
+            if let Some((_, value)) = given
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&variable.name))
+            {
+                variable.expression = format!("{value:e}");
+                variable.allowed_range = None;
+            }
+        }
+        variables
+    }
+
+    /// Every name `names` read, with those the variables among them use in
+    /// turn, each once and in capitals: what a change of any of these can
+    /// move.
+    #[must_use]
+    pub fn reached_from(&self, names: &[String]) -> Vec<String> {
+        let mut reached = Vec::<String>::new();
+        let mut pending = names.to_vec();
+        while let Some(name) = pending.pop() {
+            let name = name.to_ascii_uppercase();
+            if reached.contains(&name) {
+                continue;
+            }
+            if let Some((_, variable)) = self.named(&name) {
+                pending.extend(parameters_named_in(&variable.deck_expression()));
+            }
+            reached.push(name);
+        }
+        reached
+    }
+
     /// Every variable resolved as the run reads it. A shared variable that
     /// uses one only this test sets has no value, and says so.
     #[must_use]

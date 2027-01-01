@@ -124,3 +124,33 @@ fn a_loop_through_the_shared_list_is_refused() {
     assert!(value(&variables, "W2").is_err());
     assert!(variables.reach().is_some());
 }
+
+/// A point of a run gives a variable its number in place of the variable's
+/// own expression and outside its bounds, and what uses it follows.
+#[test]
+fn a_points_value_stands_in_place_of_the_variables_own() {
+    let mut stop = variable("tstop", "10u");
+    stop.allowed_range = Some(DesignVariableRange {
+        minimum: "1u".to_owned(),
+        maximum: "20u".to_owned(),
+    });
+    let own = [stop, variable("tstep", "tstop/1000"), variable("w", "4u")];
+    let variables = EffectiveDesignVariables::of(&[], &own).with_values(&[("TSTOP".into(), 1e-4)]);
+    assert!(close(value(&variables, "tstop"), 1e-4));
+    assert!(close(value(&variables, "tstep"), 1e-7));
+    assert!(close(value(&variables, "w"), 4e-6));
+}
+
+#[test]
+fn what_a_name_is_worked_out_from_is_reached_from_it() {
+    let own = [
+        variable("tstep", "tstop/n"),
+        variable("tstop", "10*period"),
+        variable("period", "1u"),
+        variable("w", "4u"),
+    ];
+    let variables = EffectiveDesignVariables::of(&[], &own);
+    let mut reached = variables.reached_from(&["tstep".to_owned(), "temp".to_owned()]);
+    reached.sort_unstable();
+    assert_eq!(reached, ["N", "PERIOD", "TEMP", "TSTEP", "TSTOP"]);
+}
