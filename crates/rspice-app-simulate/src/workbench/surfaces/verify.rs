@@ -147,7 +147,7 @@ pub fn set_reference_run(
     cx: &mut Cx<'_, SimulateFeature>,
     run: crate::product::RunId,
 ) -> Result<(), String> {
-    commit_regression_baseline(cx, run)
+    commit_regression_baseline(cx, Some(run))
 }
 
 /// The empty state of a page of a test that has not run, `text`, with the

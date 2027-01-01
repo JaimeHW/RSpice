@@ -320,17 +320,21 @@ pub(super) struct RunChoice {
     /// selector is only as wide as the label it shows.
     pub(super) details: Vec<String>,
     pub(super) selected: Option<usize>,
+    /// The name of the run the page reads against, while there is one. The
+    /// open list then starts with the row that gives it up, and the selector
+    /// says this name where that run is none of the candidates.
+    pub(super) held: Option<String>,
     pub(super) role: RunRole,
 }
 
 impl RunChoice {
     /// Whether the toolbar shows a selector at all: for the run a page
     /// reads, only when there is a choice to make; for its reference,
-    /// whenever there is a run to choose.
+    /// whenever there is a run to choose or one to give up.
     pub(super) fn offers_choice(&self) -> bool {
         match self.role {
             RunRole::Read | RunRole::Point | RunRole::Campaign => self.candidates.len() > 1,
-            RunRole::Reference => !self.candidates.is_empty(),
+            RunRole::Reference => !self.candidates.is_empty() || self.held.is_some(),
         }
     }
 }
@@ -390,6 +394,8 @@ pub(super) struct ToolbarOutput {
     pub(super) action: Option<usize>,
     /// Retained-run index the reader picked.
     pub(super) run: Option<usize>,
+    /// The reader picked the row that gives the held run up.
+    pub(super) no_run: bool,
     /// The view the reader chose.
     pub(super) view: Option<usize>,
     /// The row the reader pressed in an action's menu: the action's index,
@@ -527,23 +533,24 @@ impl PageToolbar<'_> {
         let views_w = self
             .views
             .map_or(0.0, |views| segmented_natural_width(ui, views.names));
+        let (name, nothing_chosen) = self.runs.role.words();
+        let gives_up = usize::from(self.runs.held.is_some());
         let options = if self.runs.offers_choice() {
-            self.runs
-                .candidates
-                .iter()
-                .map(|(_, label)| label.clone())
+            std::iter::repeat_n(nothing_chosen.to_owned(), gives_up)
+                .chain(self.runs.candidates.iter().map(|(_, label)| label.clone()))
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        let (name, nothing_chosen) = self.runs.role.words();
         let chosen = self
             .runs
             .candidates
             .iter()
             .find(|(index, _)| Some(*index) == self.runs.selected)
-            .map_or(nothing_chosen, |(_, label)| label.as_str());
-        let detailed = !self.runs.details.is_empty();
+            .map(|(_, label)| label.as_str())
+            .or(self.runs.held.as_deref())
+            .unwrap_or(nothing_chosen);
+        let detailed = !self.runs.details.is_empty() || gives_up > 0;
         let selector = (!options.is_empty()).then(|| {
             if detailed {
                 select_value_width(ui, chosen)
@@ -662,22 +669,28 @@ impl PageToolbar<'_> {
             );
             const ID: &str = "verify.toolbar.run";
             let picked = if detailed {
-                let details = &self.runs.details;
+                let details = std::iter::repeat_n(String::new(), gives_up)
+                    .chain(self.runs.details.iter().cloned())
+                    .collect::<Vec<_>>();
                 select_named_with_details(
                     &mut child,
                     ID,
                     name,
                     chosen,
                     &options,
-                    details,
+                    &details,
                     plan.selector,
                 )
                 .picked
             } else {
                 select(&mut child, ID, name, chosen, &options, plan.selector)
             };
-            if let Some(picked) = picked {
-                output.run = self.runs.candidates.get(picked).map(|(index, _)| *index);
+            match picked.map(|picked| picked.checked_sub(gives_up)) {
+                Some(Some(picked)) => {
+                    output.run = self.runs.candidates.get(picked).map(|(index, _)| *index);
+                }
+                Some(None) => output.no_run = true,
+                None => {}
             }
         }
 

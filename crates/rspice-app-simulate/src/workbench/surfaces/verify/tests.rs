@@ -207,7 +207,7 @@ fn selecting_a_golden_regression_baseline_pins_its_dataset_atomically() {
     harness.model.simulation.retained.runs = vec![candidate, baseline].into();
     assert!(harness.model.simulation.select_run(0));
 
-    commit_regression_baseline(&mut harness.cx(), baseline_id).expect("baseline commits");
+    commit_regression_baseline(&mut harness.cx(), Some(baseline_id)).expect("baseline commits");
 
     assert_eq!(
         harness.model.tests_comparing_with(baseline_id).len(),

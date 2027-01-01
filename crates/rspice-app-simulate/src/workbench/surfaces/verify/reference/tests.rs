@@ -638,6 +638,10 @@ fn each_edit_of_the_reference_page_is_one_step_of_undo() {
         .expect("a step to put back")
         .expect("the step is put back");
     assert_eq!(held(&harness), chosen);
+
+    give_up_reference(&mut harness.cx()).expect("the test can have no reference");
+    assert_eq!(held(&harness), before);
+    assert_eq!(comparison(&harness).tally(), None);
 }
 
 /// The select offers exactly the runs a reference commit accepts. A complete
@@ -687,7 +691,7 @@ fn the_reference_select_offers_only_the_runs_a_commit_accepts() {
     for (index, run_id) in runs.iter().enumerate() {
         if !offered.contains(&index) {
             assert!(
-                commit_regression_baseline(&mut harness.cx(), *run_id).is_err(),
+                commit_regression_baseline(&mut harness.cx(), Some(*run_id)).is_err(),
                 "a run the select leaves out commits: {run_id}"
             );
         }

@@ -132,8 +132,8 @@ fn reference_refusal(state: &ResultsParts<'_>, run: &SimulationRun, verb: &str) 
     let tests = state.model.tests_comparing_with(run.run_id);
     (!tests.is_empty()).then(|| {
         format!(
-            "This run is the reference of {}. Choose another reference on Verify > Reference to \
-             {verb} it.",
+            "This run is the reference of {}. Choose another run, or \"No reference\", on \
+             Verify > Reference to {verb} it.",
             tests.join(", ")
         )
     })

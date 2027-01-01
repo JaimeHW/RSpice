@@ -504,6 +504,10 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .iter()
             .map(|candidate| candidate.started.clone())
             .collect(),
+        held: reference.map(|id| {
+            let run = cx.model.simulation.retained.run_by_stable_id(id);
+            run.map_or_else(|| "A deleted run".to_owned(), |run| run.name().to_owned())
+        }),
         role: RunRole::Reference,
     };
     let summary = comparison.tally().map(|(tally, _)| {
@@ -543,6 +547,10 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         && Some(index) != runs.selected
     {
         let result = choose_reference(cx, index);
+        record_action(&mut cx.state.verification, result);
+    }
+    if output.no_run {
+        let result = give_up_reference(cx);
         record_action(&mut cx.state.verification, result);
     }
     if output.action == Some(0)
@@ -844,7 +852,15 @@ fn choose_reference(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<()
         .get(index)
         .map(|run| run.run_id)
         .ok_or("That run is no longer retained.")?;
-    commit_regression_baseline(cx, run_id)
+    commit_regression_baseline(cx, Some(run_id))
+        .map_err(|why| format!("The reference was not changed. {why}"))?;
+    refresh(cx);
+    Ok(())
+}
+
+/// Leave the plan with no reference. Its tolerances stay for the next one.
+fn give_up_reference(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+    commit_regression_baseline(cx, None)
         .map_err(|why| format!("The reference was not changed. {why}"))?;
     refresh(cx);
     Ok(())

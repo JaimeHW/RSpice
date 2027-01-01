@@ -32,8 +32,22 @@ fn runs() -> RunChoice {
         candidates: vec![(0, "Run 7".to_owned()), (1, "Run 8 (reference)".to_owned())],
         details: Vec::new(),
         selected: Some(0),
+        held: None,
         role: RunRole::Read,
     }
+}
+
+/// A page with a reference offers to give it up, even where no other run can
+/// take its place.
+#[test]
+fn a_held_reference_is_a_choice_by_itself() {
+    let mut runs = RunChoice {
+        role: RunRole::Reference,
+        ..RunChoice::default()
+    };
+    assert!(!runs.offers_choice());
+    runs.held = Some("Run 3".to_owned());
+    assert!(runs.offers_choice());
 }
 
 fn actions() -> Vec<ToolbarAction<'static>> {

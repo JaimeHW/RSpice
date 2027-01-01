@@ -343,29 +343,35 @@ pub(super) fn regression_baseline_eligibility(
     Ok(plan_id)
 }
 
-/// Make `run_id` the run the active plan compares others against, as one
-/// step of Undo.
+/// Make `run_id` the run the active plan compares others against, or leave
+/// the plan with none, as one step of Undo.
 pub(super) fn commit_regression_baseline(
     cx: &mut Cx<'_, SimulateFeature>,
-    run_id: crate::product::RunId,
+    run_id: Option<crate::product::RunId>,
 ) -> Result<(), String> {
-    let plan_id = regression_baseline_eligibility(cx.model, run_id)?;
-    let name = cx
-        .model
-        .simulation
-        .retained
-        .run_by_stable_id(run_id)
-        .map_or_else(String::new, |run| run.name().to_owned());
+    let (plan_id, detail) = match run_id {
+        Some(run_id) => {
+            let plan_id = regression_baseline_eligibility(cx.model, run_id)?;
+            let run = cx.model.simulation.retained.run_by_stable_id(run_id);
+            let name = run.map_or_else(String::new, |run| run.name().to_owned());
+            (plan_id, format!("chose {name} as the reference"))
+        }
+        None => {
+            let plan = cx.model.sim_setup.analysis_plan.as_ref();
+            let plan_id = plan.ok_or("No test is open.")?.id();
+            (plan_id, "removed the reference".to_owned())
+        }
+    };
     cx.model
         .commit_plan_payload(
             plan_id,
-            &format!("chose {name} as the reference"),
+            &detail,
             VerificationPage::Reference.label(),
             |workspace, plan_id| {
                 workspace
                     .content
                     .ensure_active_plan_data(plan_id)
-                    .regression_baseline_run = Some(run_id);
+                    .regression_baseline_run = run_id;
                 Ok(())
             },
         )

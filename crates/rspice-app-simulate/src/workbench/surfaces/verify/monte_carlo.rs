@@ -800,6 +800,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 .collect(),
             details: Vec::new(),
             selected: Some(set),
+            held: None,
         },
         MonteCarloView::Yield => RunChoice::default(),
     };
