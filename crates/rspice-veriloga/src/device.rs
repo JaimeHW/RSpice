@@ -1888,7 +1888,7 @@ pub struct RuntimeDynamicCharge {
 #[derive(Clone, Default)]
 pub struct SolvedStep {
     /// The tightest explicit operator bound before withdrawing this trial.
-    integration_limit: Option<f64>,
+    integration_limit: Option<rspice_veriloga_runtime::IntegrationBound>,
     /// One entry per charge slot.
     charges: Vec<SolvedCharge>,
     /// Integrals evaluated by the mixed host, on a common branch for idtmod.
@@ -1905,6 +1905,38 @@ struct IntegrationControl {
     abstol: f64,
     reset: Option<usize>,
     history: rspice_veriloga_runtime::IntegrationHistory,
+}
+
+impl IntegrationControl {
+    fn sample(
+        &self,
+        ctx: &VmContext,
+        slot: usize,
+        kind: crate::canonical_ir::CanonicalStateOperator,
+    ) -> Option<rspice_veriloga_runtime::IntegrationSample> {
+        use rspice_veriloga_runtime::IntegrationSample;
+        if !ctx.state_initialized[slot]
+            || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
+        {
+            return None;
+        }
+        if kind == crate::canonical_ir::CanonicalStateOperator::Ddt {
+            return Some(IntegrationSample::Derivative([
+                ctx.state_values[slot],
+                ctx.state_values_prev[slot],
+                ctx.state_values_older[slot],
+            ]));
+        }
+        let inputs = [
+            ctx.state_derivatives[slot],
+            ctx.state_derivatives_prev[slot],
+        ];
+        match self.reset {
+            Some(reset) if ctx.variables[reset] != 0.0 => None,
+            Some(_) => Some(IntegrationSample::Resettable(inputs)),
+            None => Some(IntegrationSample::Integral(inputs)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -7541,6 +7573,14 @@ impl VerilogADevice {
         &self,
         dt: f64,
     ) -> impl Iterator<Item = (usize, rspice_veriloga_runtime::IntegrationEstimate)> + '_ {
+        self.integration_bounds(dt)
+            .map(|bound| (bound.slot, bound.estimate))
+    }
+
+    fn integration_bounds(
+        &self,
+        dt: f64,
+    ) -> impl Iterator<Item = rspice_veriloga_runtime::IntegrationBound> + '_ {
         let ctx = &self.context;
         let skip = self.integration_controls.is_empty() || self.discontinuity_rising();
         self.model
@@ -7548,52 +7588,41 @@ impl VerilogADevice {
             .iter()
             .zip(&self.integration_controls)
             .filter_map(move |(site, control)| {
-                let slot = site.slot;
-                if skip
-                    || !ctx.state_initialized[slot]
-                    || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
-                {
+                if skip {
                     return None;
                 }
-                let estimate = if site.operator == crate::canonical_ir::CanonicalStateOperator::Ddt
-                {
-                    control.history.ddt(
-                        ctx.ddt_coefficients(slot).into(),
-                        dt,
-                        [
-                            ctx.state_values[slot],
-                            ctx.state_values_prev[slot],
-                            ctx.state_values_older[slot],
-                        ],
-                        control.abstol,
-                    )
+                let slot = site.slot;
+                let sample = control.sample(ctx, slot, site.operator)?;
+                let rule = if site.operator == crate::canonical_ir::CanonicalStateOperator::Ddt {
+                    ctx.ddt_coefficients(slot)
                 } else {
-                    if control.reset.is_some_and(|reset| {
-                        ctx.variables[reset] != 0.0 || control.history.previous_dt == 0.0
-                    }) {
-                        return None;
-                    }
-                    control.history.idt(
-                        ctx.state_integration_coefficients().into(),
-                        dt,
-                        [
-                            ctx.state_derivatives[slot],
-                            ctx.state_derivatives_prev[slot],
-                        ],
-                        control.abstol,
-                    )
+                    ctx.state_integration_coefficients()
                 };
-                Some((slot, estimate?))
+                Some(rspice_veriloga_runtime::IntegrationBound {
+                    slot,
+                    estimate: control
+                        .history
+                        .estimate(sample, rule.into(), dt, control.abstol)?,
+                    tolerance: control.abstol,
+                    operator: site.operator.name(),
+                })
             })
     }
 
-    fn integration_truncation_limit(&self, dt: f64) -> Option<f64> {
+    /// Tightest explicit control on the current or withdrawn trial.
+    pub fn integration_truncation_limit(
+        &self,
+        solved: Option<&SolvedStep>,
+        dt: f64,
+    ) -> Option<rspice_veriloga_runtime::IntegrationBound> {
+        if let Some(solved) = solved {
+            return solved.integration_limit;
+        }
         if self.integration_controls.is_empty() {
             return None;
         }
-        self.integration_estimates(dt)
-            .map(|(_, estimate)| estimate.limit)
-            .reduce(f64::min)
+        self.integration_bounds(dt)
+            .min_by(|a, b| a.estimate.limit.total_cmp(&b.estimate.limit))
     }
 
     /// A single per-instance walk combines explicit integration controls
@@ -7621,10 +7650,9 @@ impl VerilogADevice {
         abstol: f64,
     ) -> Option<f64> {
         use crate::laplace::StateSpaceFilter;
-        let local = match solved {
-            Some(s) => s.integration_limit,
-            None => self.integration_truncation_limit(dt),
-        };
+        let local = self
+            .integration_truncation_limit(solved, dt)
+            .map(|bound| bound.estimate.limit);
         let rule = solved.map_or_else(
             || self.context.state_integration_coefficients(),
             |s| s.state_rule,
@@ -7706,7 +7734,7 @@ impl VerilogADevice {
     /// Copy what the last evaluation gave the step's estimates, for a caller
     /// that withdraws that evaluation before it asks for them.
     pub fn keep_solved_step(&self, solved: &mut SolvedStep) {
-        solved.integration_limit = self.integration_truncation_limit(self.context.timestep());
+        solved.integration_limit = self.integration_truncation_limit(None, self.context.timestep());
         solved.integrals.clear();
         solved.integrals.extend(self.integral_outputs());
         solved.charges.clear();
@@ -7771,27 +7799,12 @@ impl VerilogADevice {
             .iter()
             .zip(&mut self.integration_controls)
         {
-            let slot = site.slot;
-            if restart
-                || !ctx.state_initialized[slot]
-                || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
-                || control
-                    .reset
-                    .is_some_and(|reset| ctx.variables[reset] != 0.0)
-            {
-                control.history = Default::default();
-                continue;
-            }
-            if site.operator == crate::canonical_ir::CanonicalStateOperator::Ddt {
-                control.history.accept(dt, ctx.state_values_older[slot]);
+            let sample = if restart {
+                None
             } else {
-                let previous = if control.reset.is_some() && control.history.previous_dt == 0.0 {
-                    ctx.state_derivatives[slot]
-                } else {
-                    ctx.state_derivatives_prev[slot]
-                };
-                control.history.accept(dt, previous);
-            }
+                control.sample(ctx, site.slot, site.operator)
+            };
+            control.history.accept_sample(sample, dt);
         }
     }
 

@@ -21,7 +21,77 @@ pub struct IntegrationEstimate {
     pub limit: f64,
 }
 
+/// The bound that controls one trial, with enough detail to explain why
+/// the trial could not be accepted under its requested error budget.
+#[derive(Debug, Clone, Copy)]
+pub struct IntegrationBound {
+    pub operator: &'static str,
+    pub slot: usize,
+    pub tolerance: f64,
+    pub estimate: IntegrationEstimate,
+}
+
+impl std::fmt::Display for IntegrationBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} slot {} tolerance {:e}, estimated {} error {:e}, suggested step {:e} s",
+            self.operator,
+            self.slot,
+            self.tolerance,
+            if self.operator == "ddt" {
+                "output"
+            } else {
+                "input"
+            },
+            self.estimate.error,
+            self.estimate.limit
+        )
+    }
+}
+
+/// Trial samples read from existing candidate and accepted state. A reset
+/// invalidates the smooth interval. When released, the first sample starts
+/// a fresh input history without using the value held during the reset.
+#[derive(Clone, Copy, Debug)]
+pub enum IntegrationSample {
+    Derivative([f64; 3]),
+    Integral([f64; 2]),
+    Resettable([f64; 2]),
+}
+
 impl IntegrationHistory {
+    pub fn estimate(
+        self,
+        sample: IntegrationSample,
+        rule: GeneratedDdtCoefficients,
+        dt: f64,
+        tolerance: f64,
+    ) -> Option<IntegrationEstimate> {
+        match sample {
+            IntegrationSample::Derivative(values) => self.ddt(rule, dt, values, tolerance),
+            IntegrationSample::Resettable(_) if self.previous_dt == 0.0 => None,
+            IntegrationSample::Integral(inputs) | IntegrationSample::Resettable(inputs) => {
+                self.idt(rule, dt, inputs, tolerance)
+            }
+        }
+    }
+
+    pub fn accept_sample(&mut self, sample: Option<IntegrationSample>, dt: f64) {
+        let retired = match sample {
+            Some(IntegrationSample::Derivative(values)) => values[2],
+            Some(IntegrationSample::Resettable(inputs)) if self.previous_dt == 0.0 => inputs[0],
+            Some(IntegrationSample::Integral(inputs) | IntegrationSample::Resettable(inputs)) => {
+                inputs[1]
+            }
+            None => {
+                *self = Self::default();
+                return;
+            }
+        };
+        self.accept(dt, retired);
+    }
+
     pub fn valid(self) -> bool {
         self.previous_dt.is_finite()
             && self.previous_dt >= 0.0

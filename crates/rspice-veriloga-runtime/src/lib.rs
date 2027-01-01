@@ -115,7 +115,9 @@ pub use integration::{
     evaluate_generated_idtmod_derivative, evaluate_generated_idtmod_initial, idtmod_wrapped_value,
     rspice_eval_ddt, rspice_eval_idt,
 };
-pub use integration_lte::{IntegrationEstimate, IntegrationHistory};
+pub use integration_lte::{
+    IntegrationBound, IntegrationEstimate, IntegrationHistory, IntegrationSample,
+};
 pub use integration_state::{GeneratedIdtModPersistentState, GeneratedIdtModState};
 pub use lanes::*;
 pub use limexp::*;

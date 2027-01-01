@@ -100,6 +100,15 @@ impl GeneratedIdtModState {
             })
     }
 
+    /// Raw integrands for local error control. Values from opposite sides
+    /// of a phase wrap still belong to the same input trajectory.
+    pub fn trial_input_pair(&self) -> Option<[Value; 2]> {
+        let trial = self.candidate.as_ref()?;
+        self.accepted
+            .initialized
+            .then_some([trial.input, self.accepted.input_previous])
+    }
+
     /// Differentiate on the current trial's exact wrap branch. The primal
     /// dependency must have run before this read; no history is changed here.
     #[inline]
