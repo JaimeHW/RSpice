@@ -309,6 +309,13 @@ pub(super) fn active_regression_baseline(
         .plan_data(plan_id)
         .and_then(|payload| payload.regression_baseline_run)
         .or(simulate.verification.regression_baseline_run)
+        // One set while another test was open is that test's.
+        .filter(|run| {
+            let held = model.simulation.retained.run_by_stable_id(*run);
+            held.is_none_or(|run| {
+                run.evidence_domain(Some(plan_id)) != crate::state::EvidenceDomain::AnotherPlan
+            })
+        })
 }
 
 /// Whether the active plan can take `run_id` as its regression baseline

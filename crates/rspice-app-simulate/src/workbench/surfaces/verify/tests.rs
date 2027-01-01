@@ -190,7 +190,6 @@ fn verification_requires_an_explicit_active_run_selection() {
         .push(SimulationRun::new(1));
     harness.model.simulation.place_shown_run(None);
 
-    assert_eq!(verification_run_index(&harness.model), None);
     assert!(verification_run(&harness.model).is_none());
 }
 
@@ -919,27 +918,65 @@ fn verify_refuses_the_datasets_the_studio_refuses_and_names_why() {
         .model
         .simulation
         .verification_sheet()
-        .expect("the run is still the one Verify reads");
+        .expect("the test's limits");
     assert!(
         !sheet.is_judged(),
         "another plan's dataset answers none of this plan's limits"
     );
     assert!(
-        sheet.points.len() == 7
+        sheet.rows.len() == 4
             && sheet
                 .rows
                 .iter()
-                .all(|row| row.cells.iter().all(|cell| cell.value.is_some())),
-        "the values the run did measure stay on the page"
+                .flat_map(|row| &row.cells)
+                .all(|cell| cell.value.is_none()),
+        "its limits stand without a value of the other test's run"
     );
-    assert!(
-        sheet
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .all(|cell| { cell.status == rspice_results::verification::CellStatus::Pass }),
-        "and nothing in it is judged"
-    );
+    assert!(verification_run(&harness.model).is_none());
+}
+
+/// Verify states the open test: opened on another test's run it shows that
+/// test's own newest, and never a reference another test set.
+#[test]
+fn verify_opens_on_the_open_tests_own_newest_run() {
+    let mut harness = corner_app();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    let other = crate::product::SimulationPlanId::new();
+    let run = |number: u64, plan| {
+        super::raster::sealed_run(
+            number,
+            plan,
+            crate::product::AnalysisInstanceId::new(),
+            19,
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN"),
+        )
+    };
+    let runs = vec![run(36, other), run(35, plan), run(34, plan)];
+    let others = runs[0].run_id;
+    harness.model.simulation.retained.runs = runs.into();
+    harness.model.simulation.place_shown_run(Some(0));
+    harness.state.verification.regression_baseline_run = Some(others);
+    assert_eq!(reference_run(&harness.model, &harness.state), None);
+
+    let shown = |harness: &FeatureHarness<SimulateFeature>| {
+        harness.model.simulation.active_run().map(|run| run.id)
+    };
+    harness.model.simulation.show_own_run_of(plan);
+    assert_eq!(shown(&harness), Some(35));
+
+    // The reader's own choice among the test's runs stays, and so does the
+    // run shown where the test has none.
+    assert!(harness.model.simulation.select_run(2));
+    harness.model.simulation.show_own_run_of(plan);
+    assert_eq!(shown(&harness), Some(34));
+    let empty = crate::product::SimulationPlanId::new();
+    harness.model.simulation.show_own_run_of(empty);
+    assert_eq!(shown(&harness), Some(34));
 }
 
 // ---------------------------------------------------------------------------

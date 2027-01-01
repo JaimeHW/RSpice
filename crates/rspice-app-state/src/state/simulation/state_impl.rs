@@ -246,7 +246,12 @@ impl SimulationState {
         );
         self.retained.late_outputs = late;
         let late = self.retained.late_outputs.revision();
-        let run = self.active_run().map(|run| VerifiedRun::of(run, plan_id));
+        // Another test's run holds nothing of this one: its values stand
+        // beside no limit of the test, and the pages say it has not run.
+        let own = self
+            .active_run()
+            .filter(|run| run.evidence_domain(plan_id) != EvidenceDomain::AnotherPlan);
+        let run = own.map(|run| VerifiedRun::of(run, plan_id));
         if self.retained.verification.is_built_from(
             run.as_ref(),
             plan_id,
@@ -268,7 +273,7 @@ impl SimulationState {
                 .output
                 .is_some_and(|output| self.retained.late_outputs.holds(output))
         });
-        let with_late = judged_late.then(|| self.active_run()).flatten().map(|run| {
+        let with_late = judged_late.then_some(own).flatten().map(|run| {
             let mut data = run.data.clone();
             for (position, receipt) in self.retained.late_outputs.of_run(run.dataset_id) {
                 if let Some(analysis) = data.analyses.get_mut(position) {
@@ -281,9 +286,7 @@ impl SimulationState {
             }
             data
         });
-        let retained = with_late
-            .as_ref()
-            .or_else(|| self.active_run().map(|run| &run.data));
+        let retained = with_late.as_ref().or_else(|| own.map(|run| &run.data));
         let sheet = rspice_results::verification::Sheet::build::<AnalysisResult, RetainedTrace>(
             &specifications,
             &prepared_policy,

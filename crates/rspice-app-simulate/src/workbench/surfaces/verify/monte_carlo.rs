@@ -619,7 +619,7 @@ fn sampling_name(method: &str) -> Option<&'static str> {
 /// kept their own records. A Monte Carlo run's trials are its own analyses,
 /// each a record of its own.
 fn monte_carlo_in_run(model: &Model) -> Option<bool> {
-    model.simulation.active_run().and_then(|run| {
+    verification_run(model).and_then(|run| {
         let trials = run.analyses.iter().any(|analysis| {
             analysis
                 .provenance()

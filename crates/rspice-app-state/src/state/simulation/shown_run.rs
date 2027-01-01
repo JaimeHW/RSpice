@@ -300,6 +300,27 @@ impl SimulationState {
             .is_some_and(|last| self.select_analysis(last))
     }
 
+    /// Have the pages of the test `plan` read a run of its own: where the run
+    /// shown belongs to another test, its newest is shown instead. Nothing
+    /// changes where it has none, or where the run shown is not another
+    /// test's.
+    pub fn show_own_run_of(&mut self, plan: crate::product::SimulationPlanId) {
+        if self.evidence_domain(Some(plan)) != super::EvidenceDomain::AnotherPlan {
+            return;
+        }
+        let newest = self
+            .retained
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, run)| run.evidence_domain(Some(plan)).answers_a_plan_limit())
+            .max_by_key(|(_, run)| run.id)
+            .map(|(index, _)| index);
+        if let Some(index) = newest {
+            self.select_run(index);
+        }
+    }
+
     /// Read one analysis of one run for a saved document's pane. The run the
     /// reader shows waits beneath the document, on the analysis it is on.
     pub fn read_for_document(&mut self, run_idx: usize, analysis_idx: usize) -> bool {

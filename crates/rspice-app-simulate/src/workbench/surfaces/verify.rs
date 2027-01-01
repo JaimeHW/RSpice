@@ -51,6 +51,11 @@ pub use reference::{offers_plot as reference_plot_offered, plot_page as show_ref
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     super::simulate::open_asked_page(cx);
+    // Every page here states the open test, so it opens on that test's own
+    // newest run where the one shown is another test's.
+    if let Some(plan) = verification_plan_id(cx.model) {
+        cx.model.simulation.show_own_run_of(plan);
+    }
     let page = cx.state.verification_page;
     // A refused action is stated under the toolbar of the page it was taken
     // on; another page has no business repeating it.
@@ -174,15 +179,12 @@ fn verification_evidence_domain(model: &Model) -> crate::state::EvidenceDomain {
         .evidence_domain(verification_plan_id(model))
 }
 
-fn verification_run_index(model: &Model) -> Option<usize> {
-    model
-        .simulation
-        .active_run_index()
-        .filter(|index| *index < model.simulation.retained.runs.len())
-}
-
+/// The run these pages state: the one shown, unless it is another test's,
+/// which it is only where the open test has no run of its own.
 fn verification_run(model: &Model) -> Option<&crate::state::SimulationRun> {
-    verification_run_index(model).and_then(|index| model.simulation.retained.runs.get(index))
+    model.simulation.active_run().filter(|_| {
+        verification_evidence_domain(model) != crate::state::EvidenceDomain::AnotherPlan
+    })
 }
 
 /// The plan whose limits this surface reads, when the plan is stable.
