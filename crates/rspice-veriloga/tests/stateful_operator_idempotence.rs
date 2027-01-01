@@ -1,14 +1,20 @@
-#![cfg(not(feature = "native"))]
+mod support;
 
 use rspice_veriloga::device::VerilogADevice;
-use rspice_veriloga::{CompilerOptions, VerilogACompiler};
-use std::sync::Arc;
 
+#[cfg(not(feature = "native"))]
 fn device(source: &str) -> VerilogADevice {
+    use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+    use std::sync::Arc;
     let model = VerilogACompiler::new(CompilerOptions::default())
         .compile(source)
         .expect("stateful-operator model compiles");
     VerilogADevice::try_new("A1", Arc::new(model), &[1, 0]).expect("device constructs")
+}
+
+#[cfg(feature = "native")]
+fn device(source: &str) -> VerilogADevice {
+    support::DeviceFixture::compile(source).device("A1", &[1, 0])
 }
 
 fn evaluate(device: &mut VerilogADevice, time: f64, voltage: f64) -> f64 {
@@ -527,5 +533,140 @@ endmodule
             (current - expected).abs() <= 1.0e-12,
             "point {index}: expected {expected}, got {current} (walk {observed:?})"
         );
+    }
+}
+
+// A single instance contains two transport histories (one moving tap), a
+// slew limiter, a low-pass and a sampled filter. Sample times are binary-exact.
+// On the second walk each accepted point follows discarded candidates and
+// periodic continuation from a freshly constructed instance.
+#[test]
+fn moving_delay_and_filter_dynamics_keep_independent_histories_across_retries() {
+    use std::f64::consts::TAU;
+    let fixture = support::DeviceFixture::compile(
+        r#"module histories(x,m,a,b,c,d,e);
+            inout x,m,a,b,c,d,e;
+            electrical x,m,a,b,c,d,e;
+            parameter real period=0.125, pole=0.25;
+            real held;
+            analog begin
+                I(a)<+absdelay(V(x),0.1875);
+                I(b)<+absdelay(V(x),0.1875+0.0625*V(m),0.5);
+                I(c)<+slew(V(x),0.75,-1.25);
+                I(d)<+laplace_nd(V(x),'{1},'{1,0.25});
+                held = zi_nd(V(x),'{0.5,0.25},'{1,-pole},period,0);
+                I(e)<+held;
+            end
+        endmodule"#,
+    );
+    let run = |n: usize, retry: bool, period: f64, pole: f64| {
+        let build = || {
+            let mut d = fixture.device("X", &[1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(d.is_using_native(), cfg!(feature = "native"));
+            assert!(d.set_parameter("period", period));
+            assert!(d.set_parameter("pole", pole));
+            d.try_begin_analysis(2).unwrap();
+            d
+        };
+        let mut d = build();
+        let mut result = Vec::new();
+        let h = 1.0 / n as f64;
+        let sample_every = (period / h) as usize;
+        let mut observed_samples = Vec::new();
+        let mut previous_output = None;
+        let mut slew = 0.;
+        let (mut last, mut held) = (0., 0.);
+        let (mut worst_tap, mut worst_filter) = (0_f64, 0_f64);
+        let q = TAU * 0.25;
+        // Closed form BE harmonic response H=b/(1-a exp(-jωh)).
+        let a = 0.25 / (0.25 + h);
+        let b = 1. - a;
+        let (sin, cos) = (TAU * h).sin_cos();
+        let den = (1. - a * cos).powi(2) + (a * sin).powi(2);
+        let (re, im) = (b * (1. - a * cos) / den, -b * a * sin / den);
+        for index in 0..=2 * n {
+            let t = index as f64 * h;
+            let (x, m) = (TAU * t).sin_cos();
+            let eval = |d: &mut VerilogADevice, time: f64, dt: f64, x: f64, m: f64| {
+                d.set_time(time);
+                d.set_timestep(dt);
+                d.update_voltages(&[x, m, 0., 0., 0., 0., 0.]);
+                d.try_evaluate().unwrap()
+            };
+            if retry && index > 0 {
+                if index % sample_every != 0 {
+                    eval(&mut d, t + 0.5 * h, 1.5 * h, 20., -1.);
+                }
+                eval(&mut d, t, h, -5., 1.);
+            }
+            let values = eval(&mut d, t, if index == 0 { 0. } else { h }, x, m);
+            assert_eq!(values.len(), 5);
+            let check = |j: usize, expected: f64, bound: f64| {
+                assert!(
+                    (values[j] - expected).abs() <= bound,
+                    "n={n}, t={t}, retry={retry}, site={j}, {} vs {expected}, bound {bound}",
+                    values[j]
+                );
+            };
+            check(0, (TAU * (t - 0.1875).max(0.)).sin(), 1e-13);
+            let target = (TAU * (t - 0.1875 - 0.0625 * m).max(0.)).sin();
+            // Linear interpolation has defect no greater than max|x''| h²/8.
+            check(1, target, (TAU * h).powi(2) / 8. + 1e-13);
+            worst_tap = worst_tap.max((values[1] - target).abs());
+            slew += (x - slew).clamp(-1.25 * h, 0.75 * h);
+            check(2, slew, 1e-13);
+            check(3, re * x + im * (m - a.powi(index as i32)), 2e-12);
+            let ideal = (x - q * m + q * (-t / 0.25).exp()) / (1. + q * q);
+            check(3, ideal, TAU * h);
+            worst_filter = worst_filter.max((values[3] - ideal).abs());
+            if index % sample_every == 0 {
+                held = 0.5 * x + 0.25 * last + pole * held;
+                last = x;
+            }
+            check(4, held, 2e-13);
+            // Each edge of these two IIR sequences produces a distinct
+            // value. Count actual output changes, including the first sample.
+            if previous_output != Some(values[4]) {
+                observed_samples.push(index);
+                previous_output = Some(values[4]);
+            }
+            d.advance_state();
+            result.push(values);
+            if retry && [sample_every - 1, sample_every, n + 1].contains(&index) {
+                let state = d.checkpoint_state().unwrap();
+                d = build();
+                d.validate_checkpoint_state(&state).unwrap();
+                d.apply_validated_checkpoint_state(&state);
+            }
+        }
+        assert_eq!(
+            observed_samples,
+            (0..=2 * n).step_by(sample_every).collect::<Vec<_>>()
+        );
+        (result, worst_tap, worst_filter)
+    };
+    for (period, pole) in [(0.125, 0.25), (0.25, -0.5)] {
+        let mut previous = None;
+        for n in [32, 128, 512] {
+            let direct = run(n, false, period, pole);
+            let retried = run(n, true, period, pole);
+            assert_eq!(direct.0.len(), retried.0.len());
+            for (step, (a, b)) in direct.0.iter().zip(&retried.0).enumerate() {
+                assert_eq!(a, b, "n={n}, period={period}, step={step}");
+            }
+            if let Some((tap, filter)) = previous {
+                assert!(
+                    direct.1 < tap / 8.,
+                    "tap under refinement {tap} -> {}",
+                    direct.1
+                );
+                assert!(
+                    direct.2 < filter / 3.,
+                    "filter under refinement {filter} -> {}",
+                    direct.2
+                );
+            }
+            previous = Some((direct.1, direct.2));
+        }
     }
 }
