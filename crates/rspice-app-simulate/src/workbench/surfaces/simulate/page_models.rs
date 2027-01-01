@@ -135,6 +135,9 @@ struct Row {
     status: Option<ModelFileStatus>,
     /// The section the row picks that the file does not declare.
     section_missing: Option<String>,
+    /// The Corners & sweeps rows that step the file's sections themselves, in
+    /// place of the ones chosen here.
+    stepped_by: Vec<String>,
     /// Two of the sections the row picks that define one card two ways, in a
     /// few words and then in full, which a run refuses.
     clash: Option<(String, String)>,
@@ -163,6 +166,12 @@ impl Row {
                 .collect(),
             status: model.model_file_status(&library.name),
             section_missing: model.plan_model_section_missing(&library.name, choices),
+            stepped_by: model
+                .sim_setup
+                .run_set
+                .rows_stepping(&library.name)
+                .map(|row| row.name.clone())
+                .collect(),
         }
     }
 
@@ -237,6 +246,17 @@ impl Row {
                 Cell::text(NONE_CHOSEN).secondary()
             } else {
                 Cell::text(self.chosen.join(" + "))
+            };
+            let chosen = match self.stepped_by.as_slice() {
+                [] => chosen,
+                rows => {
+                    let rows = rows.join(", ");
+                    chosen.suffix(format!("set by {rows}")).hint(format!(
+                        "Corners & sweeps steps this file's sections in its row {rows}, so a \
+                             run reads the sections of that row. Clear the row's values to read \
+                             the ones chosen here."
+                    ))
+                }
             };
             chosen.trailing(Icon::ChevronDown).editable()
         };
