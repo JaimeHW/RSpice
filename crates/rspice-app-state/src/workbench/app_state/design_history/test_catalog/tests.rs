@@ -152,6 +152,51 @@ fn a_test_is_deleted_and_duplicated_with_its_pages_data() {
     assert_eq!(open(&model), "ota_ac copy");
 }
 
+/// The goals of a duplicated test, and of one imported from its file, read
+/// that test's own outputs.
+#[test]
+fn a_copied_tests_goals_read_its_own_outputs() {
+    use rspice_simulation_contract::run_set::{GoalKind, OptimizationGoal};
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let mut model = model();
+    let first = model.sim_setup.stable_analysis_plan().unwrap().id();
+    let output = SavedOutput::new(
+        "BW",
+        "bw(V(out))",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .unwrap();
+    model.sim_setup.run_set.optimization.goals = vec![OptimizationGoal {
+        id: "bandwidth".to_owned(),
+        output: output.id,
+        kind: GoalKind::AtLeast,
+        target: Some(1e6),
+        weight: 1.0,
+    }];
+    model
+        .workspace
+        .content
+        .add_saved_output(first, output.clone())
+        .unwrap();
+    let reads_its_own = |model: &Model, id: SimulationPlanId| {
+        let outputs = &model.workspace.content.plan_data(id).unwrap().saved_outputs;
+        let goals = &model.sim_setup.run_set.optimization.goals;
+        assert_eq!((outputs.len(), goals.len()), (1, 1));
+        assert_ne!(outputs[0].id, output.id);
+        assert_eq!(goals[0].output, outputs[0].id);
+    };
+
+    let copy = model.duplicate_test(first, "copy").unwrap();
+    reads_its_own(&model, copy);
+
+    let mut document = model.sim_setup.export_plan(first).unwrap();
+    document.name = SimulationPlanName::new("imported").unwrap();
+    let pages = model.workspace.content.plan_data(first).unwrap().clone();
+    let imported = model.import_test(document, &pages).unwrap();
+    reads_its_own(&model, imported);
+}
+
 /// The open test's setup edit made after a list step is taken back first,
 /// and the list's step after it.
 #[test]

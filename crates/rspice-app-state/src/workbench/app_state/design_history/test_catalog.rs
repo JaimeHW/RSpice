@@ -279,7 +279,8 @@ impl Model {
             .setup
             .duplicate_plan(id, name)
             .map_err(|error| error.to_string())?;
-        next.workspace
+        let outputs = next
+            .workspace
             .content
             .clone_plan_data(
                 outcome.source_plan_id,
@@ -289,6 +290,7 @@ impl Model {
                 &outcome.analysis_identity_map,
             )
             .map_err(|error| error.to_string())?;
+        next.setup.run_set.optimization.follow_outputs(&outputs);
         next.adopt(self)?;
         let copy = outcome.cloned_plan_id;
         let source = self.test_name(id);
@@ -319,7 +321,8 @@ impl Model {
             .setup
             .import_plan(document)
             .map_err(|error| error.to_string())?;
-        next.workspace
+        let outputs = next
+            .workspace
             .content
             .import_plan_data(
                 outcome.cloned_plan_id,
@@ -327,6 +330,7 @@ impl Model {
                 &outcome.analysis_identity_map,
             )
             .map_err(|error| error.to_string())?;
+        next.setup.run_set.optimization.follow_outputs(&outputs);
         next.adopt(self)?;
         let id = outcome.cloned_plan_id;
         let name = self.test_name(id);

@@ -39,6 +39,24 @@ impl SmallSignalAt {
         }
     }
 
+    /// Read the transient `of` gives for the one chosen, as a copy of the
+    /// analysis reads the copy of its transient; none where it gives none.
+    pub fn follow_transient(
+        &mut self,
+        of: impl FnOnce(AnalysisInstanceId) -> Option<AnalysisInstanceId>,
+    ) {
+        if let Self::TransientTimes { transient, .. } = self {
+            *transient = transient.and_then(of);
+        }
+    }
+
+    /// Run at the same times of `chosen`.
+    pub fn choose_transient(&mut self, chosen: AnalysisInstanceId) {
+        if let Self::TransientTimes { transient, .. } = self {
+            *transient = Some(chosen);
+        }
+    }
+
     /// Why the setting cannot run as written, before any transient is read.
     pub fn configuration_error(&self) -> Option<String> {
         self.refusal().map(|refusal| refusal.reason)

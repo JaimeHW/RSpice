@@ -682,7 +682,8 @@ impl ProjectWorkspace {
     /// Copy or initialize the payload for a newly cloned plan. The insertion
     /// is atomic with respect to validation: no target record is created on
     /// any error. The source's reference run is never copied: it is a run of
-    /// that test, and the clone has none of its own yet.
+    /// that test, and the clone has none of its own yet. Returns the copy of
+    /// each output, for what else of the test reads them.
     pub fn clone_plan_data(
         &mut self,
         source_plan_id: SimulationPlanId,
@@ -690,7 +691,7 @@ impl ProjectWorkspace {
         copy_variables_outputs_specs: bool,
         copy_regression_tolerances: bool,
         analysis_identity_map: &[(AnalysisInstanceId, AnalysisInstanceId)],
-    ) -> Result<(), SimulationConfigurationError> {
+    ) -> Result<HashMap<SavedOutputId, SavedOutputId>, SimulationConfigurationError> {
         if self.plan_data(cloned_plan_id).is_some() {
             return Err(SimulationConfigurationError::PlanPayloadAlreadyExists {
                 plan_id: cloned_plan_id,
@@ -717,6 +718,7 @@ impl ProjectWorkspace {
             specification_definitions,
             specification_policy,
             stimulus_choices,
+            output_map,
         ) = if copy_variables_outputs_specs {
             let source = source.as_ref().expect("copy request resolves source above");
             let design_variables = source
@@ -763,6 +765,7 @@ impl ProjectWorkspace {
                 definitions,
                 source.specification_policy.clone(),
                 source.stimulus_choices.clone(),
+                output_map,
             )
         } else {
             (
@@ -773,6 +776,7 @@ impl ProjectWorkspace {
                 Vec::new(),
                 SpecificationPolicy::default(),
                 Vec::new(),
+                HashMap::new(),
             )
         };
         let regression_tolerances = if copy_regression_tolerances {
@@ -805,18 +809,19 @@ impl ProjectWorkspace {
                 payload,
             });
         self.sync_legacy_specs_projection(cloned_plan_id);
-        Ok(())
+        Ok(output_map)
     }
 
     /// Import a portable payload under a fresh local plan identity while
-    /// remapping every analysis-scoped reference. Foreign baseline run IDs are
-    /// deliberately not imported because they do not identify a local result.
+    /// remapping every analysis-scoped reference. The reference run is left
+    /// out: it is a run of the test the payload was written from. Returns the
+    /// output each of the payload's became.
     pub fn import_plan_data(
         &mut self,
         cloned_plan_id: SimulationPlanId,
         source: &SimulationPlanPayload,
         analysis_identity_map: &[(AnalysisInstanceId, AnalysisInstanceId)],
-    ) -> Result<(), SimulationConfigurationError> {
+    ) -> Result<HashMap<SavedOutputId, SavedOutputId>, SimulationConfigurationError> {
         if self.plan_data(cloned_plan_id).is_some() {
             return Err(SimulationConfigurationError::PlanPayloadAlreadyExists {
                 plan_id: cloned_plan_id,
@@ -888,7 +893,7 @@ impl ProjectWorkspace {
                 },
             });
         self.sync_legacy_specs_projection(cloned_plan_id);
-        Ok(())
+        Ok(output_map)
     }
 
     /// Make `choice` the plan's choice for its source, in place of any the

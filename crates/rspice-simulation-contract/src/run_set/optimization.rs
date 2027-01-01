@@ -238,6 +238,17 @@ impl OptimizationSetup {
         self.goals.iter().find(|goal| goal.id == id)
     }
 
+    /// Read the outputs `of` gives for those the goals read, as a copy of a
+    /// test reads the copies of its outputs. A goal on an output `of` has none
+    /// for keeps its own, and asks for another as it did.
+    pub fn follow_outputs(&mut self, of: &std::collections::HashMap<SavedOutputId, SavedOutputId>) {
+        for goal in &mut self.goals {
+            if let Some(output) = of.get(&goal.output) {
+                goal.output = *output;
+            }
+        }
+    }
+
     /// How the Run control names this run: "Optimization, 50 steps".
     #[must_use]
     pub fn run_label(&self) -> String {

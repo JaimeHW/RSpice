@@ -629,8 +629,9 @@ impl SimulationPlan {
 
     /// Deep-copy the editable analysis graph into a new plan identity.
     ///
-    /// Every analysis receives a fresh identity and every dependency edge is
-    /// remapped to the corresponding clone. Revision and lifecycle history,
+    /// Every analysis receives a fresh identity, and every dependency edge and
+    /// every transient an analysis runs at times of is remapped to the
+    /// corresponding clone. Revision and lifecycle history,
     /// tombstones, and prior result references belong to the source plan
     /// and are intentionally not copied. Draft values,
     /// enabled state, order, and dependency roles are preserved exactly.
@@ -674,7 +675,10 @@ impl SimulationPlan {
                         Ok(AnalysisDependency::new(dependency.prerequisite(), target))
                     })
                     .collect::<Result<Vec<_>, AnalysisPlanError>>()?;
-                let draft = source.draft.clone();
+                let mut draft = source.draft.clone();
+                if let Some(at) = draft.small_signal_at_mut() {
+                    at.follow_transient(|transient| identity_map.get(&transient).copied());
+                }
                 Ok(AnalysisInstance::fresh(
                     id,
                     draft,

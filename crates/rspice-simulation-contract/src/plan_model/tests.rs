@@ -636,6 +636,37 @@ fn plan_clone_refreshes_all_identities_and_remaps_the_dependency_graph() {
     clone.validate_structure().expect("clone remains valid");
 }
 
+/// An analysis that runs at times of a transient reads the copy's own
+/// transient in a copied test, wherever that stands in the list.
+#[test]
+fn a_copied_test_runs_its_analysis_at_its_own_transient() {
+    use crate::small_signal_at::SmallSignalAt;
+
+    let mut source = SimulationPlan::empty();
+    let (ac, _) = source.insert(AnalysisKind::Ac).expect("AC inserts");
+    let (transient, _) = source
+        .insert(AnalysisKind::Transient)
+        .expect("transient inserts");
+    source
+        .edit(ac, |draft| {
+            *draft.small_signal_at_mut().expect("an AC reads a state") =
+                SmallSignalAt::TransientTimes {
+                    transient: Some(transient),
+                    times: "1m".to_owned(),
+                };
+        })
+        .expect("the AC runs at the transient");
+
+    let copy = source.clone_as_new().expect("the plan copies");
+    let [ac, transient] = copy.instances() else {
+        panic!("two analyses");
+    };
+    assert_eq!(
+        ac.draft().small_signal_at().unwrap().transient_times(),
+        Some((Some(transient.id()), "1m"))
+    );
+}
+
 #[test]
 fn a_configuration_change_moves_the_revision_between_analysis_edits() {
     let mut plan = SimulationPlan::new();
