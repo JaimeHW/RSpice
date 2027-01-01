@@ -1132,7 +1132,8 @@ fn sheet_csv(sheet: &Sheet, view: &SheetView, filter: &str) -> String {
 }
 
 /// The sheet's roll-up in words: how many specifications, and how many of
-/// them fail, err, went unmeasured, pass near a limit or are waived. The
+/// them fail, err, went unmeasured or undecided, pass near a limit or are
+/// waived. The
 /// navigator, the toolbar and the table all count from the same sheet, so
 /// they cannot disagree.
 pub fn counts_line(sheet: &Sheet) -> String {
@@ -1178,7 +1179,7 @@ pub fn counts_problem(sheet: &Sheet) -> Option<Problem> {
         None
     } else if counts.fail + counts.error > 0 {
         Some(Problem::Failure)
-    } else if counts.not_measured > 0 {
+    } else if counts.not_measured + counts.not_decided > 0 {
         Some(Problem::Warning)
     } else {
         None
@@ -1232,6 +1233,7 @@ pub fn status_word(status: RowStatus) -> &'static str {
         RowStatus::Fail => "Fail",
         RowStatus::Error => "Error",
         RowStatus::NotMeasured => "Not measured",
+        RowStatus::NotDecided => "Not decided",
         RowStatus::Waived => "Waived",
         RowStatus::Tracked => "Tracked",
     }
@@ -1241,7 +1243,7 @@ const fn status_severity(status: RowStatus) -> u8 {
     match status {
         RowStatus::Error => 5,
         RowStatus::Fail => 4,
-        RowStatus::NotMeasured => 3,
+        RowStatus::NotMeasured | RowStatus::NotDecided => 3,
         RowStatus::Near => 2,
         RowStatus::Waived => 1,
         RowStatus::Pass | RowStatus::Tracked => 0,
@@ -1397,7 +1399,8 @@ pub(crate) fn grouped_by_analysis(
 }
 
 /// A row's mark, alone in its leading column, as Corners marks a point: the
-/// warning of a near miss, the cross of a failure, the mark of a failed
+/// warning of a near miss or of a limit the run was cut short of deciding,
+/// the cross of a failure, the mark of a failed
 /// measurement, and the dash of a specification nothing measured; nothing
 /// for a pass, which would repeat one tick down the table, for a value only
 /// tracked, or for a waived failure, which says under whose waiver on hover.
@@ -1411,6 +1414,11 @@ fn mark(row: &Row) -> Cell {
         RowStatus::Pass | RowStatus::Tracked => Cell::empty(),
         RowStatus::Waived => Cell::empty().hint(waiver_words(row).unwrap_or_default()),
         RowStatus::Near => Cell::problem("", Problem::Warning).hint("Passes, near a limit"),
+        RowStatus::NotDecided => Cell::problem("", Problem::Warning).hint(
+            row.undecided
+                .as_deref()
+                .map_or_else(String::new, |why| format!("Not decided: {why}.")),
+        ),
         RowStatus::NotMeasured => {
             Cell::empty()
                 .outcome(Outcome::NotRun)
@@ -1441,7 +1449,11 @@ fn worst_reading(row: &Row) -> Option<SheetCell> {
             Some(RowStatus::Near) => CellStatus::Near,
             Some(RowStatus::Fail | RowStatus::Waived) => CellStatus::Fail,
             Some(RowStatus::Error) => CellStatus::Error,
-            Some(RowStatus::NotMeasured) | None if worst.value.is_none() => CellStatus::Absent,
+            Some(RowStatus::NotMeasured | RowStatus::NotDecided) | None
+                if worst.value.is_none() =>
+            {
+                CellStatus::Absent
+            }
             _ => CellStatus::Pass,
         },
         |cell| cell.status,

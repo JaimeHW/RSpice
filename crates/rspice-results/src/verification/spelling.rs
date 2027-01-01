@@ -27,8 +27,9 @@ fn prefixed(value: f64, unit: &str) -> bool {
 
 impl Sheet {
     /// The rows a run holds no verdict on for want of values: `1 not
-    /// measured`, or `1 not fully measured` where it was read at some of its
-    /// points. `None` when every row was measured.
+    /// measured`, `1 not fully measured` where it was read at some of its
+    /// points, or `1 not decided` where the run was cut short of it. `None`
+    /// when every row was measured.
     #[must_use]
     pub fn unmeasured_words(&self) -> Option<String> {
         let part = self
@@ -37,11 +38,15 @@ impl Sheet {
             .filter(|row| row.is_part_measured())
             .count();
         let none = self.summary.counts.not_measured.saturating_sub(part);
-        let words = [(none, "not measured"), (part, "not fully measured")]
-            .into_iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, words)| format!("{} {words}", grouped_count(count)))
-            .collect::<Vec<_>>();
+        let words = [
+            (none, "not measured"),
+            (part, "not fully measured"),
+            (self.summary.counts.not_decided, "not decided"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, words)| format!("{} {words}", grouped_count(count)))
+        .collect::<Vec<_>>();
         (!words.is_empty()).then(|| words.join(" \u{b7} "))
     }
 

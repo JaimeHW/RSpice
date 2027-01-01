@@ -71,6 +71,15 @@ fn row_status(harness: &Harness, measurement: &str) -> Option<RowStatus> {
 /// Make the plan's one run a run of it, sealed with the limits the plan holds
 /// now, whose one analysis measured `measured`.
 fn run_against_the_plan(harness: &mut Harness, measured: &[(&str, f64)]) {
+    run_ended_at(harness, measured, None);
+}
+
+/// [`run_against_the_plan`], cut short as `cut_short` says.
+fn run_ended_at(
+    harness: &mut Harness,
+    measured: &[(&str, f64)],
+    cut_short: Option<rspice_results::cut_short::CutShort>,
+) {
     let plan_id = plan_id(harness);
     let payload = harness.model.workspace.content.plan_data(plan_id);
     let specifications = match payload {
@@ -120,24 +129,24 @@ fn run_against_the_plan(harness: &mut Harness, measured: &[(&str, f64)]) {
     })
     .expect("fixture run receipt is internally valid");
     let mut run = SimulationRun::new_prepared(1, receipt);
-    run.add_analysis(
-        AnalysisResult::new(1, AnalysisType::Ac, "AC")
-            .with_measurements(
-                measured
-                    .iter()
-                    .map(|(name, value)| rspice_core::MeasureResult::success(name, *value))
-                    .collect(),
+    let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC")
+        .with_measurements(
+            measured
+                .iter()
+                .map(|(name, value)| rspice_core::MeasureResult::success(name, *value))
+                .collect(),
+        )
+        .with_provenance(
+            crate::state::AnalysisResultProvenance::new(
+                source,
+                ObjectRevision::INITIAL,
+                ContentDigest::from_bytes([0x5a; 32]),
+                Vec::new(),
             )
-            .with_provenance(
-                crate::state::AnalysisResultProvenance::new(
-                    source,
-                    ObjectRevision::INITIAL,
-                    ContentDigest::from_bytes([0x5a; 32]),
-                    Vec::new(),
-                )
-                .expect("fixture provenance is internally valid"),
-            ),
-    );
+            .expect("fixture provenance is internally valid"),
+        );
+    analysis.checks.cut_short = cut_short;
+    run.add_analysis(analysis);
     harness.model.simulation.retained.runs = vec![run].into();
     assert!(harness.model.simulation.select_run(0));
     refresh(harness);
@@ -256,6 +265,43 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
         words.iter().any(|word| word == "Specifications"),
         "{words:?}"
     );
+}
+
+/// A limit the run was cut short of deciding is not decided in the table and
+/// in the navigator, with a warning's mark and no failure's.
+#[test]
+fn a_limit_a_run_was_cut_short_of_is_not_decided() {
+    use crate::workbench::docks::navigator::verify::{FlowMark, verification_flow_presentation};
+
+    let mut harness = SimulateTestHost::harness();
+    set_limits(
+        &mut harness.model,
+        vec![limit("gain", Some(40.0), None, "dB")],
+    );
+    run_ended_at(
+        &mut harness,
+        &[("gain", 41.0)],
+        Some(rspice_results::cut_short::CutShort {
+            last_time: 3.0e-3,
+            stop_time: 10.0e-3,
+            measurements: vec!["gain".to_owned()],
+            assertions: Vec::new(),
+        }),
+    );
+    let status = row_status(&harness, "gain").expect("the run is judged");
+    assert_eq!(status_word(status), "Not decided");
+    assert_eq!(
+        counts_line(sheet(&harness)),
+        "1 specification \u{b7} 1 not decided"
+    );
+    assert_eq!(counts_problem(sheet(&harness)), Some(Problem::Warning));
+    let navigator = verification_flow_presentation(
+        &harness.model,
+        &harness.state,
+        VerificationPage::Specifications,
+    );
+    assert_eq!(navigator.result, "1 of 1 not decided");
+    assert_eq!(navigator.mark, FlowMark::Problem(Problem::Warning));
 }
 
 /// The shell's filter field narrows the table to the rows it matches, and

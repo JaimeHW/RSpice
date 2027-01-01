@@ -582,7 +582,8 @@ fn points(analysis: &AnalysisResult) -> Option<usize> {
 }
 
 /// Verify's words for a verdict, and the tone it is inked in: only a fail
-/// and an error are the failure, and a near pass the caution.
+/// and an error are the failure, and a near pass and a limit the run was cut
+/// short of deciding the caution.
 const fn verdict(status: RowStatus) -> (&'static str, Tone) {
     match status {
         RowStatus::Pass => ("Pass", Tone::Neutral),
@@ -590,6 +591,7 @@ const fn verdict(status: RowStatus) -> (&'static str, Tone) {
         RowStatus::Fail => ("Fail", Tone::Error),
         RowStatus::Error => ("Error", Tone::Error),
         RowStatus::NotMeasured => ("Not measured", Tone::Neutral),
+        RowStatus::NotDecided => ("Not decided", Tone::Warn),
         RowStatus::Waived => ("Waived", Tone::Neutral),
         RowStatus::Tracked => ("Tracked", Tone::Neutral),
     }

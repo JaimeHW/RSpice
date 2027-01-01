@@ -94,7 +94,7 @@ fn sentence(sheet: &Sheet, row: &Row, gate: &MonteCarloSpecificationGate) -> Str
                 ),
             }
         }
-        (Some(RowStatus::NotMeasured), _) | (_, None) => unmeasured(row),
+        (Some(RowStatus::NotMeasured | RowStatus::NotDecided), _) | (_, None) => unmeasured(row),
         (_, Some((worst, value))) => {
             let (reach, place) = failing_place(sheet, row, worst, value);
             format!(

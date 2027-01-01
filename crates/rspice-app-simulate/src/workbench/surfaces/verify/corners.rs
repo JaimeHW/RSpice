@@ -358,6 +358,7 @@ fn judged_status(row: &Row, cell: &SheetCell) -> Option<CellStatus> {
                 | RowStatus::Fail
                 | RowStatus::Error
                 | RowStatus::NotMeasured
+                | RowStatus::NotDecided
         )
     );
     let limited = !matches!(
@@ -570,8 +571,8 @@ pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
 }
 
 /// Corners in words: how many points, then how many specifications fail and
-/// where, or are near a limit or pass, and how many were not measured or are
-/// waived. The counts are those of Specifications.
+/// where, or are near a limit or pass, and how many were not measured, are
+/// not decided or are waived. The counts are those of Specifications.
 pub(crate) fn corners_line(sheet: &Sheet) -> String {
     let counts = sheet.summary.counts;
     let mut parts = vec![sheet.points_words()];

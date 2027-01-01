@@ -399,6 +399,7 @@ fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
         [crate::simulation::controller::UnmetTest {
             test: strict_name.clone(),
             run_sequence: of_strict.id,
+            fails: true,
             shortfalls: vec![shortfall.to_owned()],
         }]
     );
@@ -410,7 +411,7 @@ fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
         rspice_results::specification_verdict::SpecificationVerdictStatus::BoundFailure
     );
     let words = of_strict.unmet_specifications().expect("it is not met");
-    assert_eq!(words.fail_words(), "the specification fails");
+    assert_eq!(words.words(), "the specification fails");
     let line = state
         .model
         .log_buffer

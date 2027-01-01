@@ -161,6 +161,8 @@ enum Wrong {
     Fails { by: f64, at: Option<String> },
     /// The run gave its limit nothing to judge.
     NotMeasured(String),
+    /// The run was cut short of deciding its limit.
+    NotDecided(String),
 }
 
 pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -> Vec<Cell> {
@@ -326,9 +328,12 @@ pub(crate) fn reading_sentence(model: &Model, output: &SavedOutput, test: &str) 
 /// under the pointer why, where the row knows.
 fn absent_value(wrong: Option<&Wrong>) -> Cell {
     match wrong {
-        Some(Wrong::Invalid(reason) | Wrong::Unknown(reason) | Wrong::NotMeasured(reason)) => {
-            Cell::absent().hint(reason.clone())
-        }
+        Some(
+            Wrong::Invalid(reason)
+            | Wrong::Unknown(reason)
+            | Wrong::NotMeasured(reason)
+            | Wrong::NotDecided(reason),
+        ) => Cell::absent().hint(reason.clone()),
         Some(Wrong::Fails { .. }) | None => Cell::absent(),
     }
 }
@@ -353,6 +358,10 @@ fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -
             let at = worst_elsewhere(sheet, worst);
             Some(Wrong::Fails { by, at })
         }
+        RowStatus::NotDecided => row
+            .undecided
+            .as_deref()
+            .map(|why| Wrong::NotDecided(format!("Not decided: {why}"))),
         RowStatus::Error | RowStatus::NotMeasured => {
             let why = row
                 .failure
@@ -391,7 +400,8 @@ fn worst_elsewhere(sheet: &Sheet, worst: &Worst) -> Option<String> {
 }
 
 /// A row's mark, alone in its leading column: the cross of a failure, the
-/// warning of a name the design lacks, the mark of an expression that does
+/// warning of a name the design lacks or of a limit the run was cut short of
+/// deciding, the mark of an expression that does
 /// not resolve or was not measured; nothing on a good row.
 fn mark_cell(wrong: Option<&Wrong>) -> Cell {
     match wrong {
@@ -400,9 +410,11 @@ fn mark_cell(wrong: Option<&Wrong>) -> Cell {
             .outcome(Outcome::Failed)
             .hint("Fails its limit")
             .sort_by(SortKey::Status(3)),
-        Some(Wrong::Unknown(reason)) => Cell::problem("", Problem::Warning)
-            .hint(reason.clone())
-            .sort_by(SortKey::Status(2)),
+        Some(Wrong::Unknown(reason) | Wrong::NotDecided(reason)) => {
+            Cell::problem("", Problem::Warning)
+                .hint(reason.clone())
+                .sort_by(SortKey::Status(2))
+        }
         Some(Wrong::Invalid(reason) | Wrong::NotMeasured(reason)) => {
             Cell::problem("", Problem::Failure)
                 .hint(reason.clone())
@@ -413,9 +425,10 @@ fn mark_cell(wrong: Option<&Wrong>) -> Cell {
 
 fn status_words(wrong: &Wrong, unit: &str, digits: usize) -> String {
     match wrong {
-        Wrong::Invalid(reason) | Wrong::Unknown(reason) | Wrong::NotMeasured(reason) => {
-            reason.clone()
-        }
+        Wrong::Invalid(reason)
+        | Wrong::Unknown(reason)
+        | Wrong::NotMeasured(reason)
+        | Wrong::NotDecided(reason) => reason.clone(),
         Wrong::Fails { by, at } => {
             let by = reading_text(*by, unit, digits);
             match at {

@@ -257,7 +257,17 @@ fn sealed_verdict(run: &SimulationRun) -> (&'static str, FlowMark) {
     match run.specification_verdicts() {
         None => ("completed", FlowMark::Passed),
         Some(_) if run.specification_acceptance_is_blocked() => {
-            ("blocked", FlowMark::Problem(Problem::Failure))
+            // One it was cut short of deciding keeps it from being accepted
+            // and has not failed.
+            let fails = run.unmet_specifications().is_none_or(|unmet| unmet.fails());
+            (
+                "blocked",
+                FlowMark::Problem(if fails {
+                    Problem::Failure
+                } else {
+                    Problem::Warning
+                }),
+            )
         }
         Some(verdicts) => {
             let status = |wanted: &[SpecificationVerdictStatus]| {
@@ -418,8 +428,8 @@ pub(in crate::workbench) fn verification_flow_presentation(
     flow.of_run(model.changed_since_shown_run().as_deref())
 }
 
-/// "2 of 5 fail", "1 of 5 not measured", "1 of 5 near" or "5 pass", said in full as the
-/// sheet's counts are.
+/// "2 of 5 fail", "1 of 5 not measured", "1 of 5 not decided", "1 of 5 near"
+/// or "5 pass", said in full as the sheet's counts are.
 fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentation {
     let Some(sheet) = sheet.filter(|sheet| !sheet.rows.is_empty()) else {
         return VerificationFlowPresentation::nothing(label, "No specifications");
@@ -451,6 +461,8 @@ fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPr
             "not measured"
         };
         format!("{} of {total} {words}", counts.not_measured)
+    } else if counts.not_decided > 0 {
+        format!("{} of {total} not decided", counts.not_decided)
     } else if counts.near > 0 {
         format!("{} of {total} near", counts.near)
     } else {

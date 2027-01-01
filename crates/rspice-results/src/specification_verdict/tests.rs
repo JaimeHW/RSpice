@@ -42,7 +42,7 @@ fn acceptance_is_blocked<'a>(
     analyses: impl IntoIterator<Item = &'a AnalysisResult> + Clone,
     unrun: &[UnrunSolve<'_>],
 ) -> bool {
-    blocking_specifications(specifications, policy, verdicts, analyses, unrun) > 0
+    blocking_specifications(specifications, policy, verdicts, analyses, unrun).any()
 }
 
 #[test]

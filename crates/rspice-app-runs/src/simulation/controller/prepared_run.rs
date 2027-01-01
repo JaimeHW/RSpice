@@ -1122,7 +1122,7 @@ impl RunWatch {
 /// specifications.
 fn unmet_test(model: &Model, run_sequence: u64) -> Option<super::UnmetTest> {
     let run = model.simulation.retained.run_by_sequence(run_sequence)?;
-    run.unmet_specifications()?;
+    let fails = run.unmet_specifications()?.fails();
     let shortfalls = rspice_results::verification::shortfalls(run)
         .into_iter()
         .map(|shortfall| shortfall.sentence)
@@ -1135,6 +1135,7 @@ fn unmet_test(model: &Model, run_sequence: u64) -> Option<super::UnmetTest> {
     Some(super::UnmetTest {
         test,
         run_sequence,
+        fails,
         shortfalls,
     })
 }
@@ -1561,8 +1562,10 @@ impl SimulationController {
                 "finished",
                 if campaign.unmet.is_empty() {
                     LogSeverity::Info
-                } else {
+                } else if campaign.unmet.iter().any(|test| test.fails) {
                     LogSeverity::Error
+                } else {
+                    LogSeverity::Warning
                 },
             )
         } else {

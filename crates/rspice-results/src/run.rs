@@ -14,32 +14,48 @@ use crate::analysis_type::AnalysisType;
 use crate::provenance::{AnalysisResultPvtPoint, AnalysisResultSourceDomain};
 use crate::result_digest::ResultDigestEncoding;
 use crate::run_receipt::{PreparedRunReceipt, SimulationRunProvenance};
-use crate::specification_verdict::SpecificationVerdict;
+use crate::specification_verdict::{BlockingSpecifications, SpecificationVerdict};
 use crate::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, DatasetId, JobId, RunId, SimulationCampaignId,
 };
 use rspice_vocabulary::run_log::RunLog;
 
-/// How many of the specifications a run was judged by it does not meet: a
-/// failed or an unmeasured one that is neither waived nor only advice.
+/// How many of the specifications a run was judged by it does not meet, of
+/// those that are neither waived nor only advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnmetSpecifications {
-    pub unmet: usize,
+    /// Those that fail, or that the run gave nothing to judge by.
+    pub failing: usize,
+    /// Those the run was cut short of deciding, which have not failed.
+    pub undecided: usize,
     pub of: usize,
 }
 
 impl UnmetSpecifications {
-    /// What the run is said to have come to, after its number: `1 of 3
-    /// specifications fails`.
+    /// Whether one of them fails; otherwise the run was cut short of deciding
+    /// them, and nothing failed.
     #[must_use]
-    pub fn fail_words(self) -> String {
-        match (self.unmet, self.of) {
+    pub fn fails(self) -> bool {
+        self.failing > 0
+    }
+
+    /// What the run is said to have come to, after its number: `1 of 3
+    /// specifications fails`, or `1 specification not decided` where none
+    /// does.
+    #[must_use]
+    pub fn words(self) -> String {
+        match (self.failing, self.of) {
+            (0, _) => format!(
+                "{} specification{} not decided",
+                self.undecided,
+                if self.undecided == 1 { "" } else { "s" }
+            ),
             (1, 1) => "the specification fails".to_owned(),
             (2, 2) => "both specifications fail".to_owned(),
-            (unmet, of) if unmet == of => format!("all {of} specifications fail"),
+            (failing, of) if failing == of => format!("all {of} specifications fail"),
             (1, of) => format!("1 of {of} specifications fails"),
-            (unmet, of) => format!("{unmet} of {of} specifications fail"),
+            (failing, of) => format!("{failing} of {of} specifications fail"),
         }
     }
 }
@@ -272,7 +288,7 @@ pub struct SimulationRun<A = AnalysisResult> {
     specification_verdicts: Option<Vec<SpecificationVerdict>>,
     /// How many of its specifications keep it from being accepted, counted
     /// with the verdicts.
-    blocking_specifications: usize,
+    blocking_specifications: BlockingSpecifications,
     /// Its place in a run of the enabled tests, when it was one of them.
     campaign_membership: Option<SimulationCampaignMembership>,
     /// What the run said about itself and what the engines it drove said,
@@ -509,7 +525,7 @@ impl<A> SimulationRun<A> {
             elapsed_time: 0.0,
             success: true,
             specification_verdicts: None,
-            blocking_specifications: 0,
+            blocking_specifications: BlockingSpecifications::default(),
             campaign_membership: None,
             log: RunLog::default(),
             note: String::new(),
@@ -557,7 +573,7 @@ impl<A> SimulationRun<A> {
             elapsed_time: 0.0,
             success: true,
             specification_verdicts: None,
-            blocking_specifications: 0,
+            blocking_specifications: BlockingSpecifications::default(),
             campaign_membership: None,
             log: RunLog::default(),
             note: String::new(),
@@ -661,7 +677,7 @@ impl<A> SimulationRun<A> {
         }
         self.lifecycle = SimulationRunLifecycle::Running;
         self.specification_verdicts = None;
-        self.blocking_specifications = 0;
+        self.blocking_specifications = BlockingSpecifications::default();
         Ok(())
     }
 
@@ -898,7 +914,7 @@ impl<A> SimulationRun<A> {
         if self.specification_verdicts.is_none() {
             return !receipt.specifications().is_empty();
         }
-        self.blocking_specifications > 0
+        self.blocking_specifications.any()
     }
 
     /// The specifications this run does not meet, where it ran to its end and
@@ -911,10 +927,14 @@ impl<A> SimulationRun<A> {
             SimulationRunLifecycle::Completed | SimulationRunLifecycle::Failed
         );
         let verdicts = self.specification_verdicts().filter(|_| ran)?;
-        (self.blocking_specifications > 0).then_some(UnmetSpecifications {
-            unmet: self.blocking_specifications,
-            of: verdicts.len(),
-        })
+        let BlockingSpecifications { failing, undecided } = self.blocking_specifications;
+        self.blocking_specifications
+            .any()
+            .then_some(UnmetSpecifications {
+                failing,
+                undecided,
+                of: verdicts.len(),
+            })
     }
 
     /// Keep `verdicts` with how many of them keep the run from being accepted.
@@ -934,7 +954,7 @@ impl<A> SimulationRun<A> {
                     &self.unrun_solves(),
                 )
             }
-            _ => 0,
+            _ => BlockingSpecifications::default(),
         };
         self.specification_verdicts = verdicts;
     }

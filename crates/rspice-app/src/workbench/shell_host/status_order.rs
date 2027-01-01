@@ -668,7 +668,7 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
     }
     let unmet = run
         .unmet_specifications()
-        .map(rspice_results::run::UnmetSpecifications::fail_words);
+        .map(|unmet| (unmet.words(), unmet.fails()));
     let count = |severity, one: &str, many: &str| match run.log.findings(severity) {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -721,10 +721,14 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
             )
         }
         // It ran, and what it found is not what its test asks for.
-        Lifecycle::Completed if unmet.is_some() => (
+        Lifecycle::Completed if let Some((words, fails)) = unmet => (
             Cow::Borrowed("complete"),
-            unmet,
-            StatusMark::Problem(Problem::Failure),
+            Some(words),
+            StatusMark::Problem(if fails {
+                Problem::Failure
+            } else {
+                Problem::Warning
+            }),
         ),
         Lifecycle::Completed => (
             Cow::Borrowed("complete"),
@@ -785,11 +789,20 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
 
 /// `1 of 2 tests does not meet its specifications`, as the notice of the
 /// enabled tests and the status bar say it.
-pub(in crate::workbench) fn unmet_tests_title(unmet: usize, tests: u32) -> String {
-    match (unmet, tests) {
-        (1, 1) => "The test does not meet its specifications".to_owned(),
-        (1, tests) => format!("1 of {tests} tests does not meet its specifications"),
-        (unmet, tests) => format!("{unmet} of {tests} tests do not meet their specifications"),
+pub(in crate::workbench) fn unmet_tests_title(
+    failing: usize,
+    undecided: usize,
+    tests: u32,
+) -> String {
+    match (failing, undecided, tests) {
+        (0, 1, 1) => "The test is not decided".to_owned(),
+        (0, 1, tests) => format!("1 of {tests} tests is not decided"),
+        (0, undecided, tests) => format!("{undecided} of {tests} tests are not decided"),
+        (1, _, 1) => "The test does not meet its specifications".to_owned(),
+        (1, _, tests) => format!("1 of {tests} tests does not meet its specifications"),
+        (failing, _, tests) => {
+            format!("{failing} of {tests} tests do not meet their specifications")
+        }
     }
 }
 
@@ -808,28 +821,33 @@ fn tests_outcome(
     {
         return None;
     }
-    let unmet = app
-        .state
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|other| {
-            other.lifecycle == Lifecycle::Completed
-                && other
-                    .campaign_membership()
-                    .is_some_and(|of| of.campaign_id() == tests.campaign_id())
-                && other.unmet_specifications().is_some()
-        })
-        .map(|other| other.id);
-    let (first, count) = unmet.fold((None, 0), |(first, count): (Option<u64>, usize), id| {
-        (Some(first.map_or(id, |first| first.min(id))), count + 1)
-    });
+    // The first test that fails and how many do, then those the run was cut
+    // short of deciding.
+    let mut failing: (Option<u64>, usize) = (None, 0);
+    let mut undecided = failing;
+    for other in &app.state.model.simulation.retained.runs {
+        let of_these = other.lifecycle == Lifecycle::Completed
+            && other
+                .campaign_membership()
+                .is_some_and(|of| of.campaign_id() == tests.campaign_id());
+        if let Some(unmet) = other.unmet_specifications().filter(|_| of_these) {
+            let (first, count) = if unmet.fails() {
+                &mut failing
+            } else {
+                &mut undecided
+            };
+            *first = Some(first.map_or(other.id, |first| first.min(other.id)));
+            *count += 1;
+        }
+    }
     Some(RunOutcome {
-        run: first?,
-        text: unmet_tests_title(count, tests.member_count()),
-        mark: StatusMark::Problem(Problem::Failure),
+        run: failing.0.or(undecided.0)?,
+        text: unmet_tests_title(failing.1, undecided.1, tests.member_count()),
+        mark: StatusMark::Problem(if failing.1 > 0 {
+            Problem::Failure
+        } else {
+            Problem::Warning
+        }),
     })
 }
 

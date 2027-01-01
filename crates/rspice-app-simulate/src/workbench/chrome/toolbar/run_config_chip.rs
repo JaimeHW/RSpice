@@ -293,10 +293,10 @@ fn run_config_chip_copy(
             known_after,
             unmet,
         } => (
-            if unmet.is_some() {
-                ChipLead::Problem(Problem::Failure)
-            } else {
-                ChipLead::Icon(WorkbenchIcon::Check)
+            match unmet {
+                Some(unmet) if unmet.fails() => ChipLead::Problem(Problem::Failure),
+                Some(_) => ChipLead::Problem(Problem::Warning),
+                None => ChipLead::Icon(WorkbenchIcon::Check),
             },
             // A run with a name of its own is named by it, not its test's.
             format!("Run {run} \u{00b7} {}", name.unwrap_or(&test)),
@@ -317,7 +317,7 @@ fn run_config_chip_copy(
                         rspice_vocabulary::quantity::format_elapsed(*seconds)
                     )
                 },
-                |unmet| capitalised(&unmet.fail_words()),
+                |unmet| capitalised(&unmet.words()),
             )),
         ),
         ChipState::Failed {
@@ -2016,21 +2016,36 @@ mod tests {
 
         // A run that misses a limit carries the mark the tests list and the
         // status bar give it, and says how many it misses.
-        let missed = run_config_chip_copy(
-            &model,
-            &modes_runs(&model),
-            &ChipState::Finished {
-                run: 6,
-                name: None,
-                tasks: 90,
-                seconds: 252.0,
-                known_after: None,
-                unmet: Some(rspice_results::run::UnmetSpecifications { unmet: 1, of: 3 }),
-            },
-        );
+        let unmet = |failing, undecided| {
+            run_config_chip_copy(
+                &model,
+                &modes_runs(&model),
+                &ChipState::Finished {
+                    run: 6,
+                    name: None,
+                    tasks: 90,
+                    seconds: 252.0,
+                    known_after: None,
+                    unmet: Some(rspice_results::run::UnmetSpecifications {
+                        failing,
+                        undecided,
+                        of: 3,
+                    }),
+                },
+            )
+        };
+        let missed = unmet(1, 0);
         assert_eq!(missed.title, finished.title);
         assert_eq!(missed.summary, "1 of 3 specifications fails");
         assert!(matches!(missed.lead, ChipLead::Problem(Problem::Failure)));
+
+        // One that was cut short of deciding a limit has not failed it.
+        let undecided = unmet(0, 1);
+        assert_eq!(undecided.summary, "1 specification not decided");
+        assert!(matches!(
+            undecided.lead,
+            ChipLead::Problem(Problem::Warning)
+        ));
 
         let failed = run_config_chip_copy(
             &model,

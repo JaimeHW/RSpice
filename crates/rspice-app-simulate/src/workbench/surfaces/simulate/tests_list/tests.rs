@@ -666,6 +666,34 @@ fn a_rows_right_end_says_running_then_queued_then_problems_then_its_last_run() {
     assert_eq!(driver.says("waiting"), "Error: waiting, 1 problem");
 }
 
+/// A test whose run does not meet a limit says that it fails; one whose run
+/// was cut short of deciding it says that, and carries no failure's mark.
+#[test]
+fn a_row_tells_a_limit_that_fails_from_one_that_is_not_decided() {
+    let unmet = |failing, undecided| {
+        last_run_words(
+            1,
+            Some(UnmetSpecifications {
+                failing,
+                undecided,
+                of: 3,
+            }),
+        )
+    };
+    assert_eq!(last_run_words(1, None), ("Run 1".to_owned(), None));
+    assert_eq!(
+        unmet(1, 1),
+        ("Run 1 \u{b7} Fail".to_owned(), Some(Problem::Failure))
+    );
+    assert_eq!(
+        unmet(0, 1),
+        (
+            "Run 1 \u{b7} Not decided".to_owned(),
+            Some(Problem::Warning)
+        )
+    );
+}
+
 /// What a check found belongs to the project it read: a test of the next
 /// project opens without it, though it has the same identity and revision.
 #[test]

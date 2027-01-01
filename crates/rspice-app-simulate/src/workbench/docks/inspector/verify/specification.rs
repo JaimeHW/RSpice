@@ -511,7 +511,9 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
     if let Some(status) = row.status {
         let problem = match status {
             RowStatus::Fail | RowStatus::Error => Some(Problem::Failure),
-            RowStatus::Near | RowStatus::NotMeasured => Some(Problem::Warning),
+            RowStatus::Near | RowStatus::NotMeasured | RowStatus::NotDecided => {
+                Some(Problem::Warning)
+            }
             RowStatus::Pass | RowStatus::Waived | RowStatus::Tracked => None,
         };
         let word = if row.is_part_measured() {
@@ -539,7 +541,7 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
     }
     // The status above already says whether the limit held; what the verdict
     // adds is how many of the values it judged were in bound, or, with none,
-    // why there were none.
+    // why there were none; for one that is not decided the status says it.
     if let Some(verdict) = &row.verdict {
         let count = verdict.evidence_count();
         if count > 0 {
@@ -548,14 +550,11 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
                 "In bound",
                 &format!("{} of {count}", verdict.passing_evidence_count()),
             );
-        } else {
+        } else if row.undecided.is_none() {
             let words = match verdict.status() {
                 SpecificationVerdictStatus::Pass => "Inside its limit",
                 SpecificationVerdictStatus::BoundFailure => "Outside its limit",
                 SpecificationVerdictStatus::MeasurementFailure => "The measurement failed",
-                SpecificationVerdictStatus::MissingEvidence if row.failure.is_some() => {
-                    "Not decided"
-                }
                 SpecificationVerdictStatus::MissingEvidence => "No value answered it",
             };
             let _ = property_row_wrapped(ui, "Verdict", words);

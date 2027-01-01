@@ -21,7 +21,8 @@ fn said(
     let told = shortfalls(&run);
     assert_eq!(
         told.len(),
-        run.unmet_specifications().map_or(0, |count| count.unmet),
+        run.unmet_specifications()
+            .map_or(0, |count| count.failing + count.undecided),
         "each specification that keeps the run from being accepted is told of"
     );
     told.into_iter().map(|told| told.sentence).collect()
@@ -173,8 +174,11 @@ fn a_specification_with_no_value_says_why() {
     );
 }
 
-/// A run that was cut short leaves a specification undecided: the row gives
-/// the reason as a sentence, and what is said of the run has it inside one.
+/// A run that was cut short leaves a specification undecided, which is not a
+/// failure: the run and the sheet count it apart from those that fail, and
+/// it still keeps the run from being accepted as the policy has it. The row
+/// gives the reason as a sentence, and what is said of the run has it inside
+/// one.
 #[test]
 fn a_specification_of_a_cut_short_run_says_why_it_is_not_decided() {
     let limits = [limit("gain", Some(40.0), None, "dB")];
@@ -196,13 +200,43 @@ fn a_specification_of_a_cut_short_run_says_why_it_is_not_decided() {
         ]
     );
     let plan = SimulationPlanId::new();
-    let run = sealed(plan, &limits, &ungated(), vec![cut_short()]);
+    let ended = |limits: &[PreparedSpecification]| {
+        let mut run = sealed(plan, limits, &ungated(), vec![cut_short()]);
+        run.lifecycle = SimulationRunLifecycle::Running;
+        run.finish_lifecycle(SimulationRunLifecycle::Completed, || {
+            Ok(std::time::Duration::from_secs(1))
+        })
+        .expect("the run ends");
+        run
+    };
+    let run = ended(&limits);
+    let sheet = build(&limits, &ungated(), &run, Some(plan));
     assert_eq!(
-        build(&limits, &ungated(), &run, Some(plan)).rows[0]
-            .failure
-            .as_deref(),
+        sheet.rows[0].failure.as_deref(),
         Some("The transient stopped at 3 ms of 10 ms, because its results had no more room.")
     );
+    assert_eq!(sheet.rows[0].status, Some(RowStatus::NotDecided));
+    assert_eq!(sheet.unmeasured_words().as_deref(), Some("1 not decided"));
+    assert!(
+        sheet
+            .summary
+            .acceptance
+            .is_some_and(|acceptance| acceptance.blocked)
+    );
+    let unmet = run.unmet_specifications().expect("it is not accepted");
+    assert!(!unmet.fails());
+    assert_eq!(unmet.words(), "1 specification not decided");
+
+    // Beside one that fails, the run is said to fail that one alone.
+    let limits = [
+        limit("gain", Some(40.0), None, "dB"),
+        limit("bandwidth", Some(1.0e6), None, "Hz"),
+    ];
+    let unmet = ended(&limits)
+        .unmet_specifications()
+        .expect("two are not met");
+    assert_eq!((unmet.failing, unmet.undecided), (1, 1));
+    assert_eq!(unmet.words(), "1 of 2 specifications fails");
 }
 
 #[test]

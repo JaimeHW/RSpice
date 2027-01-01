@@ -989,10 +989,15 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         Lifecycle::Completed if membership.is_some() => return None,
         // It simulated, and what it found is not what the test asks for:
         // that is the news, each specification with its value and its limit,
-        // and the warnings follow it.
+        // and the warnings follow it. One it was cut short of deciding has
+        // not failed.
         Lifecycle::Completed if let Some(unmet) = unmet => (
-            ToastKind::Error,
-            format!("Run {sequence}: {}", unmet.fail_words()),
+            if unmet.fails() {
+                ToastKind::Error
+            } else {
+                ToastKind::Warn
+            },
+            format!("Run {sequence}: {}", unmet.words()),
             rspice_results::verification::told_lines(
                 rspice_results::verification::shortfalls(run)
                     .into_iter()
@@ -1142,6 +1147,7 @@ fn campaign_notice(
                     format!(", {skipped} skipped")
                 }
             );
+            let failing = unmet.iter().filter(|test| test.fails).count();
             let (title, detail) = if unmet.is_empty() {
                 let elapsed = rspice_app_state::quantity::format_elapsed(elapsed_seconds);
                 (
@@ -1153,7 +1159,11 @@ fn campaign_notice(
                 // where one of them did not complete.
                 let others = (failed + skipped > 0).then_some(counts);
                 (
-                    shell_host::unmet_tests_title(unmet.len(), completed + failed + skipped),
+                    shell_host::unmet_tests_title(
+                        failing,
+                        unmet.len() - failing,
+                        completed + failed + skipped,
+                    ),
                     UnmetTest::told(&unmet)
                         .into_iter()
                         .chain(others)
@@ -1162,19 +1172,23 @@ fn campaign_notice(
                 )
             };
             RunNotice {
-                kind: if failed == 0 && skipped == 0 && unmet.is_empty() {
+                kind: if failed + skipped > 0 || failing > 0 {
+                    ToastKind::Error
+                } else if unmet.is_empty() {
                     ToastKind::Success
                 } else {
-                    ToastKind::Error
+                    ToastKind::Warn
                 },
                 title,
                 detail,
-                action: Some(match unmet.first() {
-                    Some(first) => NotificationAction::OpenRunInVerify {
-                        run_sequence: first.run_sequence,
+                action: Some(
+                    match unmet.iter().find(|test| test.fails).or(unmet.first()) {
+                        Some(first) => NotificationAction::OpenRunInVerify {
+                            run_sequence: first.run_sequence,
+                        },
+                        None => NotificationAction::ShowInConsole { log_id },
                     },
-                    None => NotificationAction::ShowInConsole { log_id },
-                }),
+                ),
                 subject: Some(NoticeSubject::EnabledTests),
                 elapsed_seconds,
             }
@@ -2748,6 +2762,7 @@ mod tests {
                 unmet: vec![UnmetTest {
                     test: "Default test".to_owned(),
                     run_sequence: first,
+                    fails: true,
                     shortfalls: vec!["gain is 38 dB. It must be at least 40 dB.".to_owned()],
                 }],
                 elapsed_seconds: 40.0,
@@ -2771,6 +2786,30 @@ mod tests {
                 first,
                 "1 of 2 tests does not meet its specifications".to_owned()
             ))
+        );
+
+        // A test that was cut short of deciding a limit has not failed it.
+        app.state
+            .runs
+            .run_watch
+            .campaign_outcome(CampaignOutcome::Finished {
+                completed: 2,
+                failed: 0,
+                skipped: 0,
+                unmet: vec![UnmetTest {
+                    test: "Default test".to_owned(),
+                    run_sequence: first,
+                    fails: false,
+                    shortfalls: vec!["gain is not decided: the transient stopped.".to_owned()],
+                }],
+                elapsed_seconds: 40.0,
+                log_id: 0,
+            });
+        announce_run_completion(&ctx, &mut app);
+        let (kind, title, ..) = newest(&app);
+        assert_eq!(
+            (kind, title.as_str()),
+            (ToastKind::Warn, "1 of 2 tests is not decided")
         );
     }
 

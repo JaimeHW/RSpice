@@ -15,8 +15,8 @@ use crate::specification::{
     SpecificationRole, SpecificationWaiver,
 };
 use crate::specification_verdict::{
-    Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, answers,
-    blocks_acceptance, candidates_for, less_guard_band, signed_margin, status_of, verdict_over,
+    Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, answers, candidates_for,
+    less_guard_band, shortcoming, signed_margin, status_of, verdict_over, why_undecided,
     worst_read,
 };
 use crate::waveform::RetainedWaveform;
@@ -76,6 +76,9 @@ pub enum RowStatus {
     /// No evidence answered it, or a point it was to be read at gave none:
     /// it did not run, or ran and gave nothing.
     NotMeasured,
+    /// The run was cut short of deciding it: nothing of it failed, and it
+    /// reads on past where the run ended.
+    NotDecided,
     /// It has a waiver and would otherwise fail.
     Waived,
     /// It has no limit, so its values are recorded and not judged.
@@ -193,6 +196,7 @@ pub struct StatusCounts {
     pub fail: usize,
     pub error: usize,
     pub not_measured: usize,
+    pub not_decided: usize,
     pub waived: usize,
     pub tracked: usize,
 }
@@ -205,6 +209,7 @@ impl StatusCounts {
             RowStatus::Fail => &mut self.fail,
             RowStatus::Error => &mut self.error,
             RowStatus::NotMeasured => &mut self.not_measured,
+            RowStatus::NotDecided => &mut self.not_decided,
             RowStatus::Waived => &mut self.waived,
             RowStatus::Tracked => &mut self.tracked,
         };
@@ -214,7 +219,13 @@ impl StatusCounts {
     /// The rows that carry a verdict: every row but the tracked ones.
     #[must_use]
     pub const fn judged(&self) -> usize {
-        self.pass + self.near + self.fail + self.error + self.not_measured + self.waived
+        self.pass
+            + self.near
+            + self.fail
+            + self.error
+            + self.not_measured
+            + self.not_decided
+            + self.waived
     }
 }
 
@@ -334,14 +345,14 @@ impl Sheet {
                 .enumerate()
                 .filter_map(|(index, (specification, row))| {
                     let verdict = row.verdict.as_ref()?;
-                    blocks_acceptance(
+                    shortcoming(
                         specification,
                         policy.policy(),
                         verdict,
                         analyses.iter().copied(),
                         &unrun,
                     )
-                    .then_some(index)
+                    .map(|_| index)
                 })
                 .collect::<Vec<_>>();
             Acceptance {
@@ -525,7 +536,7 @@ fn row<W: AsRef<RetainedWaveform>>(
             evidence_count,
             failure: worst
                 .and_then(|worst| worst.failure.clone())
-                .or_else(|| undecided(status, &evidence).map(crate::cut_short::sentence)),
+                .or_else(|| why_undecided(status, &evidence).map(crate::cut_short::sentence)),
             evidence: worst
                 .and_then(|worst| worst.evidence())
                 .or_else(|| without_value(point)),
@@ -558,7 +569,7 @@ fn row<W: AsRef<RetainedWaveform>>(
     let verdict = verdict_over(specification, &mut ordered, &answers);
     let read = worst_read(&ordered);
     let said = read.and_then(|worst| worst.failure.clone());
-    let undecided = undecided(verdict.status(), &ordered).filter(|_| said.is_none());
+    let undecided = why_undecided(verdict.status(), &ordered).filter(|_| said.is_none());
     let failure = said.or_else(|| undecided.map(crate::cut_short::sentence));
     let undecided = undecided.map(str::to_owned);
     let worst = read.map(|worst| Worst {
@@ -580,6 +591,9 @@ fn row<W: AsRef<RetainedWaveform>>(
             }
             SpecificationVerdictStatus::BoundFailure => RowStatus::Fail,
             SpecificationVerdictStatus::MeasurementFailure => RowStatus::Error,
+            SpecificationVerdictStatus::MissingEvidence if undecided.is_some() => {
+                RowStatus::NotDecided
+            }
             SpecificationVerdictStatus::MissingEvidence => RowStatus::NotMeasured,
         };
         let waived = definition.is_some_and(|definition| definition.waiver.is_some());
@@ -639,16 +653,6 @@ fn row<W: AsRef<RetainedWaveform>>(
             ended,
         }),
     }
-}
-
-/// Why nothing decides a requirement the run was cut short of answering.
-fn undecided<'e>(
-    status: SpecificationVerdictStatus,
-    evidence: &[&'e Candidate],
-) -> Option<&'e str> {
-    (status == SpecificationVerdictStatus::MissingEvidence)
-        .then(|| evidence.iter().find_map(|solve| solve.why_undecided()))
-        .flatten()
 }
 
 /// One point's status from the judge's status over its evidence. A run that

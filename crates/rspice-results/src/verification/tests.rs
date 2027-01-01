@@ -371,12 +371,14 @@ fn assert_rows_agree(
             RowStatus::Pass | RowStatus::Near => SpecificationVerdictStatus::Pass,
             RowStatus::Fail => SpecificationVerdictStatus::BoundFailure,
             RowStatus::Error => SpecificationVerdictStatus::MeasurementFailure,
-            RowStatus::NotMeasured => SpecificationVerdictStatus::MissingEvidence,
+            RowStatus::NotMeasured | RowStatus::NotDecided => {
+                SpecificationVerdictStatus::MissingEvidence
+            }
         };
         assert_eq!(judged_as, verdict.status(), "{}", row.name);
     }
     let blocked =
-        blocking_specifications(specifications, policy, &verdicts, &run.analyses, &[]) > 0;
+        blocking_specifications(specifications, policy, &verdicts, &run.analyses, &[]).any();
     let acceptance = sheet
         .summary
         .acceptance

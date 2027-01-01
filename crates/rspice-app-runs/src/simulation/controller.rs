@@ -132,6 +132,9 @@ use self::live_transient::LiveTransientAccumulator;
 pub struct UnmetTest {
     pub test: String,
     pub run_sequence: u64,
+    /// Whether one of them fails; otherwise the run was cut short of deciding
+    /// them.
+    pub fails: bool,
     /// What each specification it does not meet asks, and what the run gave.
     pub shortfalls: Vec<String>,
 }

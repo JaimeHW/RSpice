@@ -927,6 +927,29 @@ pub(crate) fn joined_draws(members: &[Option<&FamilyMemberId>]) -> Vec<Vec<usize
     draws
 }
 
+/// How a requirement keeps its run from being accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shortcoming {
+    /// It fails, or the run gave nothing to judge it by.
+    Fails,
+    /// The run was cut short of deciding it.
+    Undecided,
+}
+
+/// How many of a run's specifications keep it from being accepted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BlockingSpecifications {
+    pub(crate) failing: usize,
+    /// Those the run was cut short of deciding.
+    pub(crate) undecided: usize,
+}
+
+impl BlockingSpecifications {
+    pub(crate) fn any(self) -> bool {
+        self.failing + self.undecided > 0
+    }
+}
+
 /// How many of `specifications` keep their run from being accepted.
 pub(crate) fn blocking_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
     specifications: &[PreparedSpecification],
@@ -934,29 +957,47 @@ pub(crate) fn blocking_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
     verdicts: &[SpecificationVerdict],
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
     unrun: &[UnrunSolve<'_>],
-) -> usize {
-    specifications
-        .iter()
-        .zip(verdicts)
-        .filter(|(specification, verdict)| {
-            blocks_acceptance(specification, policy, verdict, analyses.clone(), unrun)
-        })
-        .count()
+) -> BlockingSpecifications {
+    let mut blocking = BlockingSpecifications::default();
+    for (specification, verdict) in specifications.iter().zip(verdicts) {
+        match shortcoming(specification, policy, verdict, analyses.clone(), unrun) {
+            Some(Shortcoming::Fails) => blocking.failing += 1,
+            Some(Shortcoming::Undecided) => blocking.undecided += 1,
+            None => {}
+        }
+    }
+    blocking
 }
 
-/// Whether one requirement's verdict keeps the run from being accepted.
-pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
+/// Why nothing decides a requirement the run was cut short of answering, from
+/// its candidates and the `status` they answer to.
+pub(crate) fn why_undecided<C: Borrow<Candidate>>(
+    status: SpecificationVerdictStatus,
+    candidates: &[C],
+) -> Option<&str> {
+    (status == SpecificationVerdictStatus::MissingEvidence)
+        .then(|| {
+            candidates
+                .iter()
+                .find_map(|candidate| candidate.borrow().why_undecided())
+        })
+        .flatten()
+}
+
+/// How one requirement's verdict keeps the run from being accepted, when it
+/// does.
+pub(crate) fn shortcoming<'a, W: AsRef<RetainedWaveform> + 'a>(
     specification: &PreparedSpecification,
     policy: &SpecificationPolicy,
     verdict: &SpecificationVerdict,
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
     unrun: &[UnrunSolve<'_>],
-) -> bool {
+) -> Option<Shortcoming> {
     let definition = specification.definition();
     if definition.is_some_and(|definition| {
         definition.waiver.is_some() || definition.role != SpecificationRole::Blocking
     }) {
-        return false;
+        return None;
     }
 
     let status_blocks = |status| match status {
@@ -971,21 +1012,35 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
         }
     };
 
-    if matches!(
+    let of_status = |status, candidates: &[Candidate]| {
+        status_blocks(status).then(|| match why_undecided(status, candidates) {
+            Some(_) => Shortcoming::Undecided,
+            None => Shortcoming::Fails,
+        })
+    };
+    let by_yield = matches!(
         policy.monte_carlo,
         MonteCarloSpecificationGate::YieldAtLeast { .. }
-    ) && definition.is_some()
-    {
-        let mut candidates = candidates_for(specification, analyses, unrun);
+    ) && definition.is_some();
+    // Only these two ask the evidence again.
+    let mut candidates =
+        if by_yield || verdict.status == SpecificationVerdictStatus::MissingEvidence {
+            candidates_for(specification, analyses, unrun)
+        } else {
+            Vec::new()
+        };
+    if by_yield {
         let count = trial_count(&candidates);
         if count.total > 0 {
             // Through the gate's own predicate, so the row the registry
             // draws and the sign-off this decides cannot disagree about
             // the same population.
-            let yield_blocks = !policy.monte_carlo.clears(
+            if !policy.monte_carlo.clears(
                 u64::try_from(count.passing).unwrap_or(u64::MAX),
                 u64::try_from(count.total).unwrap_or(u64::MAX),
-            );
+            ) {
+                return Some(Shortcoming::Fails);
+            }
             // The yield gate answers for the trials, and only for
             // them. A specification is routinely governed by corner
             // and parametric evidence as well, and a passing yield
@@ -994,12 +1049,15 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
             // read a failed corner as "not blocked". A trial that never ran,
             // or was cut short, is not one the yield answers for either.
             candidates.retain(|candidate| !candidate.is_monte_carlo || !candidate.answered());
-            let other_blocks = !candidates.is_empty() && status_blocks(status_of(&mut candidates));
-            return yield_blocks || other_blocks;
+            if candidates.is_empty() {
+                return None;
+            }
+            let status = status_of(&mut candidates);
+            return of_status(status, &candidates);
         }
     }
 
-    status_blocks(verdict.status)
+    of_status(verdict.status, &candidates)
 }
 
 /// `bounds` moved inwards by a guard band.

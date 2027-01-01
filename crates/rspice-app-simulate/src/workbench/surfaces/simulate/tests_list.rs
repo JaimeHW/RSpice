@@ -299,6 +299,17 @@ fn report_findings(report: &PreflightReport) -> (usize, Option<Problem>) {
     (report.blockers.len() + report.advisories.len(), worst)
 }
 
+/// What a row says of its test's last run, and the mark it carries: a limit
+/// the run was cut short of deciding has not failed.
+fn last_run_words(sequence: u64, unmet: Option<UnmetSpecifications>) -> (String, Option<Problem>) {
+    let (word, mark) = match unmet {
+        None => return (format!("Run {sequence}"), None),
+        Some(unmet) if unmet.fails() => ("Fail", Problem::Failure),
+        Some(_) => ("Not decided", Problem::Warning),
+    };
+    (format!("Run {sequence} \u{b7} {word}"), Some(mark))
+}
+
 fn problem_count(count: usize) -> String {
     if count == 1 {
         "1 problem".to_owned()
@@ -347,8 +358,8 @@ impl TestsListState {
         }
     }
 
-    /// What the run `sequence` does not meet: how many specifications fail,
-    /// then a line for each of the first.
+    /// What the run `sequence` does not meet: how many specifications fail or
+    /// are not decided, then a line for each of the first.
     fn shortfalls_of(&mut self, model: &Model, sequence: u64, unmet: UnmetSpecifications) -> &str {
         let run = model.simulation.retained.run_by_sequence(sequence);
         let read = (sequence, run.map_or(0, |run| run.reruns.len()));
@@ -364,7 +375,7 @@ impl TestsListState {
                     .map(|shortfall| shortfall.sentence)
                     .collect(),
             );
-            let words = [format!("Run {sequence}: {}", unmet.fail_words())]
+            let words = [format!("Run {sequence}: {}", unmet.words())]
                 .into_iter()
                 .chain(lines)
                 .collect::<Vec<_>>()
@@ -418,18 +429,10 @@ pub(crate) fn tests_list(
                 (problem_count(findings.count), findings.worst)
             }
             (None, _) if row.lost_cell.is_some() => (String::new(), Some(Problem::Failure)),
-            (None, _) if row.unmet.is_some() => (
-                row.last_run
-                    .map(|sequence| format!("Run {sequence} \u{b7} Fail"))
-                    .unwrap_or_default(),
-                Some(Problem::Failure),
-            ),
-            (None, _) => (
-                row.last_run
-                    .map(|sequence| format!("Run {sequence}"))
-                    .unwrap_or_default(),
-                None,
-            ),
+            (None, _) => row
+                .last_run
+                .map(|run| last_run_words(run, row.unmet))
+                .unwrap_or_default(),
         };
         let renaming = list.rename.as_mut().filter(|field| field.id == row.id);
         // A name about to be typed is scrolled into the list's view: a new

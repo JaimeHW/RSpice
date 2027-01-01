@@ -219,7 +219,9 @@ fn limited(row: &Row) -> Measured {
             Some(SpecificationVerdictStatus::BoundFailure) => Verdict::Fail,
             _ => Verdict::Unknown,
         },
-        Some(RowStatus::Error | RowStatus::NotMeasured) | None => Verdict::Unknown,
+        Some(RowStatus::Error | RowStatus::NotMeasured | RowStatus::NotDecided) | None => {
+            Verdict::Unknown
+        }
     };
     let why = match (&value, &row.failure) {
         (_, Some(failure)) if verdict == Verdict::Unknown || value.is_none() => failure.clone(),
@@ -228,7 +230,11 @@ fn limited(row: &Row) -> Measured {
     };
     Measured {
         name: row.name.clone(),
-        value: value.unwrap_or_default(),
+        value: match (value, &row.undecided) {
+            (Some(value), Some(_)) => undecided(&value),
+            (None, Some(_)) => "not decided".to_owned(),
+            (value, None) => value.unwrap_or_default(),
+        },
         limit,
         verdict,
         why,
