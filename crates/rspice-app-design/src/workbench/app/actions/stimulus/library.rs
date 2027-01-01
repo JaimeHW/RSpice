@@ -778,12 +778,17 @@ fn write_typed(
     if field == NAME_FIELD {
         return rename(stimulus, selection, model, wb, value);
     }
-    let refused =
-        held.and_then(|held| crate::workbench::state::typed_text_problem(held, field, value));
-    if let Some(reason) = refused {
-        return Err(reason);
-    }
-    edit_field(stimulus, model, wb, field, value);
+    let numbers = (
+        model.preferences.quantity_presentation_policy(),
+        wb.number_locale,
+    );
+    let written = match held {
+        Some(held) => {
+            crate::workbench::state::stimulus_editor::typed_text(held, field, value, numbers)?
+        }
+        None => value.to_owned(),
+    };
+    edit_field(stimulus, model, wb, field, &written);
     Ok(())
 }
 

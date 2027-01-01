@@ -40,7 +40,10 @@ use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::workbench::localization::MessageCatalog;
 use rspice_core::netlist::SourceRules;
+use rspice_design::properties::value::stated_unit;
 use rspice_design::stimulus_library::defaults::played_value;
+use rspice_simulation_contract::design_variable_quantity::typed_quantity;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 
 /// Which window the proof surface looks through.
 ///
@@ -131,6 +134,8 @@ pub struct FieldEdit {
 /// per-stimulus reading.
 #[derive(Debug, Clone, Default)]
 pub struct StimulusEditorState {
+    /// How the reader writes numbers.
+    pub numbers: TypedNumbers,
     /// Which PWL row each stimulus's table and plot have selected. The plot's
     /// markers and the table's rows read the same slot, so clicking either
     /// one selects in both.
@@ -353,7 +358,7 @@ impl StimulusEditorState {
         // are the run's, so they keep what the project holds.
         let refused = field
             .as_ref()
-            .is_some_and(|edit| typed_text_problem(&held, &edit.field, &edit.text).is_some());
+            .is_some_and(|edit| typed_text(&held, &edit.field, &edit.text, self.numbers).is_err());
         let run = if refused {
             Arc::clone(&held)
         } else {
@@ -470,7 +475,9 @@ impl StimulusEditorState {
             // A field with nothing typed in it previews what is held.
             .filter(|edit| edit.text != read_field(record, &edit.field))
         {
-            write_field(&mut live, &edit.field, &edit.text);
+            let text = typed_text(record, &edit.field, &edit.text, self.numbers)
+                .unwrap_or_else(|_| edit.text.clone());
+            write_field(&mut live, &edit.field, &text);
         }
         live
     }
@@ -836,21 +843,47 @@ pub fn pulse_rate_problem(record: &StimulusDefinition, field: &str, value: &str)
     })
 }
 
-/// Why `text` typed into `field` of `record` is not written when the field
-/// is left, if it is not: text the field cannot read or hold, or a duty
-/// cycle with no period. Such text stays in the field with this reason
-/// under it, and the record keeps its value. A name is the library's to
-/// refuse, when it is renamed.
-#[must_use]
-pub fn typed_text_problem(record: &StimulusDefinition, field: &str, text: &str) -> Option<String> {
+/// How a reader writes numbers: the units and suffixes they chose, and their
+/// decimal mark.
+pub type TypedNumbers = (QuantityPresentationPolicy, UiNumberLocale);
+
+/// What `field` of `record` holds once `text` is typed into it: a number as a
+/// netlist spells it, `10Meg` for `10 MHz`, and any other text as it stands.
+/// A name is the library's to refuse, when it is renamed.
+///
+/// # Errors
+///
+/// Why the text is not written when the field is left: the field cannot read
+/// or hold it, or it is a duty cycle with no period. Such text stays in the
+/// field with this reason under it, and the record keeps its value.
+pub fn typed_text(
+    record: &StimulusDefinition,
+    field: &str,
+    text: &str,
+    (policy, locale): TypedNumbers,
+) -> Result<String, String> {
+    use crate::state::property_types::{PropertyCatalog, PropertyType, field_text_problem};
+
     if field == NAME_FIELD {
-        return None;
+        return Ok(text.to_owned());
     }
-    crate::state::property_types::PropertyCatalog::shared()
+    let definition = PropertyCatalog::shared()
         .get(record.component_type())
-        .and_then(|sheet| field_definition(sheet, record, field))
-        .and_then(|definition| crate::state::property_types::field_text_problem(&definition, text))
-        .or_else(|| pulse_rate_problem(record, field, text))
+        .and_then(|sheet| field_definition(sheet, record, field));
+    let number = definition.as_ref().filter(|definition| {
+        matches!(
+            definition.prop_type,
+            PropertyType::Number | PropertyType::Expression
+        )
+    });
+    let written = match number {
+        Some(definition) => typed_quantity(text, stated_unit(definition), policy, locale)?,
+        None => text.to_owned(),
+    };
+    let problem = definition
+        .and_then(|definition| field_text_problem(&definition, &written))
+        .or_else(|| pulse_rate_problem(record, field, &written));
+    problem.map_or(Ok(written), Err)
 }
 
 /// Write a pulse's frequency or duty cycle as the PER and PW it stands for.
@@ -1113,6 +1146,28 @@ mod tests {
         definition.value = "0".to_owned();
         definition.params = "va=3m freq=1k".to_owned();
         definition
+    }
+
+    /// A pulse's frequency is read before the period is worked out from it:
+    /// `10 MHz` and `10MHz` write the same period, and a number that can be
+    /// read in two ways is refused at the field.
+    #[test]
+    fn a_frequency_is_read_before_the_period_is_worked_out() {
+        let mut pulse = StimulusDefinition::new("clock", ComponentType::VoltageSourcePulse)
+            .expect("a pulse source is placeable");
+        pulse.params = "per=1u pw=500n".to_owned();
+        let period = |typed: &str| {
+            let text = typed_text(&pulse, PULSE_FREQUENCY_FIELD, typed, Default::default())?;
+            let mut written = pulse.clone();
+            write_field(&mut written, PULSE_FREQUENCY_FIELD, &text);
+            Ok::<_, String>(read_field(&written, "per"))
+        };
+        assert_eq!(period("10 MHz"), Ok("100n".to_owned()));
+        assert_eq!(period("10M"), period("10 MHz"));
+        assert_eq!(
+            period("3,3k"),
+            Err("Decimals take a point: 3.3k.".to_owned())
+        );
     }
 
     /// The text typed belongs to the stimulus it was typed into: selecting

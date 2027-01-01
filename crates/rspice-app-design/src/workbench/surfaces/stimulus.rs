@@ -389,6 +389,10 @@ fn read(
         .stimulus_library
         .by_name(&name)
         .map(StimulusDefinition::id);
+    cx.state.stimulus_editor.numbers = (
+        cx.model.preferences.quantity_presentation_policy(),
+        cx.wb.number_locale,
+    );
     if cx
         .state
         .stimulus_editor
