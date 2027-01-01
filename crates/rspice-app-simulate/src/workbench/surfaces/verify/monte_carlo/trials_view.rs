@@ -226,24 +226,14 @@ fn widths(
         .enumerate()
         .map(|(index, row)| {
             let row = &view.sheet.rows[*row];
-            // The widest value of a column is one of its longest spellings.
             let longest = row.statistics.as_ref().map_or_else(Vec::new, |statistics| {
-                let cells = view
-                    .trials
-                    .iter()
-                    .filter_map(|trial| statistics.trials.get(*trial))
-                    .map(|trial| trial_cell(row, trial, wash))
-                    .collect::<Vec<_>>();
-                let most = cells
-                    .iter()
-                    .map(|cell| cell.text.chars().count())
-                    .max()
-                    .unwrap_or(0);
-                cells
-                    .into_iter()
-                    .filter(|cell| cell.text.chars().count() + 1 >= most)
-                    .take(16)
-                    .collect()
+                longest_spellings(
+                    view.trials
+                        .iter()
+                        .filter_map(|trial| statistics.trials.get(*trial))
+                        .map(|trial| trial_cell(row, trial, wash))
+                        .collect(),
+                )
             });
             let column = LEADING + index;
             fitted_wrapping_width(

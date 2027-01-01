@@ -8,9 +8,10 @@
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2};
 
 use super::super::raster::{
-    PageGeometry, VerifyStage, page_input, page_pass, refresh_verification, seed_corner,
-    seed_run_set,
+    PageGeometry, VerifyStage, limit, page_input, page_pass, refresh_verification, seed_corner,
+    seed_run_set, set_limits,
 };
+use super::layout::last_layout;
 use super::*;
 use crate::ui::widgets::table::{Group, Selection, Sort, SortDirection};
 use crate::workbench::framework::feature::harness::FeatureHarness;
@@ -278,6 +279,50 @@ fn five_by_three_by_three_heads_merge_equal_neighbours() {
     assert!(heads.heads[1..].iter().all(|head| {
         ["\u{2212}40 \u{00b0}C", "27 \u{00b0}C", "125 \u{00b0}C"].contains(&head.as_str())
     }));
+}
+
+/// Five hundred points: the page names them and measures its columns once
+/// for each sheet, arrangement and filter, and makes only the rows that show.
+#[test]
+fn a_large_sweep_is_laid_out_once_and_only_its_rows_in_view_are_made() {
+    let supplies = (0..10)
+        .map(|index| 1.62 + 0.04 * f64::from(index))
+        .collect::<Vec<_>>();
+    let temperatures = (0..10)
+        .map(|index| 125.0 - 15.0 * f64::from(index))
+        .collect::<Vec<_>>();
+    let mut harness = run_set_app(&PROCESSES, &supplies, &temperatures);
+    let ctx = context();
+    let _ = settled(&ctx, &mut harness);
+    let drawn = last_layout(&ctx).expect("the page laid its table out");
+    assert_eq!(drawn.order.len(), 500);
+    assert!(
+        (1..80).contains(&drawn.rows_made()),
+        "{} of 500 rows were made",
+        drawn.rows_made()
+    );
+    let _ = frame(&ctx, &mut harness, Vec::new());
+    let again = last_layout(&ctx).expect("a layout");
+    assert!(std::sync::Arc::ptr_eq(&drawn, &again), "nothing changed");
+
+    // The filter, the arrangement and another sheet each need their own.
+    harness.state.verification.corners_failing_only = true;
+    let _ = frame(&ctx, &mut harness, Vec::new());
+    let failing = last_layout(&ctx).expect("a layout");
+    assert_eq!(failing.order.len(), 1, "SS at 1.62 V and 125 \u{00b0}C");
+    harness.state.verification.corners_failing_only = false;
+    harness.state.verification.corners_by_point = false;
+    let _ = settled(&ctx, &mut harness);
+    let transposed = last_layout(&ctx).expect("a layout");
+    assert_eq!((transposed.order.len(), transposed.rows_made()), (2, 2));
+    assert_eq!(transposed.columns.len(), LEADING + 500);
+    set_limits(
+        &mut harness.model,
+        vec![limit("gain", Some(41.0), None, "dB")],
+    );
+    refresh_verification(&mut harness.model);
+    let _ = frame(&ctx, &mut harness, Vec::new());
+    assert_eq!(last_layout(&ctx).expect("a layout").order.len(), 1);
 }
 
 /// A run that varies one coordinate has no band: the head row says it all.

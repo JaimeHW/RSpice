@@ -9,9 +9,7 @@
 //! the right panel's.
 
 use super::*;
-use crate::ui::widgets::table::{
-    CELL_PAD, Group, TABLE_EDGE_INSET, Tone, fitted_standard_width, reading_runs,
-};
+use crate::ui::widgets::table::{CELL_PAD, Group, TABLE_EDGE_INSET, Tone, reading_runs};
 use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 
 /// Width of the leading column: its mark between the table's edge inset and
@@ -176,83 +174,69 @@ pub(super) fn limit_runs(text: &str) -> Vec<TextRun> {
     runs
 }
 
-/// The points table over `shown` points: every column as wide as the widest
-/// of its head, its limit and its cells, with no least width, and a last one
-/// taking the rest so the table and its head meet both edges.
+/// Those of `cells` a column of figures is measured by: its longest
+/// spellings, since every figure is as wide as any other. Words of as many
+/// letters differ a little, so more than one is measured.
+pub(in super::super) fn longest_spellings(cells: Vec<Cell>) -> Vec<Cell> {
+    let letters = |cell: &Cell| cell.text.chars().count();
+    let most = cells.iter().map(letters).max().unwrap_or(0);
+    cells
+        .into_iter()
+        .filter(|cell| letters(cell) + 1 >= most)
+        .take(16)
+        .collect()
+}
+
+/// One point's row: its mark, its coordinates and its value of each
+/// specification.
+fn point_row(
+    sheet: &Sheet,
+    axes: &[PointAxis],
+    point_index: usize,
+    wash: egui::Color32,
+) -> Vec<Cell> {
+    let point = &sheet.points[point_index];
+    let mut cells = vec![mark_cell(point_status(sheet, point_index))];
+    if axes.is_empty() {
+        cells.push(Cell::text(point_name(point)).hint(point_detail(point)));
+    } else {
+        cells.extend(axes.iter().map(|axis| coordinate_cell(point, axis)));
+    }
+    cells.extend(
+        sheet
+            .rows
+            .iter()
+            .map(|row| reading_cell(row, &row.cells[point_index], wash)),
+    );
+    cells.push(Cell::empty());
+    cells
+}
+
+/// The points table, as `layout` lays it out.
 pub(super) fn points_table(
     ui: &mut Ui,
-    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
-    shown: &[usize],
+    (run, sheet, revision): (Option<&crate::state::SimulationRun>, &Sheet, u64),
+    layout: &Layout,
     state: &mut TableState,
 ) -> Asked {
-    let t = Tokens::get(ui.ctx());
-    let wash = failure_wash(&t);
+    let wash = failure_wash(&Tokens::get(ui.ctx()));
     let axes = point_axes(sheet);
     let leading = point_leading(sheet);
-    let Grouping { order, groups } = grouping(sheet, shown);
-    let rows: Vec<Vec<Cell>> = order
-        .iter()
-        .map(|point_index| {
-            let point = &sheet.points[*point_index];
-            let mut cells = vec![mark_cell(point_status(sheet, *point_index))];
-            if axes.is_empty() {
-                cells.push(Cell::text(point_name(point)).hint(point_detail(point)));
-            } else {
-                cells.extend(axes.iter().map(|axis| coordinate_cell(point, axis)));
-            }
-            cells.extend(
-                sheet
-                    .rows
-                    .iter()
-                    .map(|row| reading_cell(row, &row.cells[*point_index], wash)),
-            );
-            cells.push(Cell::empty());
-            cells
-        })
-        .collect();
-    let fit = |ui: &Ui, head: &str, column: usize| {
-        fitted_standard_width(ui, head, rows.iter().filter_map(|cells| cells.get(column)))
-    };
-    let mut columns = vec![Column::words("", MARK_COLUMN_W)];
-    if axes.is_empty() {
-        columns.push(Column::words("Point", fit(ui, "Point", 1)));
-    } else {
-        columns.extend(axes.iter().enumerate().map(|(index, axis)| {
-            let head = axis_name(axis);
-            let width = fit(ui, &head, index + 1);
-            match axis {
-                PointAxis::Corner | PointAxis::Sections | PointAxis::File { .. } => {
-                    Column::words(head, width)
-                }
-                _ => Column::number(head, width),
-            }
-        }));
-    }
-    columns.extend(sheet.rows.iter().enumerate().map(|(index, row)| {
-        let limit = limit_text(row);
-        let width = fit(ui, &row.name, leading + index).max(fitted_standard_width(ui, &limit, []));
-        let column = Column::number(&row.name, width).under(limit);
-        match limit_hint(row) {
-            Some(hint) => column.tooltip(hint),
-            None => column,
-        }
-    }));
-    columns.push(Column::name("", 0.0).unsortable());
-    let keys = order
-        .iter()
-        .map(|point| RowKey::Number(*point as u64))
-        .collect::<Vec<_>>();
+    let order = &layout.order;
     let copy = copy_asked(ui, TABLE_ID);
-    let response = DataTable::new(TABLE_ID, &columns, order.len())
+    let response = DataTable::new(TABLE_ID, &layout.columns, order.len())
         .state(state)
-        .keys(&keys)
-        .groups(&groups)
+        .keys(&layout.keys)
+        .groups(&layout.groups)
+        .revision(revision)
         .freeze(leading)
         .cell_selection()
         .max_height(ui.available_height())
         .standard_rows()
         .copy_selection(copy)
-        .show(ui, |index| rows[index].clone());
+        .show_kept(ui, |index| {
+            layout.row(index, || point_row(sheet, &axes, order[index], wash))
+        });
     // A value's cell names its specification; the mark and the coordinates,
     // the specification the point's mark speaks for.
     let column = state

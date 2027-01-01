@@ -1732,16 +1732,16 @@ fn popup_open_over(ui: &Ui) -> bool {
 /// The rows of a table with every row's cells read: a sort and a filter look
 /// at all of them. Rows are read on first use otherwise, so a table that only
 /// shows its rows reads only the rows in view.
-struct Rows<'f> {
+struct Rows<'f, 'c> {
     /// The rows this frame read, by index: only the ones it needed, so a
     /// table of a million rows costs what its viewport shows.
-    read: std::collections::HashMap<usize, Vec<Cell>>,
+    read: std::collections::HashMap<usize, Cow<'c, [Cell]>>,
     rows: usize,
-    row_at: &'f mut dyn FnMut(usize) -> Vec<Cell>,
+    row_at: &'f mut dyn FnMut(usize) -> Cow<'c, [Cell]>,
 }
 
-impl<'f> Rows<'f> {
-    fn new(rows: usize, row_at: &'f mut dyn FnMut(usize) -> Vec<Cell>) -> Self {
+impl<'f, 'c> Rows<'f, 'c> {
+    fn new(rows: usize, row_at: &'f mut dyn FnMut(usize) -> Cow<'c, [Cell]>) -> Self {
         Self {
             read: std::collections::HashMap::new(),
             rows,
@@ -1759,7 +1759,7 @@ impl<'f> Rows<'f> {
 
     /// The cells a frame already read for `row`, without reading it.
     fn known(&self, row: usize) -> Option<&[Cell]> {
-        self.read.get(&row).map(Vec::as_slice)
+        self.read.get(&row).map(|cells| &**cells)
     }
 }
 
@@ -2285,10 +2285,24 @@ impl<'a> DataTable<'a> {
         self
     }
 
-    pub fn show(
+    pub fn show(self, ui: &mut Ui, mut row_at: impl FnMut(usize) -> Vec<Cell>) -> TableResponse {
+        self.show_rows(ui, move |row| Cow::Owned(row_at(row)))
+    }
+
+    /// Show rows whose cells the page keeps, as they stand: for rows of
+    /// several hundred columns, which take longer to make than a frame.
+    pub fn show_kept(
+        self,
+        ui: &mut Ui,
+        mut row_at: impl FnMut(usize) -> &'a [Cell],
+    ) -> TableResponse {
+        self.show_rows(ui, move |row| Cow::Borrowed(row_at(row)))
+    }
+
+    fn show_rows(
         mut self,
         ui: &mut Ui,
-        mut row_at: impl FnMut(usize) -> Vec<Cell>,
+        mut row_at: impl FnMut(usize) -> Cow<'a, [Cell]>,
     ) -> TableResponse {
         // A table on a panel body's inset runs to the panel's edges, as the
         // body's bands do: its edge inset is the panel's, so its first and
@@ -2308,7 +2322,7 @@ impl<'a> DataTable<'a> {
             } else {
                 PanelFit::WholeRows
             };
-            let response = self.show(&mut edge, row_at);
+            let response = self.show_rows(&mut edge, row_at);
             let height = edge.min_rect().height();
             ui.advance_cursor_after_rect(Rect::from_min_size(
                 given.left_top(),
@@ -2393,7 +2407,7 @@ impl<'a> DataTable<'a> {
         let mut shown_row = move |row: usize| {
             let cells = row_at(row);
             match &order {
-                Some(order) => in_order(cells, order),
+                Some(order) => Cow::Owned(in_order(cells.into_owned(), order)),
                 None => cells,
             }
         };
@@ -3564,7 +3578,7 @@ impl<'a> DataTable<'a> {
     /// its heads or its rows' revision changed, it measures its first
     /// `first_view` rows instead. The rows each frame draws widen the fits
     /// for the next ([`Self::refit`]), as a wider name scrolls into view.
-    fn fits(&self, ui: &Ui, rows: &mut Rows<'_>, first_view: usize) -> FitMemory {
+    fn fits(&self, ui: &Ui, rows: &mut Rows<'_, '_>, first_view: usize) -> FitMemory {
         let key = self.fit_key(ui);
         let kept = ui
             .ctx()
@@ -3598,7 +3612,7 @@ impl<'a> DataTable<'a> {
 
     /// Measure the rows this frame drew, and keep any fit they widen for the
     /// next frame, which is asked for.
-    fn refit(&self, ui: &Ui, rows: &Rows<'_>, drawn: &[usize], mut memory: FitMemory) {
+    fn refit(&self, ui: &Ui, rows: &Rows<'_, '_>, drawn: &[usize], mut memory: FitMemory) {
         let before = memory.widths.clone();
         for row in drawn {
             if let Some(cells) = rows.known(*row) {

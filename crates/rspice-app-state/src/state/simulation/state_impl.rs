@@ -1,5 +1,7 @@
 //! Operations over [`SimulationState`].
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
 use crate::product::{DatasetId, RunId};
 use rspice_results::saved_output::SavedOutputReceipt;
@@ -318,7 +320,7 @@ impl SimulationState {
         });
         memo.sheet = Some(sheet);
         memo.checks = checks;
-        memo.revision = memo.revision.wrapping_add(1);
+        memo.revision = NEXT_VERIFICATION.fetch_add(1, Ordering::Relaxed);
     }
 
     /// What `run` gives the output `output`, analysis position by
@@ -423,7 +425,9 @@ impl SimulationState {
     }
 
     /// Changes each time the sheet and checks are built again, so a view
-    /// that keeps anything drawn from them knows when to draw it again.
+    /// that keeps anything drawn from them knows when to draw it again. No
+    /// two sheets of one process share a revision, whatever projects they
+    /// are of.
     #[must_use]
     pub fn verification_revision(&self) -> u64 {
         self.retained.verification.revision
@@ -1159,6 +1163,9 @@ fn prepared_limits(
             .collect()
     }
 }
+
+/// The revision the next sheet built takes.
+static NEXT_VERIFICATION: AtomicU64 = AtomicU64::new(1);
 
 /// The selected run's verification sheet and checks, and what they were
 /// built from. Derived, never saved: the runs and the plan's limits both

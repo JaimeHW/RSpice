@@ -10,6 +10,7 @@ pub(crate) mod checks;
 mod corners;
 mod export;
 mod histogram;
+mod kept;
 mod monte_carlo;
 pub(crate) mod reference;
 pub(crate) mod reference_plot;
@@ -39,6 +40,7 @@ use rspice_results::verification::{difference_text, format_bound, format_value};
 
 use checks::*;
 use corners::*;
+use kept::kept;
 use monte_carlo::*;
 use reference::reference_view;
 use regression_contract::*;

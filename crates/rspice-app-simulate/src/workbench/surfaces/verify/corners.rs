@@ -18,6 +18,8 @@
 //! A run-set sweep, a corner family and a sweep family are all points to the
 //! sheet, so all of them fill this view.
 
+use std::collections::HashMap;
+
 use rspice_results::family_projection::FamilyManifest;
 use rspice_results::number_format::grouped_count;
 use rspice_results::verification::{
@@ -36,9 +38,13 @@ use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
 use crate::workbench::simulate::commands::SimulateCommand;
 
 mod grouped;
+mod layout;
 
-pub(super) use grouped::{MARK_COLUMN_W, failure_wash, reading, reading_cell, used_fraction};
-use grouped::{limit_runs, points_table};
+use grouped::{Grouping, grouping, limit_runs, points_table};
+pub(super) use grouped::{
+    MARK_COLUMN_W, failure_wash, longest_spellings, reading, reading_cell, used_fraction,
+};
+use layout::{Layout, layout};
 
 /// The transposed arrangement's table: a specification a row.
 const SPECIFICATIONS_ID: &str = "verify.corners";
@@ -207,27 +213,40 @@ fn named_heads(sheet: &Sheet) -> PointHeads {
             .clone()
             .or_else(|| point.nominal.then(|| NOMINAL.to_owned()))
     };
+    let axes = sheet
+        .axes
+        .iter()
+        .filter(|axis| **axis != PointAxis::Corner)
+        .collect::<Vec<_>>();
+    // Which axes tell the points of one name apart: those some point of it
+    // differs on from its first.
+    let mut named: HashMap<String, (&Point, Vec<bool>)> = HashMap::new();
+    for point in &sheet.points {
+        let Some(own) = name(point) else { continue };
+        let (first, tells) = named
+            .entry(own)
+            .or_insert_with(|| (point, vec![false; axes.len()]));
+        for (axis, tells) in axes.iter().zip(tells) {
+            *tells |= axis_value(first, axis) != axis_value(point, axis);
+        }
+    }
     let parts: Vec<Vec<String>> = sheet
         .points
         .iter()
         .map(|point| {
             let own = name(point);
-            let tells = |axis: &&PointAxis| {
-                own.is_none()
-                    || sheet.points.iter().any(|other| {
-                        name(other) == own && axis_value(other, axis) != axis_value(point, axis)
-                    })
-            };
+            let tells = own
+                .as_ref()
+                .and_then(|own| named.get(own))
+                .map(|(_, tells)| tells);
             let parts: Vec<String> = own
                 .clone()
                 .into_iter()
                 .chain(
-                    sheet
-                        .axes
-                        .iter()
-                        .filter(|axis| **axis != PointAxis::Corner)
-                        .filter(tells)
-                        .filter_map(|axis| axis_value(point, axis)),
+                    axes.iter()
+                        .enumerate()
+                        .filter(|(index, _)| tells.is_none_or(|tells| tells[*index]))
+                        .filter_map(|(_, axis)| axis_value(point, axis)),
                 )
                 .collect();
             if parts.is_empty() {
@@ -1286,12 +1305,9 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
         return;
     }
-    let shown = if transposed {
-        shown_specifications(sheet, failing_only)
-    } else {
-        shown_points(sheet, failing_only)
-    };
-    if shown.is_empty() {
+    let revision = cx.model.simulation.verification_revision();
+    let layout = layout(ui, (sheet, revision), (transposed, failing_only));
+    if layout.order.is_empty() {
         let _ = empty_line(
             ui,
             &format!(
@@ -1304,10 +1320,11 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     let run = cx.model.simulation.active_run();
     let state = &mut cx.state.verification.corners_table;
+    let shown = (run, sheet, revision);
     let asked = if transposed {
-        specifications_table(ui, (run, sheet), &shown, state)
+        specifications_table(ui, shown, &layout, state)
     } else {
-        points_table(ui, (run, sheet), &shown, state)
+        points_table(ui, shown, &layout, state)
     };
     let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
@@ -1328,26 +1345,29 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Specifications down, points across.
+/// One specification's row: its name, its limit and its value at each point.
+fn specification_row(row: &Row, wash: egui::Color32) -> Vec<Cell> {
+    let name = Cell::text(&row.name);
+    let mut cells = vec![
+        if row.name == row.measurement {
+            name
+        } else {
+            name.hint(&row.measurement)
+        },
+        limit_cell(row),
+    ];
+    cells.extend(row.cells.iter().map(|cell| reading_cell(row, cell, wash)));
+    cells
+}
+
+/// Specifications down, points across, as `layout` lays them out.
 fn specifications_table(
     ui: &mut Ui,
-    (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
-    rows: &[usize],
+    (run, sheet, revision): (Option<&crate::state::SimulationRun>, &Sheet, u64),
+    layout: &Layout,
     state: &mut TableState,
 ) -> Asked {
-    let heads = point_heads(sheet);
-    let mut columns = vec![
-        Column::name("Specification", 160.0),
-        Column::number("Limit", 112.0),
-    ];
-    columns.extend(sheet.points.iter().zip(&heads.heads).map(|(point, head)| {
-        let width = fitted_standard_width(ui, head, []).max(VALUE_COLUMN_MIN_W);
-        Column::number(head, width).tooltip(point_detail(point))
-    }));
-    let keys = rows
-        .iter()
-        .map(|row| RowKey::Number(*row as u64))
-        .collect::<Vec<_>>();
+    let rows = &layout.order;
     let copy = copy_asked(ui, SPECIFICATIONS_ID);
     let wash = failure_wash(&Tokens::get(ui.ctx()));
     // A copied row carries its least and its greatest value, as the exported
@@ -1359,11 +1379,12 @@ fn specifications_table(
             .map(|value| value.map_or_else(String::new, |value| format_value(value, &row.unit)))
             .to_vec()
     };
-    let response = DataTable::new(SPECIFICATIONS_ID, &columns, rows.len())
+    let response = DataTable::new(SPECIFICATIONS_ID, &layout.columns, rows.len())
         .state(state)
-        .keys(&keys)
+        .keys(&layout.keys)
+        .revision(revision)
         .freeze(LEADING)
-        .bands(&heads.bands)
+        .bands(&layout.bands)
         .cell_selection()
         .max_height(ui.available_height())
         .standard_rows()
@@ -1373,19 +1394,8 @@ fn specifications_table(
             heads: &["Min", "Max"],
             words: &spread,
         })
-        .show(ui, |index| {
-            let row = &sheet.rows[rows[index]];
-            let name = Cell::text(&row.name);
-            let mut cells = vec![
-                if row.name == row.measurement {
-                    name
-                } else {
-                    name.hint(&row.measurement)
-                },
-                limit_cell(row),
-            ];
-            cells.extend(row.cells.iter().map(|cell| reading_cell(row, cell, wash)));
-            cells
+        .show_kept(ui, |index| {
+            layout.row(index, || specification_row(&sheet.rows[rows[index]], wash))
         });
     // A cell names its point; a leading column, the point of the row's
     // worst value.
