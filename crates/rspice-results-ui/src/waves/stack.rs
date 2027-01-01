@@ -548,9 +548,10 @@ fn expressions_range(exprs: &[ResolvedExpr]) -> Option<(f64, f64)> {
         .reduce(|(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
 }
 
-/// A linear fit's span, padded as every plot's fit is.
-fn padded(range: (f64, f64)) -> (f64, f64) {
-    plot::padded_fit(range)
+/// A linear fit's span on `model`'s strip, padded as a printed page pads it.
+fn padded(model: &StripModel) -> impl Fn((f64, f64)) -> (f64, f64) + use<> {
+    let over_frequency = model.x_unit == "Hz";
+    move |range| plot::strip_fit(over_frequency, range)
 }
 
 /// Y range of one pane's traces over the whole record, padded by
@@ -563,7 +564,7 @@ pub fn pane_y_range(
 ) -> Option<(f64, f64)> {
     pane_trace_extremes(derived, model, indices, None, note_samples)
         .range()
-        .map(padded)
+        .map(padded(model))
 }
 
 /// What one pane's automatic Y fit is taken over.
@@ -608,7 +609,7 @@ pub fn pane_fit(
     } else {
         // An expression takes the headroom a trace takes: one that sets an
         // edge of the axis is drawn inside the plot, never on its frame.
-        pane_auto_y(all.range().map(padded), None, fit.limits)
+        pane_auto_y(all.range().map(padded(model)), None, fit.limits)
     }
 }
 

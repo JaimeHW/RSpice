@@ -60,7 +60,7 @@ pub use scale::{LabelColumn, MAX_AXIS_TICKS, XScale, anchor_label, even_labels, 
 pub use spec::{
     Axis, Band, CursorTabs, Curves, DrawMode, FIT_HEADROOM, LimitLine, Marker, MarkerShape,
     OwnedCurves, PLOT_GUTTER, PlotMapper, PlotSpec, RefLine, StoredSamples, Trace, TraceAxis,
-    padded_fit,
+    padded_fit, strip_fit,
 };
 pub use x_row::{
     X_AXIS_ROW_HEIGHT, X_CAPTION_BELOW_HEIGHT, X_CAPTION_GAP, XAxisRow, paint_x_axis_band,

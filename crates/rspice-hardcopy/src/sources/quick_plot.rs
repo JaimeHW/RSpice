@@ -280,6 +280,10 @@ pub(crate) fn quick_plot_on(
     if let Some(overlay) = overlay {
         overlay.validate()?;
     }
+    // Magnitudes, delays and densities over frequency stand on zero, and so
+    // does every sheet that is no stack of waveforms.
+    let stands_on_zero = !rspice_results::result_presentation::viewer_uses_wave_stack(viewer)
+        || matches!(abscissa.unit.as_str(), "Hz" | "rad/s");
     let scales = axes.iter().map(|axis| axis.scale).collect::<Vec<_>>();
     // A logarithmic axis has no position for a non-positive value, so those
     // samples are dropped rather than clamped — exactly as the sheet drops
@@ -344,7 +348,7 @@ pub(crate) fn quick_plot_on(
             // Unpinned, a strip fits its values with the sheet's headroom,
             // so no curve runs along the frame and both ends of the axis
             // are ruled and named, as on the sheet.
-            let fitted = rspice_results::plot_axis::padded_fit;
+            let fitted = |range| rspice_results::plot_axis::strip_fit(stands_on_zero, range);
             let (y_minimum, y_maximum) = match (axis.range, overlay) {
                 (AxisRange::Pinned(range), _) => pinned(axis.scale, Some(range), fitted(record()?)),
                 (AxisRange::Window, _) => fitted(

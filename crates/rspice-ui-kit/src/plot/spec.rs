@@ -585,7 +585,7 @@ impl PlotMapper {
 /// and, under them, the X row's caption.
 pub const PLOT_GUTTER: f32 = 64.0;
 
-pub use super::scale::{FIT_HEADROOM, padded_fit};
+pub use super::scale::{FIT_HEADROOM, padded_fit, strip_fit};
 
 /// Custom drawing under the traces (histogram bars, eye acquisitions) or
 /// over them (measured points).

@@ -83,6 +83,21 @@ pub fn padded_fit((min, max): (f64, f64)) -> (f64, f64) {
     (low, max + pad)
 }
 
+/// The linear fit of what a waveform strip draws. Over frequency, values
+/// never below zero are magnitudes, delays and densities, and stand on zero
+/// as [`padded_fit`] has them. Over time or a swept quantity they are
+/// signals: one that rests at zero keeps its headroom below it, so that its
+/// low level is drawn inside the plot and not along its frame.
+#[must_use]
+pub fn strip_fit(over_frequency: bool, (min, max): (f64, f64)) -> (f64, f64) {
+    let (low, high) = padded_fit((min, max));
+    if over_frequency {
+        (low, high)
+    } else {
+        (low.min(min - (max - min) * FIT_HEADROOM), high)
+    }
+}
+
 /// However tall the pane, an axis past this many gridlines is a hatch, not a
 /// scale — and every one of them costs a line and a label layout per frame.
 pub const MAX_AXIS_TICKS: usize = 40;
