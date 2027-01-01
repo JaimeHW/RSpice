@@ -654,7 +654,7 @@ fn default_values(kind: RunSetDimensionKind) -> Vec<&'static str> {
         RunSetDimensionKind::InstanceParameter => vec!["1"],
         RunSetDimensionKind::ModelSection => Vec::new(),
         RunSetDimensionKind::Supply => vec!["0.9", "1.0", "1.1"],
-        RunSetDimensionKind::Temperature => vec!["-40", "25", "125"],
+        RunSetDimensionKind::Temperature => vec!["-40", "27", "125"],
     }
 }
 

@@ -596,10 +596,26 @@ pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, press
     }
 }
 
+/// The temperatures a new Temperature row starts at: `nominal`, the test's
+/// own, which makes one of the points the nominal one, between -40 and
+/// 125 °C.
+fn first_temperatures(nominal: f64) -> String {
+    let mut values = vec![-40.0, nominal, 125.0];
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    values
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Add `row` after the last row, named after what it sets, and select it,
-/// as one step of Undo. A variable's row starts at the variable's value
-/// where that is a number; a model file's row is named after the file and
-/// starts at every section the file declares.
+/// as one step of Undo. The row starts at what the test runs today: a
+/// temperature row at -40, the test's own temperature and 125 °C, a
+/// variable's or a source's at its value and a supply's at its voltage and
+/// 10 % either side, where that is one number. A model file's row is named
+/// after the file and starts at every section the file declares.
 pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
     let kind = match &row {
         AddRow::Temperature => RunSetDimensionKind::Temperature,
@@ -614,7 +630,13 @@ pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
             .find(|(held, _)| held == name)
             .map(|(_, expression)| expression)
             .filter(|expression| read_value(expression, kind).is_ok()),
-        _ => None,
+        AddRow::Source(name) | AddRow::Supply(name) => {
+            super::sources::first_values(cx.model, name, kind)
+        }
+        AddRow::Temperature => Some(first_temperatures(
+            cx.model.sim_setup.reference_pvt.temperature_celsius,
+        )),
+        AddRow::ModelFile(_) => None,
     };
     let name = match &row {
         AddRow::Variable(name)

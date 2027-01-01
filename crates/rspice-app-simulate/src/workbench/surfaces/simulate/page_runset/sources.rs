@@ -7,7 +7,8 @@
 //! cell's by its occurrence path so two drawn alike are told apart, and give
 //! each one a row cannot set the reason.
 
-use rspice_simulation_contract::run_set::RunSetDimension;
+use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
+use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind, read_value};
 
 use super::super::run_points::SupplyShares;
 use crate::state::{CellViewRef, Component};
@@ -29,8 +30,8 @@ pub struct AxisSource {
     pub source_refusal: Option<String>,
     /// Why a Supply row cannot scale it, `None` when one can.
     pub supply_refusal: Option<String>,
-    /// The DC level the test drives it at, as written, where a Supply row can
-    /// scale it.
+    /// The DC level the test drives it at, as written, where a row can name
+    /// it and its card states one.
     pub level: Option<String>,
 }
 
@@ -123,6 +124,56 @@ pub fn supply_shares(model: &Model) -> SupplyShares {
     }))
 }
 
+/// The one number the source level `text` stands for with the test's
+/// `variables`, or `None` where it uses one a row of `model` steps.
+fn level_number(model: &Model, variables: &EffectiveDesignVariables, text: &str) -> Option<f64> {
+    variables.voltage(text, |name| {
+        model
+            .sim_setup
+            .run_set
+            .dimensions
+            .iter()
+            .filter(|axis| axis.enabled)
+            .any(|axis| {
+                axis.target
+                    .variable()
+                    .is_some_and(|swept| swept.eq_ignore_ascii_case(name))
+            })
+    })
+}
+
+/// The values a new row that sets the source `name` starts with, from the DC
+/// level the test drives it at: that level for a Source row, and it with 10 %
+/// either side for a Supply row. `None` where the level is not one number a
+/// row of `kind` takes.
+#[must_use]
+pub(super) fn first_values(model: &Model, name: &str, kind: RunSetDimensionKind) -> Option<String> {
+    let text = axis_sources(model)
+        .into_iter()
+        .find(|source| source.on_testbench && source.reference.eq_ignore_ascii_case(name))?
+        .level?;
+    if kind != RunSetDimensionKind::Supply && read_value(&text, kind).is_ok() {
+        return Some(text);
+    }
+    let level = level_number(model, &model.test_variables(), &text)?;
+    if kind != RunSetDimensionKind::Supply {
+        return Some(level.to_string());
+    }
+    // A supply row's value is a magnitude: the source keeps its sign.
+    let volts = level.abs();
+    (volts > 0.0).then(|| {
+        [0.9, 1.0, 1.1]
+            .map(|share| tidy(volts * share).to_string())
+            .join(", ")
+    })
+}
+
+/// `value` without the last digits a multiplication leaves: 2.97 for 3.3 V
+/// less 10 %, not 2.9699999999999998.
+fn tidy(value: f64) -> f64 {
+    format!("{value:.11e}").parse().unwrap_or(value)
+}
+
 /// The voltage the design gives each source a Supply row can scale.
 pub struct SupplyLevels(Vec<(String, f64)>);
 
@@ -130,16 +181,11 @@ impl SupplyLevels {
     #[must_use]
     pub fn of(model: &Model) -> Self {
         let variables = model.test_variables();
-        let axes = &model.sim_setup.run_set.dimensions;
-        let swept = |name: &str| {
-            axes.iter().filter(|axis| axis.enabled).any(|axis| {
-                axis.target
-                    .variable()
-                    .is_some_and(|swept| swept.eq_ignore_ascii_case(name))
-            })
-        };
-        let levels = axis_sources(model).into_iter().filter_map(|source| {
-            let volts = variables.voltage(source.level.as_deref()?, swept)?;
+        let scaled = axis_sources(model)
+            .into_iter()
+            .filter(|source| source.supply_refusal.is_none());
+        let levels = scaled.filter_map(|source| {
+            let volts = level_number(model, &variables, source.level.as_deref()?)?;
             (volts != 0.0).then_some((source.reference, volts))
         });
         Self(levels.collect())
@@ -157,8 +203,7 @@ impl SupplyLevels {
 }
 
 /// Why a Source row, and a Supply row, cannot set `placed`, drawn on
-/// `testbench`, as the open test drives it, and the DC level a Supply row
-/// scales it from.
+/// `testbench`, as the open test drives it, and the DC level its card states.
 fn refusals(
     stimuli: &rspice_design::stimulus_library::test_choice::TestStimuli<'_>,
     testbench: &CellViewRef,
@@ -166,14 +211,12 @@ fn refusals(
     reference: &str,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let driven = stimuli.driven(Some(testbench), placed);
-    let source = (!rspice_simulation::netlist_gen::source_card_states_dc(&driven))
+    let level = rspice_simulation::netlist_gen::source_card_dc_level(&driven);
+    let source = level
+        .is_none()
         .then(|| format!("{reference} has no DC level for a run to set."));
-    let scales = rspice_simulation::netlist_gen::supply_card_scales(&driven);
-    let supply = (!scales).then(|| {
+    let supply = (!rspice_simulation::netlist_gen::supply_card_scales(&driven)).then(|| {
         format!("{reference} is not a DC source, and a supply row scales only a DC source.")
     });
-    let level = scales
-        .then(|| rspice_simulation::netlist_gen::source_card_dc_level(&driven))
-        .flatten();
     (source, supply, level)
 }

@@ -991,6 +991,69 @@ fn a_trial_corner_warns_once_the_circuit_differs_from_its_runs() {
     assert!(words.iter().any(|word| word == warning), "{words:?}");
 }
 
+/// A new row starts at what the test runs today: its own temperature, which
+/// makes one point the nominal one, and the level the design sets a source
+/// to, a supply's with 10 % either side.
+#[test]
+fn a_new_row_starts_at_the_tests_temperature_and_the_sources_own_level() {
+    let starts = |harness: &mut FeatureHarness<SimulateFeature>, row: AddRow| {
+        add_row(&mut harness.cx(), row);
+        let values = state(harness)
+            .dimensions
+            .last()
+            .expect("the row")
+            .values()
+            .iter()
+            .map(|value| value.lexical.clone())
+            .collect::<Vec<_>>();
+        undo(harness);
+        values
+    };
+    let mut harness = seeded(&[("VDD", "3.3"), ("SWING", "2*VDD")]);
+    assert_eq!(
+        starts(&mut harness, AddRow::Temperature),
+        ["-40", "27", "125"]
+    );
+    harness
+        .model
+        .sim_setup
+        .set_reference_pvt(85.0)
+        .expect("a temperature");
+    assert_eq!(
+        starts(&mut harness, AddRow::Temperature),
+        ["-40", "85", "125"]
+    );
+    harness
+        .model
+        .sim_setup
+        .set_reference_pvt(125.0)
+        .expect("a temperature");
+    assert_eq!(starts(&mut harness, AddRow::Temperature), ["-40", "125"]);
+
+    let supply = || AddRow::Supply("VCC".to_owned());
+    let source = || AddRow::Source("VCC".to_owned());
+    let set = |harness: &mut FeatureHarness<SimulateFeature>, level: &str| {
+        harness
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|part| part.name == "VCC")
+            .expect("the divider's supply")
+            .value = level.to_owned();
+    };
+    assert_eq!(starts(&mut harness, supply()), ["4.5", "5", "5.5"]);
+    assert_eq!(starts(&mut harness, source()), ["5"]);
+    // A level the design works out is the number it stands for.
+    set(&mut harness, "{SWING/2}");
+    assert_eq!(starts(&mut harness, supply()), ["2.97", "3.3", "3.63"]);
+    assert_eq!(starts(&mut harness, source()), ["3.3"]);
+    // One that is no number leaves the row's fixed first values.
+    set(&mut harness, "{unknown}");
+    assert_eq!(starts(&mut harness, supply()), ["0.9", "1.0", "1.1"]);
+}
+
 /// A supply drawn as an AC source holds its DC level beside its AC
 /// magnitude, and the level is what a Supply row scales.
 #[test]

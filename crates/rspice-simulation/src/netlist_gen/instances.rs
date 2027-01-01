@@ -76,12 +76,6 @@ pub fn source_card_dc_level(driven: &Component) -> Option<String> {
     }
 }
 
-/// Whether the card of `driven` states a DC level, [`source_card_dc_level`].
-#[must_use]
-pub fn source_card_states_dc(driven: &Component) -> bool {
-    source_card_dc_level(driven).is_some()
-}
-
 /// Whether a run set's Supply row can scale the source `driven`: its card is
 /// a DC level, with or without an AC drive, and no waveform.
 #[must_use]
