@@ -14,7 +14,7 @@ use rspice_simulation_contract::run_set::{
 use rspice_ui_kit::widgets::{
     CanvasEntryRows, MenuRowReason, ValueList, menu_button, menu_scroll_area, value_rows,
 };
-use rspice_vocabulary::quantity::QuantityPresentationPolicy;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 
@@ -53,12 +53,14 @@ pub struct Supply {
     pub volts: Option<f64>,
 }
 
-/// How the values a reader types are read: in the reader's own units, where
-/// a bare `M` is a million, and, on a Supply row, with a percentage as the
-/// voltage it makes: `90%`, `-10%`, or `±10%` for the three it stands for.
+/// How the values a reader types are read: in the reader's own units and
+/// with their decimal mark, where a bare `M` is a million, and, on a Supply
+/// row, with a percentage as the voltage it makes: `90%`, `-10%`, or `±10%`
+/// for the three it stands for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
     pub policy: QuantityPresentationPolicy,
+    pub locale: UiNumberLocale,
     pub supply: Option<Supply>,
 }
 
@@ -80,10 +82,10 @@ impl Reading {
         Some((supply, percent.trim().replace('\u{2212}', "-")))
     }
 
-    /// One value as the run set reads it.
-    fn value(&self, typed: &str) -> Result<String, String> {
+    /// One value of an axis of `kind` as the run set reads it.
+    pub fn value(&self, typed: &str, kind: RunSetDimensionKind) -> Result<String, String> {
         let Some((supply, percent)) = self.percentage(typed) else {
-            return Ok(self.policy.deck_spelling(typed));
+            return run_set::typed_value(typed, kind, self.policy, self.locale);
         };
         let spread = ["\u{b1}", "+/-", "+-"]
             .iter()
@@ -103,27 +105,35 @@ impl Reading {
 
     /// The step of a range as the run set reads it: a percentage is that much
     /// of the supply's voltage.
-    fn step(&self, typed: &str) -> Result<String, String> {
+    fn step(&self, typed: &str, kind: RunSetDimensionKind) -> Result<String, String> {
         let Some((supply, percent)) = self.percentage(typed) else {
-            return Ok(self.policy.deck_spelling(typed));
+            return run_set::typed_step(typed, kind, self.policy, self.locale);
         };
         let amount = percent_of(typed, &percent)?;
         Ok(rounded(supply.volts()? * amount / 100.0))
     }
 
-    /// The values of an axis, listed or as the range `from:to:by`, as the run
-    /// set reads them.
-    pub fn written(&self, typed: &str) -> Result<String, String> {
-        if self.supply.is_none() || !typed.contains('%') {
-            return Ok(self.policy.deck_spelling(typed));
+    /// The values of an axis of `kind`, listed or as the range `from:to:by`,
+    /// as the run set reads them. A comma stands between two values of a
+    /// list, whatever the reader's decimal mark is.
+    pub fn written(&self, typed: &str, kind: RunSetDimensionKind) -> Result<String, String> {
+        // Names of sections are not numbers.
+        if kind == RunSetDimensionKind::ModelSection {
+            return Ok(typed.to_owned());
         }
         if let [from, to, by] = typed.split(':').collect::<Vec<_>>()[..] {
-            let (from, to) = (self.value(from)?, self.value(to)?);
-            return Ok(format!("{from}:{to}:{}", self.step(by)?));
+            let (from, to) = (self.value(from, kind)?, self.value(to, kind)?);
+            // So many points, or so many a decade, is a count and no step.
+            let by = if by.contains(['=', '/']) {
+                by.trim().to_owned()
+            } else {
+                self.step(by, kind)?
+            };
+            return Ok(format!("{from}:{to}:{by}"));
         }
         let values = typed
             .split(['\n', ',', ';', '\t'])
-            .map(|value| self.value(value))
+            .map(|value| self.value(value, kind))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(values.join(", "))
     }
@@ -255,14 +265,16 @@ impl ValuesDraft {
             let read = |typed: &str| {
                 let typed = typed.trim();
                 self.reading
-                    .value(typed)
+                    .value(typed, self.kind)
                     .unwrap_or_else(|_| typed.to_owned())
             };
             let spacing = match self.spacing {
                 Spacing::Linear => format!("n={}", self.points.trim()),
                 Spacing::Step => {
                     let step = self.step.trim();
-                    self.reading.step(step).unwrap_or_else(|_| step.to_owned())
+                    self.reading
+                        .step(step, self.kind)
+                        .unwrap_or_else(|_| step.to_owned())
                 }
                 Spacing::Log => format!("{}/dec", self.points.trim()),
             };
@@ -279,7 +291,7 @@ impl ValuesDraft {
 
     /// A row of the list as the run set reads it, or why it does not read.
     fn entry(&self, typed: &str) -> Result<String, String> {
-        let written = self.reading.value(typed.trim())?;
+        let written = self.reading.value(typed.trim(), self.kind)?;
         for value in written.split(", ").filter(|value| !value.is_empty()) {
             run_set::read_point(value, self.kind)?;
         }
@@ -292,8 +304,10 @@ impl ValuesDraft {
         if !self.range {
             return None;
         }
-        let step = (self.spacing == Spacing::Step).then(|| self.reading.step(&self.step));
-        [self.reading.value(&self.from), self.reading.value(&self.to)]
+        let step =
+            (self.spacing == Spacing::Step).then(|| self.reading.step(&self.step, self.kind));
+        [&self.from, &self.to]
+            .map(|end| self.reading.value(end, self.kind))
             .into_iter()
             .chain(step)
             .find_map(Result::err)
@@ -340,7 +354,7 @@ impl ValuesDraft {
     pub fn set_spacing(&mut self, spacing: Spacing) {
         if spacing == Spacing::Step && self.step.trim().is_empty() {
             let read = |typed: &str| {
-                let written = self.reading.value(typed).ok()?;
+                let written = self.reading.value(typed, self.kind).ok()?;
                 run_set::read_value(&written, self.kind).ok()
             };
             if let (Some(from), Some(to), Ok(points)) = (

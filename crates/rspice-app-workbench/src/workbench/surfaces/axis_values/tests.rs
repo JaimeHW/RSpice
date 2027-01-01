@@ -205,7 +205,7 @@ fn a_supply_takes_percentages_of_its_voltage() {
         }),
         ..Reading::default()
     };
-    let read = |typed: &str| supply(Some(3.3)).written(typed);
+    let read = |typed: &str| supply(Some(3.3)).written(typed, RunSetDimensionKind::Supply);
     for (typed, written) in [
         ("90%, 100%, 110%", "2.97, 3.3, 3.63"),
         ("\u{b1}10%", "2.97, 3.3, 3.63"),
@@ -218,11 +218,11 @@ fn a_supply_takes_percentages_of_its_voltage() {
     assert!(read("ten%").is_err());
     assert!(
         supply(None)
-            .written("90%")
+            .written("90%", RunSetDimensionKind::Supply)
             .is_err_and(|why| why.contains("VDD"))
     );
     assert_eq!(
-        Reading::default().written("1M, 1m"),
+        Reading::default().written("1M, 1m", RunSetDimensionKind::Parameter),
         Ok("1Meg, 1m".to_owned())
     );
 

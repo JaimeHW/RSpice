@@ -9,11 +9,13 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 use serde::{Deserialize, Serialize};
 
 use super::RunSetDimensionKind;
 use crate::design_variable_quantity::{
-    DesignVariableQuantity, NumberRefusal, quantity_written, read_number,
+    DesignVariableQuantity, NumberRefusal, quantity_written, read_number, typed_quantity,
+    typed_text,
 };
 
 /// How the values field is written, stated wherever its text does not read.
@@ -470,6 +472,67 @@ pub fn read_value(text: &str, kind: RunSetDimensionKind) -> Result<f64, String> 
             quantity_written(text).unwrap_or(DesignVariableQuantity::Dimensionless),
         )
         .map_err(|refusal| refused(text, &refusal)),
+    }
+}
+
+/// One value typed on an axis of `kind`, as the axis holds it: a number as a
+/// netlist spells it. A variable's, a source's or a part's keeps the unit it
+/// was typed with, which [`WrittenValues::disagreement`] holds to the
+/// quantity the axis sets. Text that is no number stays, for the axis to
+/// refuse.
+///
+/// # Errors
+///
+/// How to write a number that can be read in two ways, or that has the unit
+/// of another quantity.
+pub fn typed_value(
+    typed: &str,
+    kind: RunSetDimensionKind,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<String, String> {
+    match kind {
+        RunSetDimensionKind::ModelSection => Ok(typed.trim().to_owned()),
+        RunSetDimensionKind::Temperature => {
+            typed_quantity(typed, StatedUnit::of("\u{b0}C"), policy, locale)
+        }
+        RunSetDimensionKind::Supply => typed_quantity(typed, StatedUnit::of("V"), policy, locale),
+        RunSetDimensionKind::Parameter
+        | RunSetDimensionKind::Source
+        | RunSetDimensionKind::InstanceParameter => {
+            let quantity = quantity_written(typed);
+            let text = typed_text(
+                typed,
+                quantity.unwrap_or(DesignVariableQuantity::Dimensionless),
+                policy,
+                locale,
+            )?;
+            Ok(match quantity {
+                Some(quantity) if quantity_written(&text).is_none() => {
+                    format!("{text}{}", quantity.symbol())
+                }
+                _ => text,
+            })
+        }
+    }
+}
+
+/// The step typed for a range of an axis of `kind`, as [`typed_value`] writes
+/// a value of it. A step of five kelvins is one of five degrees Celsius.
+///
+/// # Errors
+///
+/// As [`typed_value`].
+pub fn typed_step(
+    typed: &str,
+    kind: RunSetDimensionKind,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<String, String> {
+    if kind == RunSetDimensionKind::Temperature {
+        typed_quantity(typed, StatedUnit::difference_in("\u{b0}C"), policy, locale)
+    } else {
+        typed_value(typed, kind, policy, locale)
     }
 }
 

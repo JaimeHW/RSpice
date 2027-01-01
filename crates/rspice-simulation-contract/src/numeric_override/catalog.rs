@@ -602,6 +602,24 @@ impl NumericOverrideOption {
         }
     }
 
+    /// The unit the option's value is in; empty for a ratio, a count or a
+    /// choice.
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::Vntol | Self::BypassAbstol | Self::LteAbstol => "V",
+            Self::Abstol => "A",
+            Self::Chgtol => "C",
+            Self::Gmin => "S",
+            Self::Rshunt => "\u{3a9}",
+            Self::MinTimestep
+            | Self::MaximumTimestep
+            | Self::StrobeInterval
+            | Self::OutputTimePoints => "s",
+            _ => "",
+        }
+    }
+
     /// The card this option's key rides on.
     #[must_use]
     pub fn package(self) -> OptionPackage {

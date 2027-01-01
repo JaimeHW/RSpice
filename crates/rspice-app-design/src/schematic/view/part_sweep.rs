@@ -24,6 +24,7 @@ use rspice_simulation_contract::run_set::{
     WrittenValues,
 };
 use rspice_vocabulary::hierarchy_path::InstancePath;
+use rspice_vocabulary::quantity::UiNumberLocale;
 use std::collections::HashMap;
 
 /// What Sweep value asks of the run set, for the simulate feature to make
@@ -44,10 +45,12 @@ impl Request for PartSweepRequest {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// How what is typed in the card is read: with the reader's own units.
-fn reading(model: &Model) -> Reading {
+/// How what is typed in the card is read: with the reader's own units and
+/// decimal mark.
+fn reading(model: &Model, locale: UiNumberLocale) -> Reading {
     Reading {
         policy: model.preferences.quantity_presentation_policy(),
+        locale,
         supply: None,
     }
 }
@@ -208,7 +211,7 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
         own,
         RunSetDimensionKind::InstanceParameter,
     )
-    .read_as(reading(state.model));
+    .read_as(reading(state.model, state.workbench.number_locale));
     state.design.interaction.text_entry = None;
     state.design.interaction.part_sweep = Some(PartSweepPopover {
         component: id,
@@ -370,7 +373,7 @@ pub(crate) fn show(
             own,
             RunSetDimensionKind::InstanceParameter,
         )
-        .read_as(reading(state.model));
+        .read_as(reading(state.model, state.workbench.number_locale));
         entry.caret = Some(0);
         return;
     }

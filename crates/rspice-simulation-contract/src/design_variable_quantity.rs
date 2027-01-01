@@ -1,6 +1,9 @@
 //! The quantity a design variable is labelled with, and the units a value
 //! of that label may be written with.
 
+use rspice_vocabulary::quantity::{
+    QuantityInputError, QuantityPresentationPolicy, StatedUnit, UiNumberLocale,
+};
 use serde::{Deserialize, Serialize};
 
 /// The physical quantity a design variable is labelled with. It is a label: a
@@ -52,6 +55,75 @@ impl DesignVariableQuantity {
             Self::Temperature => &["\u{b0}C"],
             Self::Dimensionless => &[],
         }
+    }
+
+    /// The unit a value of this label is in, by its symbol; empty for a
+    /// plain number.
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Resistance => "\u{3a9}",
+            Self::Capacitance => "F",
+            Self::Voltage => "V",
+            Self::Current => "A",
+            Self::Temperature => "\u{b0}C",
+            Self::Dimensionless => "",
+        }
+    }
+}
+
+/// `typed` as a variable labelled `quantity` holds it: a number as a netlist
+/// spells it, without its unit, and any other text as it stands. The unit
+/// may be another quantity's, since a label never refuses a number.
+///
+/// # Errors
+///
+/// How to write a number that can be read in two ways.
+pub fn typed_text(
+    typed: &str,
+    quantity: DesignVariableQuantity,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<String, String> {
+    let quantity = quantity_written(typed).unwrap_or(quantity);
+    let read = |unit| StatedUnit::of(unit).deck_text(typed, policy, locale);
+    match read(quantity.symbol()) {
+        Ok(text) => Ok(text),
+        Err(error) if error.asks_for_another_spelling() => Err(error.to_string()),
+        Err(_) => Ok(read("").unwrap_or_else(|_| typed.trim().to_owned())),
+    }
+}
+
+/// `typed` as a field that takes a number of `unit` alone holds it.
+///
+/// # Errors
+///
+/// How to write a number that can be read in two ways, or which units the
+/// field takes, where the number has another.
+pub fn typed_quantity(
+    typed: &str,
+    unit: StatedUnit<'_>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<String, String> {
+    match unit.deck_text(typed, policy, locale) {
+        Ok(text) => Ok(text),
+        Err(error)
+            if error.asks_for_another_spelling()
+                || matches!(
+                    error,
+                    QuantityInputError::UnexpectedUnit { .. }
+                        | QuantityInputError::MissingUnit { .. }
+                ) =>
+        {
+            let reason = error.to_string();
+            Err(if reason.ends_with('.') {
+                reason
+            } else {
+                format!("{reason}.")
+            })
+        }
+        Err(_) => Ok(typed.trim().to_owned()),
     }
 }
 

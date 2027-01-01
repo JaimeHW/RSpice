@@ -49,7 +49,8 @@ pub use validate::{
     validate_for_plan, validate_with_task_count,
 };
 pub use values::{
-    RangeSpacing, VALUES_SYNTAX, WrittenValues, read_point, read_sections, read_value,
+    RangeSpacing, VALUES_SYNTAX, WrittenValues, read_point, read_sections, read_value, typed_step,
+    typed_value,
 };
 
 pub use state_contracts::{

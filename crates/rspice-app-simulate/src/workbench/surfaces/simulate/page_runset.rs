@@ -704,8 +704,6 @@ pub(crate) fn sweep_part(
     name: &str,
     values: Option<&str>,
 ) -> Result<(), String> {
-    let policy = cx.model.preferences.quantity_presentation_policy();
-    let values = values.map(|typed| policy.deck_spelling(typed));
     commit_edit(cx, |edit| {
         let before = edit.state().clone();
         let held = before
@@ -713,7 +711,7 @@ pub(crate) fn sweep_part(
             .iter()
             .find(|dimension| dimension.target.instance_parameter() == Some((part, parameter)))
             .map(|dimension| dimension.id.clone());
-        let Some(text) = &values else {
+        let Some(text) = values else {
             let id = held.ok_or_else(|| format!("{name} is not swept."))?;
             let action = RunSetAction::RemoveDimension { id };
             edit.apply(action.clone())?;

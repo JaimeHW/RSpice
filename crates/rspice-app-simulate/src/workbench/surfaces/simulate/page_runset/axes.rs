@@ -17,6 +17,7 @@ use rspice_simulation_contract::run_set::{
     MonteCarloSample, RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind,
     RunSetError, RunSetState, RunSetTargets, RunSetValidation, WrittenValues,
 };
+use rspice_vocabulary::quantity::UiNumberLocale;
 
 use crate::product::ContentDigest;
 use crate::ui::tokens::Tokens;
@@ -1225,13 +1226,15 @@ pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
     });
 }
 
-/// How what is typed on the axis `id` is read: with the reader's units, and
-/// for a Supply row with percentages of its first source's voltage.
-fn reading(model: &Model, id: &str) -> Reading {
+/// How what is typed on the axis `id` is read: with the reader's units and
+/// decimal mark, and for a Supply row with percentages of its first source's
+/// voltage.
+fn reading(model: &Model, locale: UiNumberLocale, id: &str) -> Reading {
     let axis = model.sim_setup.run_set.dimension(id);
     let first = axis.and_then(|axis| axis.target.supply_sources().first());
     Reading {
         policy: model.preferences.quantity_presentation_policy(),
+        locale,
         supply: first.map(|name| Supply {
             volts: SupplyLevels::of(model).volts(name).map(f64::abs),
             name: name.clone(),
@@ -1261,7 +1264,7 @@ fn open_values(cx: &mut Cx<'_, SimulateFeature>, axis: &str) {
         Some(refused) => ValuesDraft::listing(&refused.text, dimension.kind()),
         None => ValuesDraft::of(Some(dimension.written()), "", dimension.kind()),
     }
-    .read_as(reading(cx.model, axis));
+    .read_as(reading(cx.model, cx.wb.number_locale, axis));
     page.values = Some(ValuesPopover {
         axis: axis.to_owned(),
         opened: draft.clone(),
@@ -1409,12 +1412,21 @@ pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Re
         return Ok(());
     }
     let text = cell.text.clone();
+    let locale = cx.wb.number_locale;
+    let kind = |axis: &str| state.dimension(axis).map(RunSetDimension::kind);
     let read = match &cell.place {
         Place::Axis {
             axis,
             field: Field::Values,
-        } => reading(cx.model, axis).written(&values_from_words(&text)),
-        Place::Corner { axis, .. } => reading(cx.model, axis).written(&text),
+        } => match kind(axis) {
+            Some(kind) => reading(cx.model, locale, axis).written(&values_from_words(&text), kind),
+            None => Ok(text),
+        },
+        // A corner holds one value.
+        Place::Corner { axis, .. } => match kind(axis) {
+            Some(kind) => reading(cx.model, locale, axis).value(&text, kind),
+            None => Ok(text),
+        },
         _ => Ok(text),
     };
     let text = match read {
