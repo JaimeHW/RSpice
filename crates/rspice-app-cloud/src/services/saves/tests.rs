@@ -444,7 +444,7 @@ fn a_deleted_project_is_not_made_again_by_itself() {
     assert_eq!(desk.versions(), Vec::<u32>::new());
     (desk.records()).change(&desk.file(), PROJECT, ADA, |record| record.version = None);
     assert_eq!(number(&desk.send()), 1);
-    assert_eq!(desk.cloud.files(PROJECT, 1).len(), 8);
+    assert_eq!(desk.cloud.files(PROJECT, 1).len(), 9);
 }
 
 /// A file that is larger than one upload travels in parts and arrives whole.
