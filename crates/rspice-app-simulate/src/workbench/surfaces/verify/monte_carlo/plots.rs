@@ -219,31 +219,52 @@ pub(super) fn paint_histogram(
         .filter(|bin| bins.counts[*bin] > 0)
 }
 
-/// Draw each trial against the normal quantile its rank stands at, over the
-/// line a normal population of the trials' mean and spread would follow: a
-/// straight run of dots reads as normal, a bend as a tail. Failing trials
-/// are dots in the failing tone.
-pub(super) fn paint_quantile(
-    ui: &mut Ui,
-    row: &Row,
-    model: &Distribution,
-    samples: &[(f64, bool)],
-    ground: Color32,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let inks = Inks::of(&t);
+/// One trial in a quantile plot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Ranked {
+    pub(super) value: f64,
+    pub(super) passing: bool,
+    /// The normal quantile its rank stands at.
+    pub(super) score: f64,
+}
+
+/// The trials of `samples` that `model` can place, the least value first,
+/// each with the normal quantile its rank stands at.
+pub(super) fn ranked(model: &Distribution, samples: &[(f64, bool)]) -> Vec<Ranked> {
     let mut placed = samples
         .iter()
         .filter_map(|(value, passing)| Some((model.at(*value)?, *value, *passing)))
         .collect::<Vec<_>>();
     placed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let count = placed.len();
-    let scores = (0..count)
-        .map(|rank| normal_quantile((rank as f64 + 0.5) / count as f64).unwrap_or(0.0))
-        .collect::<Vec<_>>();
-    let least = scores.first().copied().unwrap_or(-2.0).min(-2.0) - 0.3;
-    let most = scores.last().copied().unwrap_or(2.0).max(2.0) + 0.3;
+    let count = placed.len() as f64;
+    placed
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (_, value, passing))| Ranked {
+            value,
+            passing,
+            score: normal_quantile((rank as f64 + 0.5) / count).unwrap_or(0.0),
+        })
+        .collect()
+}
+
+/// Draw each of `trials` against the normal quantile its rank stands at,
+/// over the line a normal population of the trials' mean and spread would
+/// follow: a straight run of dots reads as normal, a bend as a tail. Failing
+/// trials are dots in the failing tone.
+pub(super) fn paint_quantile(
+    ui: &mut Ui,
+    row: &Row,
+    model: &Distribution,
+    trials: &[Ranked],
+    ground: Color32,
+) {
+    let t = Tokens::get(ui.ctx());
+    let c = t.color;
+    let inks = Inks::of(&t);
+    let count = trials.len();
+    let least = trials.first().map_or(-2.0, |first| first.score.min(-2.0)) - 0.3;
+    let most = trials.last().map_or(2.0, |last| last.score.max(2.0)) + 0.3;
     let mut y_axis = Axis::linear(least, most, "");
     y_axis.ticks = (least.ceil() as i32..=most.floor() as i32)
         .map(|score| {
@@ -255,7 +276,7 @@ pub(super) fn paint_quantile(
             (f64::from(score), words)
         })
         .collect();
-    let failing = placed.iter().filter(|(_, _, passing)| !passing).count();
+    let failing = trials.iter().filter(|trial| !trial.passing).count();
     let name = format!("{} quantile plot", row.name);
     let detail = format!(
         "{} trials against a normal population's quantiles, {} failing; limit {}",
@@ -268,8 +289,6 @@ pub(super) fn paint_quantile(
         .accessible_name(&name)
         .accessible_detail(&detail);
     let bins = &model.bins;
-    let dots = &placed;
-    let scores = &scores;
     spec.underlay = Some(Box::new(move |painter, mapper| {
         paint_limits(painter, mapper, model, inks);
         if bins.std_dev > 0.0 {
@@ -282,13 +301,18 @@ pub(super) fn paint_quantile(
             painter.line_segment(line, Stroke::new(1.2, c.text_dim));
         }
         paint_limit_rules(painter, mapper, model, inks);
-        for ((_, value, passing), score) in dots.iter().zip(scores) {
-            let ink = if *passing { c.text_dim } else { inks.limit };
-            painter.circle_filled(pos2(mapper.x(*value), mapper.y(*score)), DOT_RADIUS, ink);
+        for trial in trials {
+            let ink = if trial.passing {
+                c.text_dim
+            } else {
+                inks.limit
+            };
+            let at = pos2(mapper.x(trial.value), mapper.y(trial.score));
+            painter.circle_filled(at, DOT_RADIUS, ink);
         }
     }));
     let readout = |value: f64| {
-        let below = placed.iter().filter(|(_, at, _)| *at <= value).count();
+        let below = trials.partition_point(|trial| trial.value <= value);
         vec![
             (row.name.clone(), format_value(value, &row.unit)),
             ("At or below".to_owned(), format!("{below} of {count}")),

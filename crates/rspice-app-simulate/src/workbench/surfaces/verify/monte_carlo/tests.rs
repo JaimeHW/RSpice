@@ -1231,10 +1231,12 @@ fn a_ranges_bounds_fail_outward() {
     );
 }
 
-/// Ten thousand trials of twenty specifications: a frame of either view
-/// stays inside a frame's budget, the sheet read once per revision. Alone in
-/// a debug build a frame takes a few milliseconds; the bound leaves room for
-/// a loaded machine and still fails a frame that walks every trial again.
+/// Ten thousand trials of twenty specifications, half of them failing the
+/// second: a frame of either view, and of the inspector of a specification
+/// few or many trials fail, stays inside a frame's budget, the sheet read
+/// once per revision. Alone in a debug build a frame takes a few
+/// milliseconds; the bound leaves room for a loaded machine and still fails
+/// a frame that walks every trial again.
 #[test]
 fn a_large_campaign_draws_inside_a_frame() {
     let names = (0..20)
@@ -1255,7 +1257,14 @@ fn a_large_campaign_draws_inside_a_frame() {
     let limits = names
         .iter()
         .enumerate()
-        .map(|(index, name)| limit(name, None, Some(1.995 + index as f64), "V"))
+        .map(|(index, name)| {
+            let most = if index == 1 {
+                2.5
+            } else {
+                1.995 + index as f64
+            };
+            limit(name, None, Some(most), "V")
+        })
         .collect();
     let ctx = context();
     let mut harness = seeded(vec![(None, trials)], limits);
@@ -1274,31 +1283,35 @@ fn a_large_campaign_draws_inside_a_frame() {
         );
     }
 
-    // The inspector of one of them: its trends, the specifications that
-    // move with it and its normality are worked out once, then only drawn.
-    harness.state.verification.monte_carlo_chosen = Some(MonteCarloChoice::Specification {
-        measurement: "spec0".to_owned(),
-        point: None,
-    });
+    // The inspector of two of them: its trends, the specifications that move
+    // with it, its normality and the widths of its failing trials are worked
+    // out once, then only drawn, and a failing trial's line only in view.
     let inspector = |harness: &mut FeatureHarness<SimulateFeature>| {
         let _ = page_pass(&ctx, page_input(Vec::new()), |ui| {
             inspect::show(ui, &mut harness.cx());
         });
     };
-    let start = rspice_app_state::time_compat::Instant::now();
-    inspector(&mut harness);
-    let first = start.elapsed().as_secs_f64() * 1000.0;
-    inspector(&mut harness);
-    let frames = 10;
-    let start = rspice_app_state::time_compat::Instant::now();
-    for _ in 0..frames {
+    for chosen in ["spec0", "spec1"] {
+        harness.state.verification.monte_carlo_chosen = Some(MonteCarloChoice::Specification {
+            measurement: chosen.to_owned(),
+            point: None,
+        });
+        let start = rspice_app_state::time_compat::Instant::now();
         inspector(&mut harness);
+        let first = start.elapsed().as_secs_f64() * 1000.0;
+        inspector(&mut harness);
+        let frames = 10;
+        let start = rspice_app_state::time_compat::Instant::now();
+        for _ in 0..frames {
+            inspector(&mut harness);
+        }
+        let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
+        assert!(
+            each < 40.0,
+            "the inspector of {chosen} took {each:.2} ms a frame over 10000 trials, {first:.2} \
+             ms the first"
+        );
     }
-    let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
-    assert!(
-        each < 40.0,
-        "the inspector took {each:.2} ms a frame over 10000 trials, {first:.2} ms the first"
-    );
 }
 
 /// Close to `want` within a part in a billion.

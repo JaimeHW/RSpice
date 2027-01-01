@@ -211,17 +211,20 @@ fn widths(
     view: &TrialSheet<'_>,
     (shown, statistics_cells): (&[Statistic], &[Vec<Cell>]),
     key: u64,
+) -> std::sync::Arc<Vec<f32>> {
+    kept(ui.ctx(), "trials widths", key, || {
+        measured_widths(ui, view, (shown, statistics_cells))
+    })
+}
+
+/// [`widths`], measured.
+fn measured_widths(
+    ui: &Ui,
+    view: &TrialSheet<'_>,
+    (shown, statistics_cells): (&[Statistic], &[Vec<Cell>]),
 ) -> Vec<f32> {
-    let id = egui::Id::new(("verify.monte_carlo.trials.widths", key));
-    if let Some(kept) = ui
-        .ctx()
-        .data(|data| data.get_temp::<std::sync::Arc<Vec<f32>>>(id))
-    {
-        return (*kept).clone();
-    }
     let wash = egui::Color32::TRANSPARENT;
-    let measured = view
-        .columns
+    view.columns
         .iter()
         .enumerate()
         .map(|(index, row)| {
@@ -250,10 +253,7 @@ fn widths(
             )
             .max(SPECIFICATION_LEAST_W)
         })
-        .collect::<Vec<_>>();
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(id, std::sync::Arc::new(measured.clone())));
-    measured
+        .collect()
 }
 
 /// What the reader did in the Trials view.
@@ -321,7 +321,7 @@ pub(in super::super) fn trials_view(
         Column::words("", MARK_COLUMN_W).unsortable(),
         Column::words("Trial", trial_w),
     ];
-    columns.extend(view.columns.iter().zip(&widths).map(|(row, width)| {
+    columns.extend(view.columns.iter().zip(widths.iter()).map(|(row, width)| {
         let row = &view.sheet.rows[*row];
         let column = Column::number(&row.name, *width);
         match limit_text(row) {

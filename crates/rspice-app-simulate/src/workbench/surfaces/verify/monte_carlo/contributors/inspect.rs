@@ -219,24 +219,11 @@ fn pairs(
     (specification, log): (usize, bool),
     index: usize,
 ) -> Arc<Vec<(f64, f64, bool)>> {
-    let id = egui::Id::new((
-        "verify.monte_carlo.contributors.pairs",
-        shown.inputs.set,
-        shown.inputs.stamp,
-        specification,
-        index,
-        log,
-    ));
-    if let Some(kept) = ui
-        .ctx()
-        .data(|data| data.get_temp::<Arc<Vec<(f64, f64, bool)>>>(id))
-    {
-        return kept;
-    }
-    let made = Arc::new(drawn_pairs((sheet, shown), (specification, log), index));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
-    made
+    let fit = (shown.inputs.set, shown.inputs.stamp);
+    let basis = (fit, specification, index, log);
+    kept(ui.ctx(), "contributors pairs", basis, || {
+        drawn_pairs((sheet, shown), (specification, log), index)
+    })
 }
 
 /// [`pairs`], worked out.

@@ -8,13 +8,15 @@
 //! with its margin, and the seed that reproduces it. With nothing chosen,
 //! the campaign.
 
+use std::sync::Arc;
+
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 use rspice_results::number_format::grouped_count;
 use rspice_results::verification::{Row, Sheet, Trial};
 use rspice_simulation::monte_carlo::auto_stop::YieldKnown;
 use rspice_simulation_contract::run_set::MonteCarloSample;
 
-use rspice_results::population_statistics::ppcc_normality;
+use rspice_results::population_statistics::{NormalityTest, ppcc_normality};
 
 use super::super::super::super::state::{
     MonteCarloPartner, MonteCarloPick, MonteCarloPicture, MonteCarloTrend,
@@ -23,10 +25,10 @@ use super::explore::{
     Partner, bar_trials, fitted_line, marked_value, mean_trend, moves_with, pairs, spread_trend,
     yield_known_since, yield_trend,
 };
-use super::model::{Campaign, Digest, log_statistics, mean_to_limit};
+use super::model::{Campaign, Digest, LogStatistics, log_statistics, mean_to_limit};
 use super::plots::{
     ScatterSpec, Swatch, TrendSpec, fit_words, legend, paint_histogram, paint_quantile,
-    paint_scatter, paint_trend,
+    paint_scatter, paint_trend, ranked,
 };
 use super::spark::Inks;
 use super::*;
@@ -398,23 +400,53 @@ pub(super) fn plot_room(ui: &mut Ui) -> Ui {
     ui.new_child(UiBuilder::new().max_rect(room.shrink2(vec2(0.0, 6.0))))
 }
 
-/// `make`'s answer kept in `ui`'s memory under `key` while the sheet's
-/// digest stands, so a specification of ten thousand trials is worked out
-/// once, not every frame.
-fn kept<T: Clone + Send + Sync + 'static>(
-    ui: &Ui,
-    digest: &Digest,
-    key: impl std::hash::Hash + std::fmt::Debug,
-    make: impl FnOnce() -> T,
-) -> T {
-    let id = egui::Id::new(("verify.monte_carlo.kept", digest.stamp, key));
-    if let Some(kept) = ui.ctx().data(|data| data.get_temp::<std::sync::Arc<T>>(id)) {
-        return (*kept).clone();
+/// What the Statistics and Normality rows state of one specification's
+/// values beyond the sheet's own statistics.
+#[derive(Debug)]
+struct Shape {
+    /// The values by their logarithms, where those are what is drawn.
+    logs: Option<LogStatistics>,
+    /// Filliben's test, on the logarithms where those are drawn, and how
+    /// many values it read.
+    normality: Option<(NormalityTest, usize)>,
+}
+
+impl Shape {
+    fn of(row: &Row, samples: &[(f64, bool)], log: bool) -> Self {
+        let values = samples.iter().map(|(value, _)| *value).collect::<Vec<_>>();
+        let read = values
+            .iter()
+            .filter(|value| !log || **value > 0.0)
+            .map(|value| if log { value.log10() } else { *value })
+            .collect::<Vec<_>>();
+        Self {
+            logs: log.then(|| log_statistics(row, &values)).flatten(),
+            normality: ppcc_normality(&read).map(|test| (test, read.len())),
+        }
     }
-    let made = make();
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(id, std::sync::Arc::new(made.clone())));
-    made
+}
+
+/// The trials of two specifications as their scatter draws them.
+#[derive(Debug)]
+struct Scattered {
+    drawn: Vec<(f64, f64, bool)>,
+    fit: Option<(f64, f64)>,
+    /// The mean of each specification.
+    middle: (f64, f64),
+}
+
+impl Scattered {
+    fn of(drawn: Vec<(f64, f64, bool)>) -> Self {
+        let count = drawn.len().max(1) as f64;
+        Self {
+            fit: fitted_line(&drawn),
+            middle: (
+                drawn.iter().map(|(y, _, _)| y).sum::<f64>() / count,
+                drawn.iter().map(|(_, x, _)| x).sum::<f64>() / count,
+            ),
+            drawn,
+        }
+    }
 }
 
 /// A correlation as a list states it: signed, to two places, `+0.82`.
@@ -448,8 +480,11 @@ fn specification(
         .iter()
         .position(|campaign| campaign.rows.contains(&index));
     let campaign = campaign_at.map(|at| &digest.campaigns[at]);
-    let partners = campaign.map_or_else(Vec::new, |campaign| {
-        kept(ui, digest, ("partners", index, point), || {
+    // What is worked out of every trial is kept while the same specification
+    // of the same sheet is chosen.
+    let chosen_row = (digest.revision, index, point);
+    let partners = campaign.map_or_else(Arc::default, |campaign| {
+        kept(ui.ctx(), "partners", chosen_row, || {
             moves_with((sheet, digest), campaign, point, index)
         })
     });
@@ -484,7 +519,6 @@ fn specification(
     ) {
         asked.picture = Some(PICTURES[at].0);
     }
-    let samples = shown.samples();
     let ground = c.bg_panel;
     match (
         digest
@@ -499,15 +533,19 @@ fn specification(
                     y: (row, digest.log(index)),
                     x: (other, digest.log(partner.row)),
                 };
-                let drawn = pairs((sheet, digest), campaign, point, (index, partner.row));
-                let fit = fitted_line(&drawn);
-                let count = drawn.len().max(1) as f64;
-                let middle = (
-                    drawn.iter().map(|(y, _, _)| y).sum::<f64>() / count,
-                    drawn.iter().map(|(_, x, _)| x).sum::<f64>() / count,
-                );
-                paint_scatter(&mut plot_room(ui), spec, &drawn, fit, ground);
-                let words = fit_words(spec, partner.r, fit.map(|(slope, _)| slope), middle);
+                let pair = (chosen_row, partner.row);
+                let trials = kept(ui.ctx(), "scattered trials", pair, || {
+                    Scattered::of(pairs(
+                        (sheet, digest),
+                        campaign,
+                        point,
+                        (index, partner.row),
+                    ))
+                });
+                let fit = trials.fit;
+                paint_scatter(&mut plot_room(ui), spec, &trials.drawn, fit, ground);
+                let slope = fit.map(|(slope, _)| slope);
+                let words = fit_words(spec, partner.r, slope, trials.middle);
                 legend(
                     ui,
                     &[
@@ -519,7 +557,10 @@ fn specification(
             }
         }
         (Some(distribution), MonteCarloPicture::Quantile) => {
-            paint_quantile(&mut plot_room(ui), row, distribution, &samples, ground);
+            let trials = kept(ui.ctx(), "ranked trials", chosen_row, || {
+                ranked(distribution, &shown.samples())
+            });
+            paint_quantile(&mut plot_room(ui), row, distribution, &trials, ground);
             legend(
                 ui,
                 &[
@@ -607,8 +648,10 @@ fn specification(
                 }
             }
         };
-        let values = samples.iter().map(|(value, _)| *value).collect::<Vec<_>>();
-        match log.then(|| log_statistics(row, &values)).flatten() {
+        let shape = kept(ui.ctx(), "shape", chosen_row, || {
+            Shape::of(row, &shown.samples(), log)
+        });
+        match &shape.logs {
             Some(logs) => {
                 let _ = property_row(
                     ui,
@@ -634,16 +677,7 @@ fn specification(
         if let Some(kurtosis) = stats.kurtosis {
             let _ = property_row(ui, "Excess kurtosis", &figure(kurtosis));
         }
-        // Filliben's test, on the logarithms where those are drawn.
-        let tested = kept(ui, digest, ("normality", index, point), || {
-            let read = values
-                .iter()
-                .filter(|value| !log || **value > 0.0)
-                .map(|value| if log { value.log10() } else { *value })
-                .collect::<Vec<_>>();
-            ppcc_normality(&read).map(|test| (test, read.len()))
-        });
-        if let Some((test, count)) = tested {
+        if let Some((test, count)) = shape.normality {
             let shape = if log { "log-normal" } else { "normal" };
             let verdict = match (test.normal(), log) {
                 (true, false) => "Normal".to_owned(),
@@ -689,16 +723,14 @@ fn specification(
     // The other specifications that move with it.
     if !partners.is_empty() {
         section_header_words(ui, "Moves with", Some("Correlation"));
-        let lines = partners
-            .iter()
-            .map(|other| {
-                [
-                    vec![TextRun::Value(sheet.rows[other.row].name.clone())],
-                    Vec::new(),
-                    vec![TextRun::Value(signed_r(other.r))],
-                ]
-            })
-            .collect::<Vec<_>>();
+        let line = |line: usize| {
+            let other = &partners[line];
+            [
+                vec![TextRun::Value(sheet.rows[other.row].name.clone())],
+                Vec::new(),
+                vec![TextRun::Value(signed_r(other.r))],
+            ]
+        };
         let hints = partners
             .iter()
             .map(|other: &Partner| match other.trials {
@@ -715,10 +747,11 @@ fn specification(
                 .position(|other| other.row == partner.row)
                 .filter(|_| picture == MonteCarloPicture::Scatter)
         });
+        let widths = fact_widths(ui, (0..partners.len()).map(line));
         if let Some(line) = fact_list_marked(
             ui,
-            "verify.monte_carlo.moves_with",
-            &lines,
+            ("verify.monte_carlo.moves_with", widths),
+            (partners.len(), &line),
             (&[], selected, &hints),
         ) {
             asked.partner = Some(MonteCarloPartner {
@@ -728,32 +761,28 @@ fn specification(
         }
     }
 
-    // The trials that fail it, each choosing itself when pressed.
-    let failing = shown.failing();
+    // The trials that fail it, each choosing itself when pressed. There may
+    // be thousands: their widths are measured once, and a line is made once
+    // it is in view.
+    let failing = digest
+        .facts(index, point)
+        .map_or(&[][..], |facts| facts.failing.as_slice());
     if !failing.is_empty() {
         section_header(ui, "Failing trials", Some(&failing.len().to_string()));
-        let lines = failing
-            .iter()
-            .map(|position| {
-                let trial = &shown.statistics.trials[*position];
-                let name = TextRun::Value(trial_title(trial));
-                match trial.value {
-                    Some(value) => [
-                        vec![name],
-                        reading(value, unit),
-                        row.signed_margin(value).map_or_else(Vec::new, |margin| {
-                            reading_runs(&difference_text(margin, value, unit), unit)
-                        }),
-                    ],
-                    None => [
-                        vec![name],
-                        vec![TextRun::Value("No value".to_owned())],
-                        Vec::new(),
-                    ],
-                }
-            })
-            .collect::<Vec<_>>();
-        if let Some(line) = fact_list(ui, "verify.monte_carlo.failing", &lines, &[1]) {
+        let line = |line: usize| {
+            let trial = &shown.statistics.trials[failing[line]];
+            judged_line(trial_title(trial), row, trial.value)
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let widths = *kept(ui.ctx(), "failing trials", (chosen_row, scale), || {
+            fact_widths(ui, (0..failing.len()).map(line))
+        });
+        if let Some(line) = fact_list(
+            ui,
+            ("verify.monte_carlo.failing", widths),
+            (failing.len(), &line),
+            &[1],
+        ) {
             let trial = &shown.statistics.trials[failing[line]];
             asked.choose = Some(MonteCarloChoice::Trial {
                 analysis: trial.analysis,
@@ -823,12 +852,12 @@ fn against_trial_count(
         rspice_results::specification::MonteCarloSpecificationGate::NotGated => None,
     };
     let unit = row.unit.as_str();
-    let (points, known) = kept(
-        ui,
-        digest,
+    let followed = kept(
+        ui.ctx(),
+        "trend",
         (
-            "trend",
-            (index, point, trend),
+            (digest.revision, index, point),
+            trend,
             (confidence.to_bits(), target.map(f64::to_bits)),
         ),
         || match trend {
@@ -842,6 +871,7 @@ fn against_trial_count(
             MonteCarloTrend::StdDev => (spread_trend(&shown, confidence), None),
         },
     );
+    let (points, known) = &*followed;
     let Some(last) = points.last().copied() else {
         rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, "Too few trials gave a value");
         return;
@@ -859,7 +889,7 @@ fn against_trial_count(
             unit: shown_unit,
             target: dashed,
         },
-        &points,
+        points,
         ground,
     );
     let level = format!("{}\u{a0}%", figure_trimmed(confidence));
@@ -870,13 +900,13 @@ fn against_trial_count(
                 Some((YieldKnown::Above, after)) => {
                     format!(
                         "The yield is known to be above {percent} after {} trials.",
-                        grouped_count(after)
+                        grouped_count(*after)
                     )
                 }
                 Some((YieldKnown::Below, after)) => {
                     format!(
                         "The yield is known to be below {percent} after {} trials.",
-                        grouped_count(after)
+                        grouped_count(*after)
                     )
                 }
                 None => "Not known yet: run more trials.".to_owned(),
@@ -923,30 +953,58 @@ fn figure_trimmed(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// A list of facts three columns wide, read as property rows read: a name
-/// in the muted tone, a value where the property rows above set theirs, and
-/// a figure at the right edge; the values in `failing` columns in the
-/// failing tone. Returns the line the reader pressed.
+/// One line of a list of facts: a name, a value and a figure.
+type FactLine = [Vec<TextRun>; 3];
+
+/// A value `row` judged, on the line of `name`: the value and its margin, or
+/// that there is none.
+fn judged_line(name: String, row: &Row, value: Option<f64>) -> FactLine {
+    let unit = row.unit.as_str();
+    let (value, margin) = match value {
+        Some(value) => (
+            reading(value, unit),
+            row.signed_margin(value).map_or_else(Vec::new, |margin| {
+                reading_runs(&difference_text(margin, value, unit), unit)
+            }),
+        ),
+        None => (vec![TextRun::Value("No value".to_owned())], Vec::new()),
+    };
+    [vec![TextRun::Value(name)], value, margin]
+}
+
+/// How wide the values and the figures of `lines` stand.
+fn fact_widths(ui: &Ui, lines: impl Iterator<Item = FactLine>) -> [f32; 2] {
+    let (values, figures): (Vec<Cell>, Vec<Cell>) = lines
+        .map(|[_, value, figure]| (Cell::runs(value), Cell::runs(figure)))
+        .unzip();
+    [values, figures].map(|cells| fitted_plain_width(ui, &longest_spellings(cells)))
+}
+
+/// A list of `count` facts three columns wide, read as property rows read: a
+/// name in the muted tone, a value where the property rows above set theirs,
+/// and a figure at the right edge; the values in `failing` columns in the
+/// failing tone. Only the lines in view are asked of `line_at`; `widths` are
+/// their [`fact_widths`]. Returns the line the reader pressed.
 fn fact_list(
     ui: &mut Ui,
-    id: &'static str,
-    lines: &[[Vec<TextRun>; 3]],
+    (id, widths): (&'static str, [f32; 2]),
+    (count, line_at): (usize, &dyn Fn(usize) -> FactLine),
     failing: &[usize],
 ) -> Option<usize> {
-    fact_list_marked(ui, id, lines, (failing, None, &[]))
+    fact_list_marked(ui, (id, widths), (count, line_at), (failing, None, &[]))
 }
 
 /// A [`fact_list`] with its `selected` line in the selection's wash, and a
 /// hover note for each line that has one in `hints`.
 fn fact_list_marked(
     ui: &mut Ui,
-    id: &'static str,
-    lines: &[[Vec<TextRun>; 3]],
+    (id, [value_w, figure_w]): (&'static str, [f32; 2]),
+    (count, line_at): (usize, &dyn Fn(usize) -> FactLine),
     (failing, selected, hints): (&[usize], Option<usize>, &[String]),
 ) -> Option<usize> {
     let cells = |line: usize| {
-        lines[line]
-            .iter()
+        line_at(line)
+            .into_iter()
             .enumerate()
             .map(|(column, runs)| {
                 let runs = if column == 0 {
@@ -954,7 +1012,7 @@ fn fact_list_marked(
                         .map(|run| TextRun::Muted(run.text().to_owned()))
                         .collect()
                 } else {
-                    runs.clone()
+                    runs
                 };
                 let cell = if runs.is_empty() {
                     Cell::empty()
@@ -973,9 +1031,6 @@ fn fact_list_marked(
             })
             .collect::<Vec<_>>()
     };
-    let rows = (0..lines.len()).map(cells).collect::<Vec<_>>();
-    let fitted =
-        |column: usize| fitted_plain_width(ui, rows.iter().filter_map(|row| row.get(column)));
     let edge = crate::ui::widgets::table::TABLE_EDGE_INSET - crate::ui::widgets::table::CELL_PAD;
     // The names take the property rows' label column, a longer one cut short
     // as a long label is, so the values start where the rows above start
@@ -987,8 +1042,8 @@ fn fact_list_marked(
     let names = reach + value_left - crate::ui::widgets::table::CELL_PAD;
     let columns = [
         Column::words("Name", names),
-        Column::name("Value", fitted(1)),
-        Column::number("Margin", fitted(2) + edge),
+        Column::name("Value", value_w),
+        Column::number("Margin", figure_w + edge),
     ];
     // The selection is drawn from the reader's choice each frame, never
     // kept by the list.
@@ -996,11 +1051,11 @@ fn fact_list_marked(
     if let Some(line) = selected {
         state.select(line, None);
     }
-    DataTable::new(id, &columns, lines.len())
+    DataTable::new(id, &columns, count)
         .list()
         .plain_rows()
         .state(&mut state)
-        .show(ui, |line| rows[line].clone())
+        .show(ui, cells)
         .clicked
 }
 
@@ -1100,33 +1155,18 @@ fn chosen_trial(
             continue;
         }
         section_header_words(ui, title, Some("Margin"));
-        let lines = shown
-            .iter()
-            .map(|(_, row, judged)| {
-                let name = TextRun::Value(row.name.clone());
-                match judged.value {
-                    Some(value) => [
-                        vec![name],
-                        reading(value, &row.unit),
-                        row.signed_margin(value).map_or_else(Vec::new, |margin| {
-                            reading_runs(&difference_text(margin, value, &row.unit), &row.unit)
-                        }),
-                    ],
-                    None => [
-                        vec![name],
-                        vec![TextRun::Value("No value".to_owned())],
-                        Vec::new(),
-                    ],
-                }
-            })
-            .collect::<Vec<_>>();
+        let line = |line: usize| {
+            let (_, row, judged) = shown[line];
+            judged_line(row.name.clone(), row, judged.value)
+        };
+        let widths = fact_widths(ui, (0..shown.len()).map(line));
         let failing = if passing { Vec::new() } else { vec![1] };
         let id = if passing {
             "verify.monte_carlo.trial.passing"
         } else {
             "verify.monte_carlo.trial.failing"
         };
-        if let Some(line) = fact_list(ui, id, &lines, &failing) {
+        if let Some(line) = fact_list(ui, (id, widths), (shown.len(), &line), &failing) {
             asked.choose = Some(MonteCarloChoice::Specification {
                 measurement: shown[line].1.measurement.clone(),
                 point: point.filter(|_| several_points),

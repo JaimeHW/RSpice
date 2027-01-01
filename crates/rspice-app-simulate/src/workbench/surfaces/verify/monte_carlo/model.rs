@@ -174,9 +174,9 @@ pub(crate) struct Facts {
 /// revision of the sheet, so a frame over ten thousand trials only draws.
 #[derive(Debug)]
 pub(crate) struct Digest {
-    /// What the sheet stated when this digest was worked out; answers kept
-    /// beside the digest are kept under it.
-    pub(crate) stamp: u64,
+    /// The revision of the sheet it was worked out of, which no other sheet
+    /// has: what else is worked out of the sheet is kept under it.
+    pub(crate) revision: u64,
     pub(crate) campaigns: Vec<Campaign>,
     /// How many trials left a specification without a value.
     pub(crate) unfinished: usize,
@@ -238,7 +238,7 @@ impl Digest {
             }
         }
         Self {
-            stamp: 0,
+            revision: 0,
             identical: !campaigns.is_empty() && campaigns.iter().all(|campaign| campaign.identical),
             drew: false,
             campaigns,
@@ -271,52 +271,26 @@ impl Digest {
     }
 }
 
-/// The digest of the sheet at `revision`, judged of `run`, kept in `ctx`'s
-/// memory while the sheet stays the same. The revision is its model's own count, which
-/// another project's sheet can share, so the key also reads what each row
-/// states: a digest is never another sheet's.
+/// The digest of the sheet at `revision`, judged of `run`, kept while the
+/// sheet stays the same.
 pub(crate) fn digest(
     ctx: &egui::Context,
     (sheet, revision): (&Sheet, u64),
     run: Option<&crate::state::SimulationRun>,
 ) -> Arc<Digest> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (revision, sheet.rows.len(), sheet.points.len()).hash(&mut hasher);
-    for row in &sheet.rows {
-        row.measurement.hash(&mut hasher);
-        if let Some(statistics) = &row.statistics {
-            statistics.trials.len().hash(&mut hasher);
-            statistics
-                .yield_count
-                .map(|count| (count.passing, count.total))
-                .hash(&mut hasher);
-            let shape = &statistics.distribution;
-            [shape.mean, shape.std_dev, shape.min, shape.max]
-                .map(f64::to_bits)
-                .hash(&mut hasher);
-        }
-    }
-    let key = hasher.finish();
-    let id = egui::Id::new("verify.monte_carlo.digest");
-    if let Some((kept, digest)) = ctx.data(|data| data.get_temp::<(u64, Arc<Digest>)>(id))
-        && kept == key
-    {
-        return digest;
-    }
-    let mut digest = Digest {
-        stamp: key,
-        ..Digest::of(sheet)
-    };
-    digest.drew = digest.identical
-        && run.is_some_and(|run| {
-            run.analyses
-                .iter()
-                .any(|analysis| analysis.monte_carlo_draws.is_some())
-        });
-    let digest = Arc::new(digest);
-    ctx.data_mut(|data| data.insert_temp(id, (key, Arc::clone(&digest))));
-    digest
+    kept(ctx, "monte carlo facts", revision, || {
+        let mut digest = Digest {
+            revision,
+            ..Digest::of(sheet)
+        };
+        digest.drew = digest.identical
+            && run.is_some_and(|run| {
+                run.analyses
+                    .iter()
+                    .any(|analysis| analysis.monte_carlo_draws.is_some())
+            });
+        digest
+    })
 }
 
 /// A campaign as a band or a picker names it: the analyses that ran its

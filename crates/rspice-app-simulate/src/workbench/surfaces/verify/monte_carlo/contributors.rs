@@ -860,26 +860,16 @@ pub(super) fn contributors_view(
 }
 
 /// The inputs of the trials of campaign `index` at `point`, gathered once a
-/// run and revision of the sheet.
+/// revision of the sheet.
 fn inputs(
     ctx: &egui::Context,
     run: &crate::state::SimulationRun,
     (sheet, revision): (&Sheet, u64),
     (index, campaign, point): (usize, &Campaign, Option<usize>),
 ) -> Arc<Inputs> {
-    let id = egui::Id::new((
-        "verify.monte_carlo.contributors.inputs",
-        run.id,
-        revision,
-        index,
-        point,
-    ));
-    if let Some(kept) = ctx.data(|data| data.get_temp::<Arc<Inputs>>(id)) {
-        return kept;
-    }
-    let gathered = Arc::new(Inputs::of(&run.analyses, sheet, campaign, point));
-    ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&gathered)));
-    gathered
+    kept(ctx, "contributors inputs", (revision, index, point), || {
+        Inputs::of(&run.analyses, sheet, campaign, point)
+    })
 }
 
 /// The line the view shows while the fit is worked out: what is being
@@ -925,15 +915,14 @@ fn progress_line(ui: &mut Ui, inputs: &Inputs, done: Option<f32>) {
 /// The Varied parameter column's width: room for every line it could show,
 /// measured once a fit.
 fn name_width(ui: &Ui, shown: &Shown) -> f32 {
-    let id = egui::Id::new((
-        "verify.monte_carlo.contributors.name_width",
-        shown.inputs.set,
-        shown.inputs.stamp,
-    ));
-    if let Some(width) = ui.ctx().data(|data| data.get_temp::<f32>(id)) {
-        return width;
-    }
-    let found = &shown.found;
+    let fit = (shown.inputs.set, shown.inputs.stamp);
+    *kept(ui.ctx(), "contributors name width", fit, || {
+        measured_name_width(ui, &shown.found)
+    })
+}
+
+/// [`name_width`], measured.
+fn measured_name_width(ui: &Ui, found: &TrialContributions) -> f32 {
     let every = found
         .quantities
         .iter()
@@ -968,9 +957,7 @@ fn name_width(ui: &Ui, shown: &Shown) -> f32 {
         .map(|line| line.name_cell(found))
         .collect::<Vec<_>>();
     // The first column's words start on the table's inset, not a cell's pad.
-    let width = fitted_standard_width(ui, "Varied parameter", &cells) + TABLE_EDGE_INSET - CELL_PAD;
-    ui.ctx().data_mut(|data| data.insert_temp(id, width));
-    width
+    fitted_standard_width(ui, "Varied parameter", &cells) + TABLE_EDGE_INSET - CELL_PAD
 }
 
 /// Draw the table of `shown` against specification `specification`.
