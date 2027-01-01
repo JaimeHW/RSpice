@@ -22,11 +22,11 @@ use super::{Account, Ask, AskedFor, Facts, Known};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{LineHeights, RowKey, TableState};
-use crate::ui::widgets::{Dialog, DialogChoice};
+use crate::ui::widgets::{Dialog, DialogChoice, FormRows};
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::cloud::commands::CloudCommand;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::window_parts::{sentence, small};
+use crate::workbench::window_parts::{BAR_HEIGHT, faint, parted_bar, sentence, small};
 
 /// Which of the windows are open.
 #[derive(Debug, Clone, Default)]
@@ -264,6 +264,20 @@ fn selected(table: &mut TableState, keys: &[RowKey]) -> Option<usize> {
         table.select(0, keys.first().cloned());
     }
     kept.or((!keys.is_empty()).then_some(0))
+}
+
+/// The storage of the account as a bar with `said` close under it: what is
+/// taken by other things, then what the project takes, in bytes of `limit`.
+fn storage_row(rows: &mut FormRows<'_>, [others, project]: [u64; 2], limit: u64, said: &str) {
+    let share = |bytes: u64| (bytes as f64 / limit.max(1) as f64) as f32;
+    rows.content("Storage", |ui, _| {
+        // The bar is level with its label.
+        let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+        ui.add_space((height - BAR_HEIGHT) * 0.5);
+        parted_bar(ui, share(others), share(project));
+        ui.add_space(6.0);
+        ui.add(faint(ui, said).wrap());
+    });
 }
 
 /// How tall a table of `rows` rows is that leaves `below` for what stands

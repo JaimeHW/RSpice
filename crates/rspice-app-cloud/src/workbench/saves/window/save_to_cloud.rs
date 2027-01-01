@@ -5,13 +5,11 @@ use rspice_cloud_client::contract::MAX_PROJECT_NAME;
 
 use super::super::facts::few;
 use super::super::{Account, Ask, EachSave, Elsewhere, Facts, OtherFiles, Sizes};
-use super::Desk;
+use super::{Desk, storage_row};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows};
 use crate::workbench::cloud::commands::CloudCommand;
 use crate::workbench::publish::words;
-use crate::workbench::window_parts::{
-    BAR_HEIGHT, WIDE, faint, keep_within, parted_bar, sentence, small,
-};
+use crate::workbench::window_parts::{WIDE, keep_within, sentence, small};
 
 const TITLE: &str = "Save to cloud";
 
@@ -246,9 +244,7 @@ fn rows(
     }
     let Some(storage) = facts.storage else {
         if !facts.no_connection {
-            rows.content("Storage", |ui, _| {
-                storage_bar(ui, 0.0, 0.0, "Asking the server");
-            });
+            storage_row(&mut rows, [0, 0], 0, "Asking the server");
         }
         return;
     };
@@ -257,25 +253,12 @@ fn rows(
         _ => sizes.without_results,
     });
     let (used, limit) = (storage.used_bytes, storage.limit_bytes);
-    let share = |bytes: u64| (bytes as f64 / limit.max(1) as f64) as f32;
     let mut said = format!("{} used", words::part_of(used, limit));
     if size > 0 {
         let after = words::in_unit(used + size, limit);
         said.push_str(&format!(", {after} with this project"));
     }
-    rows.content("Storage", |ui, _| {
-        storage_bar(ui, share(used), share(size), &said);
-    });
-}
-
-/// The bar of the storage, level with its label, and what it says close
-/// under it.
-fn storage_bar(ui: &mut Ui, used: f32, added: f32, said: &str) {
-    let height = crate::ui::tokens::Tokens::get(ui.ctx()).metrics.ctl_h;
-    ui.add_space((height - BAR_HEIGHT) * 0.5);
-    parted_bar(ui, used, added);
-    ui.add_space(6.0);
-    ui.add(faint(ui, said).wrap());
+    storage_row(&mut rows, [used, size], limit, &said);
 }
 
 /// Where the files are, and what the choice means for the other computers.

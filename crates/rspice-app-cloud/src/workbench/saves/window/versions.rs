@@ -10,7 +10,10 @@ use super::super::{
     Account, Ask, AskedFor, EachSave, Facts, InCloud, Known, NotSent, Sending, Versions, title,
 };
 use super::preview::{self, Seen};
-use super::{Desk, Windows, download, keep_below, question, selected, show_not_read, table_height};
+use super::{
+    Desk, Windows, download, keep_below, question, selected, show_not_read, storage_row,
+    table_height,
+};
 use crate::time_compat::Instant;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, RowKey, TableState, Tone, fitted_standard_width,
@@ -407,13 +410,8 @@ fn head(
     front: Option<&InCloud>,
     project: &Project,
 ) -> Option<EachSave> {
-    // Without the field for each Save the form is one line of words, which
-    // has no air of its own over it.
-    let under = if front.is_some() { 0.0 } else { 8.0 };
-    let mut margin = egui::Margin::same(DIALOG_BODY_INSET as i8);
-    margin.bottom = (DIALOG_BODY_INSET - under) as i8;
     egui::Frame::NONE
-        .inner_margin(margin)
+        .inner_margin(DIALOG_BODY_INSET)
         .show(ui, |ui| {
             let mut chosen = None;
             let mut rows = FormRows::in_ui(ui);
@@ -432,15 +430,17 @@ fn head(
                         .filter(|to| *to != now);
                 });
             }
-            let takes = words::size(project.stored_bytes);
-            let takes = match facts.storage {
-                Some(storage) => format!(
-                    "{takes} for this project, {} in all",
-                    words::part_of(storage.used_bytes, storage.limit_bytes)
-                ),
-                None => format!("{takes} for this project"),
-            };
-            rows.value("Storage", &takes);
+            let takes = project.stored_bytes;
+            let said = format!("{} for this project", words::size(takes));
+            match facts.storage {
+                Some(storage) => {
+                    let (used, limit) = (storage.used_bytes, storage.limit_bytes);
+                    let said = format!("{said}, {} in all", words::part_of(used, limit));
+                    let others = used.saturating_sub(takes);
+                    storage_row(&mut rows, [others, takes], limit, &said);
+                }
+                None => storage_row(&mut rows, [0, 0], 0, &said),
+            }
             chosen
         })
         .inner
