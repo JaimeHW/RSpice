@@ -74,6 +74,8 @@ pub struct PlanParticipation {
     /// What each source of a Supply row is set to, which the point table has
     /// a column for.
     pub(super) supplies: SupplyShares,
+    /// The sections the test reads on each row left to it, by row.
+    pub(super) test_sections: Vec<(String, String)>,
 }
 
 impl PlanParticipation {
@@ -159,6 +161,7 @@ impl PlanParticipation {
             has_axes,
             units,
             supplies: supply_shares(model),
+            test_sections: super::page_runset::test_sections(model),
         }
     }
 
@@ -402,6 +405,7 @@ pub(super) fn participation_row(
                 &|dimension| resolved.unit_of(dimension),
                 &resolved.supplies,
             )
+            .with_test_sections(&resolved.test_sections)
         })
     };
     let picked = rspice_ui_kit::panels::property_row_control(ui, "Points", |ui| {

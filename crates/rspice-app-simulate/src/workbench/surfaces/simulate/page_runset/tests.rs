@@ -236,6 +236,47 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
 }
 
 #[test]
+fn corners_added_from_a_files_sections_leave_the_nominal_point_to_the_test() {
+    let mut harness = seeded(&[]);
+    let file = with_sectioned_file(&mut harness);
+    let choose = |harness: &mut FeatureHarness<SimulateFeature>, section: &str| {
+        harness.model.sim_setup.model_file_choices =
+            vec![crate::state::model_library::ModelFileChoice {
+                file: file.clone(),
+                enabled: true,
+                sections: vec![section.to_owned()],
+            }];
+    };
+    choose(&mut harness, "tt");
+    axes::add_corners_from_sections(
+        &mut harness.cx(),
+        &file,
+        &["ss".to_owned(), "ff".to_owned()],
+    );
+    let read = |harness: &FeatureHarness<SimulateFeature>| {
+        let frame = RunSetFrame::resolve(&harness.model);
+        let table = frame.points().expect("the points").clone();
+        let nominal = table.rows.iter().filter(|row| row.nominal).count();
+        assert_eq!(nominal, 1, "the swept point is the test's own");
+        table
+            .rows
+            .iter()
+            .map(|row| row.values[0].shown())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&harness), ["ss", "ff", "tt"]);
+
+    // The section chosen on the Models page afterwards is the one it reads.
+    choose(&mut harness, "ff");
+    assert_eq!(read(&harness), ["ss", "ff", "ff"]);
+
+    // A sheet of the rows and corners reads back the same.
+    let sheet = sheet_text(state(&harness));
+    import_sheet(&mut harness.cx(), "rows.csv", &sheet).expect("the sheet reads");
+    assert_eq!(read(&harness), ["ss", "ff", "ff"]);
+}
+
+#[test]
 fn a_range_is_shown_and_pasted_in_words() {
     let mut harness = seeded(&[]);
     add_row(&mut harness.cx(), AddRow::Supply("VCC".to_owned()));

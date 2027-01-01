@@ -372,7 +372,9 @@ impl ValuesDraft {
             .cloned()
             .or_else(|| self.range_refusal());
         let written = self.text();
-        let counted = if written.is_empty() {
+        // A model file's row left empty reads the test's own sections.
+        let blank = written.is_empty() && self.kind != RunSetDimensionKind::ModelSection;
+        let counted = if blank {
             None
         } else {
             Some(count(&mut trial, at, &written, targets))

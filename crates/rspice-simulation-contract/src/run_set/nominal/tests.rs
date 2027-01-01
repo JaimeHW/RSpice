@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::run_set::{
-    AxisTarget, RunSetCompositionMode, RunSetDimensionKind, nominal_point_key, resolve,
+    AxisTarget, RunSetCompositionMode, RunSetDimensionKind, nominal_point_key, resolve, validate,
 };
 
 /// A row of `kind` over `values`, named by its kind and `id`.
@@ -52,6 +52,36 @@ fn nominal(state: &RunSetState, own: &OwnValues) -> Vec<Vec<String>> {
                 .collect()
         })
         .collect()
+}
+
+#[test]
+fn a_model_files_row_left_empty_reads_the_sections_the_test_chooses() {
+    let mut state = run_set(vec![
+        row("temp", RunSetDimensionKind::Temperature, &["27", "125"]),
+        row("models", RunSetDimensionKind::ModelSection, &[]),
+    ]);
+    assert_eq!(resolve(&state).expect("it makes points").len(), 2);
+
+    // Whatever the test chooses is what the nominal point reads.
+    for section in ["TT", "SS"] {
+        let test = own(&[
+            ("temp", OwnValue::Number(27.0)),
+            ("models", OwnValue::Sections(vec![section.to_owned()])),
+        ]);
+        assert_eq!(nominal(&state, &test), [["27", ""]]);
+        assert!(!state.nominal_point(&test).stands_in());
+        assert_eq!(
+            state.nominal_sections(&test),
+            ModelSections::chosen().with("process.lib", &[section.to_owned()])
+        );
+    }
+    assert_eq!(state.rows_stepping("process.lib").count(), 0);
+
+    // The points of the other rows are the ones they were, and an empty
+    // value of a row that takes a number is still refused.
+    assert!(validate(&state, 1).errors.is_empty());
+    state.dimensions[0] = row("temp", RunSetDimensionKind::Temperature, &[""]);
+    assert!(!validate(&state, 1).errors.is_empty());
 }
 
 #[test]

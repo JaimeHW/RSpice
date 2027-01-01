@@ -237,10 +237,18 @@ pub struct RunSetValue {
 }
 
 impl RunSetValue {
-    /// Whether the value reads: to a number, or to the sections it names.
+    /// Whether the value reads: to a number, to the sections it names, or to
+    /// the test's own choice of them.
     #[must_use]
     pub fn reads(&self) -> bool {
-        self.canonical.is_some() || !self.sections.is_empty()
+        self.canonical.is_some() || !self.sections.is_empty() || self.follows_test()
+    }
+
+    /// Whether the point reads the sections the test chooses: the one value
+    /// of a model file's row that is left empty.
+    #[must_use]
+    pub fn follows_test(&self) -> bool {
+        self.lexical.is_empty() && self.canonical.is_none()
     }
 }
 

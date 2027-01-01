@@ -130,7 +130,9 @@ fn explicit_points(
                             .target
                             .model_file()
                             .ok_or_else(|| format!("{} names no model file", dimension.name))?;
-                        spec.sections = spec.sections.with(file, &value.sections);
+                        if !value.follows_test() {
+                            spec.sections = spec.sections.with(file, &value.sections);
+                        }
                     }
                     RunSetDimensionKind::Supply => spec.voltage = canonical,
                     RunSetDimensionKind::Temperature => spec.temperature_celsius = canonical,

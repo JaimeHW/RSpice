@@ -123,9 +123,12 @@ impl RunSetState {
     pub fn nominal_point(&self, own: &OwnValues) -> NominalPoint {
         let paired = self.paired_rows();
         let is_own = |row: &RunSetDimension, at: usize| {
-            own.of(row)
-                .zip(row.values().get(at))
-                .is_some_and(|(own, listed)| own.is(listed))
+            let listed = row.values().get(at);
+            listed.is_some_and(RunSetValue::follows_test)
+                || own
+                    .of(row)
+                    .zip(listed)
+                    .is_some_and(|(own, listed)| own.is(listed))
         };
         // The step at which every paired row that lists its own value holds
         // it; the first step where there is none.
@@ -162,10 +165,16 @@ impl RunSetState {
         let nominal = self.nominal_point(own);
         let mut sections = ModelSections::chosen();
         for row in self.model_file_rows() {
-            if let (Some(file), Some(value)) = (row.target.model_file(), nominal.value(row))
-                && !value.sections.is_empty()
-            {
-                sections = sections.with(file, &value.sections);
+            let (Some(file), Some(value)) = (row.target.model_file(), nominal.value(row)) else {
+                continue;
+            };
+            // A row left empty reads what the test chooses.
+            let read = match own.of(row) {
+                Some(OwnValue::Sections(own)) if value.follows_test() => own,
+                _ => &value.sections,
+            };
+            if !read.is_empty() {
+                sections = sections.with(file, read);
             }
         }
         sections

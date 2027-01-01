@@ -349,8 +349,8 @@ struct RunSetExpansion {
 /// combine, the nominal point among them, the plan's analyses, named by the
 /// plan and the revision that set them, since every change to an analysis
 /// moves it, the unit each axis is read in, which a variable's quantity
-/// decides, and what each source of a Supply row is set to, which the drawing
-/// decides.
+/// decides, what each source of a Supply row is set to, which the drawing
+/// decides, and the sections the test reads on a row left to it.
 #[derive(Clone, PartialEq)]
 struct ExpansionSource {
     mode: RunMode,
@@ -364,6 +364,7 @@ struct ExpansionSource {
     )>,
     units: Vec<Option<&'static str>>,
     supplies: SupplyShares,
+    test_sections: Vec<(String, String)>,
 }
 
 impl ExpansionSource {
@@ -399,6 +400,7 @@ impl ExpansionSource {
             analyses: Self::analyses_of(model),
             units: Self::units_of(model),
             supplies: supply_shares(model),
+            test_sections: test_sections(model),
         }
     }
 
@@ -413,6 +415,7 @@ impl ExpansionSource {
             && self.analyses == Self::analyses_of(model)
             && self.units == Self::units_of(model)
             && self.supplies == supply_shares(model)
+            && self.test_sections == test_sections(model)
     }
 }
 
@@ -504,6 +507,7 @@ impl RunSetExpansion {
         Self {
             points: composed.as_deref().map(|points| {
                 PointTable::from_points(points, &axis_units(model), &participation.supplies)
+                    .with_test_sections(&participation.test_sections)
                     .with_nominal(participation.nominal_key.as_deref())
             }),
             on: retained.len(),
@@ -900,6 +904,30 @@ pub(crate) fn family_query(
             "This point could not be expressed against the retained family: {error}"
         )),
     }
+}
+
+/// The sections the test reads of each model file whose row in the run set is
+/// left empty, by the row's name, in the words of the Models page.
+pub(super) fn test_sections(model: &Model) -> Vec<(String, String)> {
+    let run_set = &model.sim_setup.run_set;
+    run_set
+        .dimensions
+        .iter()
+        .filter(|row| row.written().follows_test(row.kind()))
+        .filter_map(|row| {
+            let library = model
+                .model_library_manager
+                .get_library(row.target.model_file()?)?;
+            let read = crate::state::model_library::corners_read(
+                library,
+                &model.sim_setup.model_file_choices,
+            )
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            (!read.is_empty()).then(|| (row.name.clone(), read.join(" + ")))
+        })
+        .collect()
 }
 
 /// What an axis of this plan may name: the test's variables, the

@@ -248,6 +248,8 @@ struct Problems<'v> {
     /// running nowhere, by its id.
     axis_flips: HashMap<String, String>,
     corner_flips: HashMap<String, String>,
+    /// The sections the test reads on each row left to it, by row.
+    test_sections: Vec<(String, String)>,
 }
 
 impl Problems<'_> {
@@ -582,7 +584,18 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                 (None, Some(place)) => pair_cell(place, &paired_names(state)),
                 (None, None) => Cell::empty(),
             };
-            let values = Cell::code(values_words(dimension.written())).editable();
+            let own = problems
+                .test_sections
+                .iter()
+                .find(|(row, _)| *row == dimension.name);
+            let values = match own {
+                Some((_, sections)) => Cell::text(sections.clone()).secondary().hint(format!(
+                    "The sections the test reads of {}, as its Models page chooses them.",
+                    dimension.target.names_text()
+                )),
+                None => Cell::code(values_words(dimension.written())),
+            }
+            .editable();
             let mut cells = vec![
                 Cell::empty()
                     .check(dimension.enabled)
@@ -713,6 +726,7 @@ pub(super) fn show(
     let state = &cx.model.sim_setup.run_set;
     let problems = Problems {
         design,
+        test_sections: super::test_sections(cx.model),
         ..Problems::of(validation)
     }
     .with_flips(cx.model);
@@ -1804,8 +1818,8 @@ pub(super) fn add_corner(cx: &mut Cx<'_, SimulateFeature>) {
 /// A corner for each of `sections` of the model file `file`, named after
 /// the section and reading it on the file's row, with each other row's
 /// first value, as `add_corner` gives them; as one step of Undo. Where the
-/// test has no row for the file, one is added first, stepping the sections
-/// the test reads of it, so the swept point stays the nominal one.
+/// test has no row for the file, one is added first and left empty, so the
+/// swept point stays the nominal one whatever sections the test chooses.
 pub(super) fn add_corners_from_sections(
     cx: &mut Cx<'_, SimulateFeature>,
     file: &str,
@@ -1825,21 +1839,26 @@ pub(super) fn add_corners_from_sections(
                 .is_some_and(|held| held.eq_ignore_ascii_case(file))
         })
         .map(|dimension| dimension.id.clone());
-    let nominal = cx
+    let chooses = cx
         .model
         .model_library_manager
         .get_library(file)
-        .map(|library| {
+        .is_some_and(|library| {
             crate::state::model_library::corners_read(
                 library,
                 &cx.model.sim_setup.model_file_choices,
             )
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-        })
-        .filter(|read| !read.is_empty())
-        .map_or_else(|| sections[0].clone(), |read| read.join(" + "));
+            .next()
+            .is_some()
+        });
+    // A test that chooses none of the file's sections has none to follow.
+    let nominal = if chooses {
+        String::new()
+    } else {
+        sections[0].clone()
+    };
     let firsts = state
         .dimensions
         .iter()

@@ -270,7 +270,10 @@ pub fn validate_with_task_count(
         let invalid: Vec<&str> = dimension
             .values
             .iter()
-            .filter(|value| !value.reads())
+            .filter(|value| {
+                !value.reads()
+                    || value.follows_test() && dimension.kind() != RunSetDimensionKind::ModelSection
+            })
             .map(|value| value.lexical.as_str())
             .collect();
         if !invalid.is_empty() {

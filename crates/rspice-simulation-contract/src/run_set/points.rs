@@ -54,6 +54,9 @@ const COORDINATE_SEPARATOR: &str = " \u{b7} ";
 ///
 /// The authored text, carrying the axis's unit when the text does not already.
 fn coordinate_label(dimension: &RunSetDimension, value: &RunSetValue) -> String {
+    if value.follows_test() {
+        return format!("{} as the test chooses", dimension.name);
+    }
     with_unit(dimension, &value.lexical)
 }
 
@@ -365,17 +368,24 @@ pub fn point_at<'a>(
     if let Some(corner) = corner {
         axes = left_blank(corner, &axes);
     }
-    if values.len() != axes.len() {
+    // A model file's row left to the test has the one value, with no words.
+    let follows = |dimension: &RunSetDimension| dimension.written.follows_test(dimension.kind());
+    let taken = axes.iter().filter(|row| !follows(row)).count();
+    if values.len() != taken {
         return Err(format!(
-            "it gives {} values where the rows that are swept take {}.",
+            "it gives {} values where the rows that are swept take {taken}.",
             values.len(),
-            axes.len()
         ));
     }
+    let mut given = values.iter();
     let coordinates = axes
         .into_iter()
-        .zip(values)
-        .map(|(dimension, text)| {
+        .map(|dimension| {
+            let text = if follows(dimension) {
+                ""
+            } else {
+                given.next().copied().unwrap_or_default()
+            };
             let kind = dimension.kind();
             let id = super::value_id(
                 &dimension.id,

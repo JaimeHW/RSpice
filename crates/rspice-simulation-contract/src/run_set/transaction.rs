@@ -376,11 +376,13 @@ pub fn dispatch_for_plan(
             refusal = with_dimension(&mut next, id, |dimension| {
                 match dimension.target.parse(text, targets) {
                     Ok(target) => {
-                        // A model file's row with no values yet steps every
+                        // A model file's row given its first file steps every
                         // section the file declares.
+                        let first = dimension.target.model_file().is_none()
+                            && dimension.written().follows_test(dimension.kind());
                         let sections = target
                             .model_file()
-                            .filter(|_| dimension.values().is_empty())
+                            .filter(|_| first)
                             .and_then(|file| targets.model_file_named(file).ok())
                             .map(|file| file.sections)
                             .filter(|sections| !sections.is_empty());

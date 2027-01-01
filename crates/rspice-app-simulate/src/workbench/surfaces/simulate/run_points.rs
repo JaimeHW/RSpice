@@ -90,6 +90,7 @@ impl PointValue {
     #[must_use]
     pub fn shown(&self) -> String {
         match &self.unit {
+            Some(unit) if self.text.is_empty() => unit.clone(),
             Some(unit) => format!("{} {unit}", self.text),
             None => self.text.clone(),
         }
@@ -97,9 +98,13 @@ impl PointValue {
 
     /// Its cell: the value in the primary text, its unit muted.
     fn cell(&self) -> Cell {
-        let mut runs = vec![TextRun::Value(self.text.clone())];
+        let mut runs = Vec::with_capacity(2);
+        if !self.text.is_empty() || self.unit.is_none() {
+            runs.push(TextRun::Value(self.text.clone()));
+        }
         if let Some(unit) = &self.unit {
-            runs.push(TextRun::Muted(format!(" {unit}")));
+            let gap = if self.text.is_empty() { "" } else { " " };
+            runs.push(TextRun::Muted(format!("{gap}{unit}")));
         }
         let cell = Cell::runs(runs);
         match self.number {
@@ -393,6 +398,28 @@ impl PointTable {
         };
         table.fingerprint = table.fold();
         table
+    }
+
+    /// The table with the sections the test reads shown, muted, where a model
+    /// file's row is left to the test: `chosen` names them by row.
+    #[must_use]
+    pub fn with_test_sections(mut self, chosen: &[(String, String)]) -> Self {
+        for (at, axis) in self.axes.iter().enumerate() {
+            let Some((_, words)) = chosen.iter().find(|(row, _)| *row == axis.name) else {
+                continue;
+            };
+            for value in self
+                .rows
+                .iter_mut()
+                .filter_map(|row| row.values.get_mut(at))
+            {
+                if value.text.is_empty() {
+                    value.unit = Some(words.clone());
+                }
+            }
+        }
+        self.fingerprint = self.fold();
+        self
     }
 
     /// The table with the point `key` names, the run's nominal point, said

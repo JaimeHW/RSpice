@@ -262,6 +262,18 @@ impl RunSetState {
         named
     }
 
+    /// The switched-on rows that step the sections of the model file `file`
+    /// themselves, in place of the ones the test chooses.
+    pub fn rows_stepping<'r>(&'r self, file: &'r str) -> impl Iterator<Item = &'r RunSetDimension> {
+        self.model_file_rows().filter(move |row| {
+            !row.written().follows_test(row.kind())
+                && row
+                    .target
+                    .model_file()
+                    .is_some_and(|held| held.eq_ignore_ascii_case(file))
+        })
+    }
+
     /// The switched-on rows that each name a model file.
     pub(super) fn model_file_rows(&self) -> impl Iterator<Item = &RunSetDimension> {
         self.enabled_dimensions()

@@ -2635,6 +2635,9 @@ fn derive_pvt_points(
                             format!("{} names no model file", dimension.name),
                         )
                     })?;
+                    if value.follows_test() {
+                        continue;
+                    }
                     if value.sections.is_empty() {
                         return Err(PreparationError::new(
                             PreparationStage::AnalysisPlan,

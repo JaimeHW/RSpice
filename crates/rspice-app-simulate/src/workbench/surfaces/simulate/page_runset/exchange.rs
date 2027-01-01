@@ -204,6 +204,7 @@ pub(super) fn sheet_text(state: &RunSetState) -> String {
         let values: Vec<&str> = point
             .coordinates
             .iter()
+            .filter(|(_, value)| !value.follows_test())
             .map(|(_, value)| value.lexical.as_str())
             .collect();
         lines.push(format!(

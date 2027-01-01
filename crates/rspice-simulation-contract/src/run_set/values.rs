@@ -56,6 +56,10 @@ impl WrittenValues {
             .map(str::trim)
             .filter(|entry| !entry.is_empty())
             .collect();
+        // A model file's row with no value written reads the test's own choice.
+        if entries.is_empty() && kind == RunSetDimensionKind::ModelSection {
+            return Ok(Self::List { values: Vec::new() });
+        }
         let Some(first) = entries.first() else {
             return Err(format!("An axis needs at least one value. {VALUES_SYNTAX}"));
         };
@@ -237,12 +241,21 @@ impl WrittenValues {
         }
     }
 
+    /// Whether these are no values of an axis of `kind`'s own: a model file's
+    /// row left empty, whose one point reads the sections the test chooses.
+    #[must_use]
+    pub fn follows_test(&self, kind: RunSetDimensionKind) -> bool {
+        kind == RunSetDimensionKind::ModelSection
+            && matches!(self, Self::List { values } if values.is_empty())
+    }
+
     /// How many points these values make, reckoned from the values as
     /// written and never by holding them: a range of a billion points is
     /// counted as quickly as one of three. A range that does not read says
     /// why.
     pub fn count(&self, kind: RunSetDimensionKind) -> Result<f64, String> {
         match self {
+            Self::List { .. } if self.follows_test(kind) => Ok(1.0),
             Self::List { values } => Ok(values.len() as f64),
             Self::Range { .. } => Ok(self.read_range(kind)?.count),
         }
@@ -256,6 +269,7 @@ impl WrittenValues {
     /// expanded.
     pub fn expand(&self, kind: RunSetDimensionKind) -> Result<Vec<(String, Option<f64>)>, String> {
         match self {
+            Self::List { .. } if self.follows_test(kind) => Ok(vec![(String::new(), None)]),
             Self::List { values } => Ok(values
                 .iter()
                 .map(|value| {
