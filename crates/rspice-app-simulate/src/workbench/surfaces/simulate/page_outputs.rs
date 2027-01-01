@@ -57,6 +57,7 @@ use rspice_simulation_contract::output_policy::{SavedCurrents, SimulationSavePol
 use rspice_ui_kit::input::paste;
 
 use super::name_field;
+use super::page_kit;
 
 pub(super) use cells::reading_sentence;
 pub(in crate::workbench) use cells::undecided_cell;
@@ -660,12 +661,15 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     {
         acts.push(Act::Menu(row, request.position));
     }
-    // A paste goes to an open cell's own field; else to the table when it has
-    // the keyboard, or when the row menu's Paste asked for the clipboard.
+    // A paste goes to an open cell's own field; else to the table.
+    let owner = table.paste_owner(TABLE_ID);
     if open.is_none()
-        && let Some(text) = paste::take(ui.ctx(), table.paste_owner(TABLE_ID), response.focused)
+        && let Some(text) = paste::take(ui.ctx(), owner, page_kit::paste_is_the_pages(ui))
     {
         acts.push(Act::Paste(text));
+    }
+    if page_kit::paste_menu_below(ui, TABLE_ID, None) {
+        paste::request(ui.ctx(), owner);
     }
     // The Analyses cell opens its tick list under itself, the list's left
     // edge on the cell's; a row the table did not draw this frame (a key

@@ -256,7 +256,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     // this one scroll, on one resolution of the plan's
                     // participation as on the split route.
                     let participation = cx.state.run_set.participation(cx.model);
-                    analysis_list(ui, cx, &participation);
+                    analysis_list(ui, cx, &participation, false);
                     ui.add_space(STACKED_WORKSPACE_GAP);
                     analysis_editor(ui, cx, scroll_content_origin_y, &participation);
                 } else {
@@ -343,7 +343,7 @@ fn split_analysis_route(
         .auto_shrink([false, false])
         .show(&mut stack, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            analysis_list(ui, cx, &participation);
+            analysis_list(ui, cx, &participation, true);
         })
         .noted(ui.ctx());
 

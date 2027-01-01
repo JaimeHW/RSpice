@@ -8,9 +8,11 @@
 
 use egui::{Color32, Rect, Response, Sense, Ui, vec2};
 
+use rspice_ui_kit::input::{CommandKeys, command_keys_claimed};
+
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Problem, paint_problem_mark};
+use crate::ui::widgets::{MenuRowReason as _, Problem, context_menu_popup, paint_problem_mark};
 
 use super::super::super::design_system::elide_text;
 
@@ -130,6 +132,43 @@ fn note_line_sensing(ui: &mut Ui, text: &str, tone: Tone, sense: Option<Sense>) 
         theme::paint_focus_ring(ui, &response, response.rect);
     }
     response
+}
+
+/// Whether a paste on this page is its table's: no text field, window or
+/// other part that takes a paste itself has the keyboard. A table without a
+/// row cannot hold it, and after a press in the list of pages that list does.
+pub(super) fn paste_is_the_pages(ui: &Ui) -> bool {
+    let ctx = ui.ctx();
+    let taken = match command_keys_claimed(ctx) {
+        Some(CommandKeys::Only(keys)) => keys.contains(&egui::Key::V),
+        Some(CommandKeys::All) => true,
+        None => false,
+    };
+    !taken
+        && !ctx.text_edit_focused()
+        && ctx.memory(|memory| memory.allows_interaction(ui.layer_id()))
+}
+
+/// The menu of the page below the last row of `table`, just drawn, and so of
+/// all of it where the table has no row: Paste, greyed for `refusal`. Whether
+/// the reader chose it.
+pub(super) fn paste_menu_below(ui: &Ui, table: &str, refusal: Option<&str>) -> bool {
+    let below = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    if !below.is_positive() {
+        return false;
+    }
+    // Tab does not stop here: the keyboard has Ctrl+V.
+    let place = ui.interact(below, ui.id().with((table, "below")), Sense::CLICK);
+    let mut chosen = false;
+    context_menu_popup(&place).show(|ui| {
+        let paste = egui::Button::new("Paste").shortcut_text("Ctrl+V");
+        let paste = ui.add_enabled(refusal.is_none(), paste);
+        chosen = paste.clicked();
+        if let Some(refusal) = refusal {
+            paste.menu_row_reason(refusal);
+        }
+    });
+    chosen
 }
 
 /// A table's empty state: one line where its rows would be, saying why there

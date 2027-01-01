@@ -411,6 +411,56 @@ fn an_outputs_row_menu_shows_its_signal_on_the_drawing() {
     assert_eq!(highlight.selected_net_name.as_deref(), Some("out"));
 }
 
+/// Rows paste onto a page whose table has none: by the key right after the
+/// page was chosen in the list beside it, and by the menu of the empty page.
+/// A paste into the field of the bar stays that field's.
+#[test]
+fn rows_paste_onto_a_page_that_has_none() {
+    let mut engineer = Engineer::new_project("empty");
+    let e = &mut engineer;
+    e.setup_page("Analyses");
+    let listed = |e: &mut Engineer, name: &str| {
+        let words = format!("Name: {name},");
+        e.step(Vec::new())
+            .iter()
+            .any(|control| control.role == Role::Row && control.label.contains(&words))
+    };
+
+    for (page, filter, first, second) in [
+        (
+            "Outputs",
+            "Filter outputs",
+            ("vout", "Name\tExpression\nvout\tV(out)\n"),
+            ("vin", "Name\tExpression\nvin\tV(in)\n"),
+        ),
+        (
+            "Variables",
+            "Filter variables",
+            ("rload", "Name\tValue\nrload\t1k\n"),
+            ("vdd", "Name\tValue\nvdd\t1.8\n"),
+        ),
+    ] {
+        e.press(page, Role::Button);
+        e.press(filter, Role::TextInput);
+        e.step(vec![egui::Event::Paste(first.1.to_owned())]);
+        assert!(!listed(e, first.0), "{page}: the field takes its own paste");
+        e.key(Key::A, crate::feature_tests::replay::PRIMARY);
+        e.key(Key::Delete, Modifiers::NONE);
+
+        e.press(page, Role::Button);
+        let below = egui::pos2(1400.0, 900.0);
+        e.replay
+            .press_with(below, egui::PointerButton::Secondary, Modifiers::NONE);
+        e.press("Paste Ctrl+V", Role::Button);
+        e.step(vec![egui::Event::Paste(first.1.to_owned())]);
+        assert!(listed(e, first.0), "{page}: the menu of the empty page");
+
+        e.press(page, Role::Button);
+        e.step(vec![egui::Event::Paste(second.1.to_owned())]);
+        assert!(listed(e, second.0), "{page}: the key");
+    }
+}
+
 /// The plan's output check is built once for the plan as it stands: two frames
 /// of Outputs build it once, and a choice in its Save menu builds it again.
 #[test]

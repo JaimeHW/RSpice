@@ -13,6 +13,7 @@ use crate::ui::widgets::table::{
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::SettingsInForce;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+use rspice_ui_kit::input::paste;
 use std::collections::HashMap;
 
 mod clipboard;
@@ -956,11 +957,13 @@ pub(super) fn selected_analyses(state: &SimulateState) -> Vec<AnalysisInstanceId
     }
 }
 
-/// Draw the list and carry out what the reader asked of it.
+/// Draw the list and carry out what the reader asked of it. `alone` says
+/// that nothing is drawn below it.
 pub(super) fn analysis_list(
     ui: &mut Ui,
     cx: &mut Cx<'_, SimulateFeature>,
     participation: &participation::PlanParticipation,
+    alone: bool,
 ) {
     let rows = match kept_rows(ui, cx.model, participation) {
         Ok(rows) => rows,
@@ -1001,28 +1004,27 @@ pub(super) fn analysis_list(
     }
 
     let mut actions = Vec::new();
+    // A paste goes to an open name's own field; else to the list.
+    let owner = list.table.paste_owner(LIST_TABLE);
+    let pages = page_kit::paste_is_the_pages(ui);
+    let mut paste = list.rename.is_none() && paste::take(ui.ctx(), owner, pages).is_some();
     // The list's own keys, while it holds the keyboard, or nothing does, and
     // no name is open.
     let keyboard_free = ui.memory(|memory| memory.focused().is_none());
     if (list.focused || keyboard_free) && list.rename.is_none() {
-        let (copy, paste, duplicate, up, down) = ui.input_mut(|input| {
+        let (copy, duplicate, up, down) = ui.input_mut(|input| {
             let copy_event = input
                 .events
                 .iter()
                 .any(|event| matches!(event, egui::Event::Copy));
-            let paste_event = input
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Paste(_)));
             input
                 .events
-                .retain(|event| !matches!(event, egui::Event::Copy | egui::Event::Paste(_)));
+                .retain(|event| !matches!(event, egui::Event::Copy));
             let copy_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
-            let paste_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+            paste |= input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
             let duplicate = input.consume_key(egui::Modifiers::COMMAND, egui::Key::D);
             (
                 copy_event || copy_key,
-                paste_event || paste_key,
                 duplicate,
                 input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
                 input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
@@ -1031,9 +1033,6 @@ pub(super) fn analysis_list(
         let chosen = selected_in(&list.table, &rows);
         if copy && !chosen.is_empty() {
             actions.push(ListAction::Copy(chosen.clone()));
-        }
-        if paste {
-            actions.push(ListAction::Paste);
         }
         if let [one] = chosen[..]
             && up != down
@@ -1044,6 +1043,10 @@ pub(super) fn analysis_list(
         if duplicate && !chosen.is_empty() {
             actions.push(ListAction::Duplicate(chosen));
         }
+    }
+
+    if paste {
+        actions.push(ListAction::Paste);
     }
 
     let renaming_row = list.rename.as_ref().and_then(|field| position_of(field.id));
@@ -1130,6 +1133,10 @@ pub(super) fn analysis_list(
         }
     }
     let can_paste = !list.clipboard.is_empty();
+    let nothing_copied = (!can_paste).then_some("No analysis has been copied.");
+    if (alone || rows.is_empty()) && page_kit::paste_menu_below(ui, LIST_TABLE, nothing_copied) {
+        actions.push(ListAction::Paste);
+    }
     let asked = list.menu.take();
     // What the menu would refuse is tried once, as it opens.
     if asked.is_some()
