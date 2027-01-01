@@ -499,9 +499,9 @@ fn two_row_list() -> RSpiceApp {
     app
 }
 
-/// The page bar's Duplicate and Remove act on the list's selection, and no
-/// control moves an analysis up or down the plan or opens a dialog to name
-/// it: the plan orders the run, and a name is typed on its row.
+/// The page bar's Duplicate and Remove act on the list's selection, and the
+/// bar moves no analysis and opens no dialog to name one: a row is moved and
+/// named where it stands.
 #[test]
 fn the_page_bar_duplicates_and_removes_the_selected_analysis() {
     let app = two_row_list();
@@ -578,6 +578,33 @@ fn a_row_is_renamed_in_place_and_deleted_from_the_keyboard() {
         "Delete removes the selected row"
     );
     assert!(!after.contains(&selected));
+}
+
+/// Alt with an arrow moves the selected analysis, which stays selected, and
+/// one Undo puts it back; at the end of the list it stays where it is.
+#[test]
+fn alt_with_an_arrow_moves_the_selected_analysis() {
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let app = two_row_list();
+    let before = plan_ids(&app);
+    let second = before[1];
+    let mut studio = Studio::open(app, SimulationPage::Analyses, DESKTOP);
+    studio.click(|label| label.starts_with("Analysis: Second row,"));
+
+    studio.press(egui::Key::ArrowUp, egui::Modifiers::ALT);
+    let mut moved = before.clone();
+    moved.swap(0, 1);
+    assert_eq!(plan_ids(&studio.app), moved);
+    assert_eq!(
+        studio.app.state.simulate.active_analysis_instance,
+        Some(second)
+    );
+    studio.press(egui::Key::ArrowUp, egui::Modifiers::ALT);
+    assert_eq!(plan_ids(&studio.app), moved, "it is the first already");
+
+    studio.app.execute_command_key(ids::UNDO);
+    assert_eq!(plan_ids(&studio.app), before);
 }
 
 /// Copy on one test's list and Paste on another's adds the copied analysis,

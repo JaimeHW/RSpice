@@ -57,6 +57,68 @@ fn a_dependent_hangs_under_the_analysis_it_uses_and_the_rest_keep_plan_order() {
     assert_eq!(row(&shown, tran).hang, None);
 }
 
+/// A row moves among the rows that hang from the same analysis, what hangs
+/// from it with it, and one that uses another stays under that one.
+#[test]
+fn an_analysis_moves_with_what_uses_it_and_stays_under_what_it_uses() {
+    use super::order::{Stays, moved};
+    use crate::simulation::plan::SimulationPlan;
+
+    let mut plan = SimulationPlan::empty();
+    let [op, pss, pac, tran] = [
+        AnalysisKind::OperatingPoint,
+        AnalysisKind::Pss,
+        AnalysisKind::Pac,
+        AnalysisKind::Transient,
+    ]
+    .map(|kind| plan.insert(kind).expect("the analysis inserts").0);
+    plan.edit(pss, |draft| {
+        if let AnalysisDraft::Pss(draft) = draft {
+            draft.tone_sources = "VSRC".to_owned();
+        }
+    })
+    .expect("the PSS names its tone");
+    plan.bind_dependency(pac, AnalysisKind::Pss, pss)
+        .expect("PAC binds its PSS");
+    let shown = |plan: &SimulationPlan| {
+        display_order(plan)
+            .into_iter()
+            .map(|(index, ..)| plan.instances()[index].id())
+            .collect::<Vec<_>>()
+    };
+    let went = |id, step| {
+        moved(&plan, id, step)
+            .map(|moved| shown(&moved.plan))
+            .map_err(|stays| (matches!(stays, Stays::AtTheEnd(_)), stays.reason()))
+    };
+
+    assert_eq!(went(op, Step::Down), Ok(vec![pss, pac, op, tran]));
+    assert_eq!(went(pss, Step::Down), Ok(vec![op, tran, pss, pac]));
+    assert_eq!(went(pss, Step::Up), Ok(vec![pss, pac, op, tran]));
+    assert_eq!(went(tran, Step::Onto(op)), Ok(vec![tran, op, pss, pac]));
+    assert_eq!(went(op, Step::Onto(tran)), Ok(vec![pss, pac, tran, op]));
+    assert_eq!(
+        went(op, Step::Onto(pac)),
+        Ok(vec![pss, pac, op, tran]),
+        "a row under another stands for that one"
+    );
+    assert_eq!(went(pss, Step::Onto(pac)), Ok(vec![op, pss, pac, tran]));
+
+    let name = |id| plan.instance(id).expect("it stands").display_name();
+    let under = format!("{} uses {} and stays under it.", name(pac), name(pss));
+    for step in [Step::Up, Step::Down, Step::Onto(op), Step::Onto(tran)] {
+        assert_eq!(went(pac, step), Err((false, under.clone())), "{step:?}");
+    }
+    let end = |id, which| {
+        Err::<Vec<AnalysisInstanceId>, _>((
+            true,
+            format!("{} is the {which} in the list already.", name(id)),
+        ))
+    };
+    assert_eq!(went(op, Step::Up), end(op, "first"));
+    assert_eq!(went(tran, Step::Down), end(tran, "last"));
+}
+
 #[test]
 fn runs_at_and_last_run_read_the_plan_and_the_newest_run() {
     use crate::simulation::controller::test_execution::{

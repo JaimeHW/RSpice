@@ -282,6 +282,26 @@ fn an_output_changed_since_leaves_a_run_computing_alike() {
     assert!(!compute_alike(&ran, &now));
 }
 
+/// Every analysis runs by what it uses, so a test that lists its analyses in
+/// another order computes as its run did.
+#[test]
+fn analyses_listed_in_another_order_leave_a_run_computing_alike() {
+    use crate::analysis_kind::AnalysisKind;
+
+    let mut ran = setup();
+    let (ac, _) = ran
+        .document
+        .analysis_plan
+        .insert(AnalysisKind::Ac)
+        .expect("an AC inserts");
+    let mut now = ran.clone();
+    now.document
+        .analysis_plan
+        .reorder(ac, 0)
+        .expect("the AC moves up");
+    assert!(compute_alike(&ran, &now));
+}
+
 /// An optimization finds the values of the variables it tunes, so a test
 /// given another value of one computes as its run did; given another range,
 /// or another value of a variable that is not tuned, it does not.

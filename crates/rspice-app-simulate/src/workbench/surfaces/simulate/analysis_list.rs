@@ -1,7 +1,8 @@
 //! The Analyses list: one dense table of the test's analyses in plan order,
 //! an analysis that uses another's result hung under it on a thin line, with
 //! what each runs at and how it last ran; its row menu, its keys, renaming in
-//! place, and copying analyses to paste into this test or another.
+//! place, moving a row, and copying analyses to paste into this test or
+//! another.
 
 use super::*;
 use crate::ui::widgets::Outcome;
@@ -13,9 +14,12 @@ use crate::workbench::app_state::design_history::SetupParts;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 
 mod clipboard;
+mod order;
 mod settings;
 #[cfg(test)]
 mod tests;
+
+use order::Step;
 
 pub(super) use clipboard::CopiedAnalysis;
 pub(super) use settings::settings_runs as analysis_settings_runs;
@@ -38,8 +42,10 @@ pub struct AnalysisListState {
     /// Where the row menu was asked for, while it is open.
     menu: Option<egui::Pos2>,
     /// The table held the keyboard the frame before, so the list's own keys
-    /// (copy, paste, duplicate) are its to read this frame.
+    /// (copy, paste, duplicate, move) are its to read this frame.
     focused: bool,
+    /// An analysis was moved, and its row is to be brought into view.
+    moved: bool,
     /// The analyses the table's selection named when it last drew, in the
     /// order it shows them.
     chosen: Vec<AnalysisInstanceId>,
@@ -630,13 +636,15 @@ fn disable_refusal(
     )))
 }
 
-/// Why the row menu's Duplicate, Enable or Disable, and Paste would be
-/// refused on the selected rows: each tried on a copy of the plan as the
-/// menu opens.
+/// Why the row menu's Duplicate, Enable or Disable, Move up, Move down and
+/// Paste would be refused on the selected rows: each tried on a copy of the
+/// plan as the menu opens.
 #[derive(Clone, Debug, Default)]
 struct MenuRefusals {
     duplicate: Option<String>,
     toggle: Option<String>,
+    up: Option<String>,
+    down: Option<String>,
     paste: Option<String>,
 }
 
@@ -668,10 +676,16 @@ impl MenuRefusals {
                 Some(sentence(error_sentence(&copy, &refused)))
             })
         };
+        let stays = |step| {
+            let [one] = chosen else { return None };
+            Some(order::moved(plan, *one, step).err()?.reason())
+        };
         let paste = clipboard::paste_refusal(plan, clipboard).map(sentence);
         Self {
             duplicate,
             toggle,
+            up: stays(Step::Up),
+            down: stays(Step::Down),
             paste,
         }
     }
@@ -851,6 +865,7 @@ enum ListAction {
     Delete(Vec<AnalysisInstanceId>),
     Copy(Vec<AnalysisInstanceId>),
     Paste,
+    Move(AnalysisInstanceId, Step),
 }
 
 /// The analyses selected in the list, in the order it shows them; the one
@@ -895,7 +910,7 @@ pub(super) fn analysis_list(
     // into view.
     let active = cx.state.active_analysis_instance;
     let lead = list.table.selected_key().cloned();
-    let mut reveal = false;
+    let mut reveal = std::mem::take(&mut list.moved);
     if let Some(active) = active
         && lead.as_ref() != Some(&row_key(active))
         && let Some(row) = position_of(active)
@@ -916,7 +931,7 @@ pub(super) fn analysis_list(
     // no name is open.
     let keyboard_free = ui.memory(|memory| memory.focused().is_none());
     if (list.focused || keyboard_free) && list.rename.is_none() {
-        let (copy, paste, duplicate) = ui.input_mut(|input| {
+        let (copy, paste, duplicate, up, down) = ui.input_mut(|input| {
             let copy_event = input
                 .events
                 .iter()
@@ -931,7 +946,13 @@ pub(super) fn analysis_list(
             let copy_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
             let paste_key = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
             let duplicate = input.consume_key(egui::Modifiers::COMMAND, egui::Key::D);
-            (copy_event || copy_key, paste_event || paste_key, duplicate)
+            (
+                copy_event || copy_key,
+                paste_event || paste_key,
+                duplicate,
+                input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+            )
         });
         let chosen = selected_in(&list.table, &rows);
         if copy && !chosen.is_empty() {
@@ -939,6 +960,12 @@ pub(super) fn analysis_list(
         }
         if paste {
             actions.push(ListAction::Paste);
+        }
+        if let [one] = chosen[..]
+            && up != down
+        {
+            let step = if up { Step::Up } else { Step::Down };
+            actions.push(ListAction::Move(one, step));
         }
         if duplicate && !chosen.is_empty() {
             actions.push(ListAction::Duplicate(chosen));
@@ -965,6 +992,8 @@ pub(super) fn analysis_list(
         .keys(&keys)
         .multi_select()
         .standard_rows()
+        .drag_rows()
+        .drops()
         .max_height(height)
         .reveal_selection(reveal)
         .editing(editor)
@@ -985,6 +1014,12 @@ pub(super) fn analysis_list(
             .selected_row()
             .and_then(|row| rows.get(row))
             .map(|row| row.id);
+    }
+    if let Some((onto, drag)) = response.dropped
+        && drag.is_from(LIST_TABLE)
+        && let (Some(dragged), Some(onto)) = (rows.get(drag.row), rows.get(onto))
+    {
+        actions.push(ListAction::Move(dragged.id, Step::Onto(onto.id)));
     }
     if let Some((row, on)) = response.checked
         && let Some(pressed) = rows.get(row)
@@ -1102,8 +1137,8 @@ fn menu_refusals_slot() -> egui::Id {
     egui::Id::new(MENU).with("refusals")
 }
 
-/// The row menu: Rename, Duplicate, Enable or Disable, Copy, Paste, Delete,
-/// on the selected rows.
+/// The row menu: Rename, Duplicate, Enable or Disable, Move up, Move down,
+/// Copy, Paste, Delete, on the selected rows.
 fn row_menu(
     ui: &Ui,
     rows: &[ListRow],
@@ -1155,6 +1190,20 @@ fn row_menu(
         let toggle = if all_enabled { "Disable" } else { "Enable" };
         if refusable_item(ui, toggle, "Space", any, refusals.toggle.as_deref()) {
             action = Some(ListAction::SetEnabled(chosen.to_vec(), !all_enabled));
+        }
+        ui.separator();
+        for (label, key, refusal, step) in [
+            ("Move up", "Alt+Up", refusals.up.as_deref(), Step::Up),
+            (
+                "Move down",
+                "Alt+Down",
+                refusals.down.as_deref(),
+                Step::Down,
+            ),
+        ] {
+            if refusable_item(ui, label, key, chosen.len() == 1, refusal) {
+                action = chosen.first().map(|one| ListAction::Move(*one, step));
+            }
         }
         ui.separator();
         if menu_item(ui, "Copy", "Ctrl+C", any) {
@@ -1222,6 +1271,7 @@ fn apply_list_action(cx: &mut Cx<'_, SimulateFeature>, rows: &[ListRow], action:
             let _ = clipboard::copy_analyses(cx, &ids);
         }
         ListAction::Paste => clipboard::paste_analyses(cx),
+        ListAction::Move(id, step) => order::move_analysis(cx, id, step),
     }
 }
 
