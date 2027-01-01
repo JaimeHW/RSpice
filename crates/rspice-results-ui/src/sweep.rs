@@ -22,7 +22,7 @@ use rspice_results::drawn_strip::{
 };
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
-use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
+use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepOutput, SweepTable};
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
 use rspice_ui_kit::tokens::Tokens;
 use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, SortKey};
@@ -72,25 +72,28 @@ pub enum PointSelection {
     Cleared,
 }
 
+/// The value a sheet with nothing chosen draws: the first `.MEAS` result,
+/// else the first voltage the run plots of itself, else the first voltage,
+/// else whatever comes first. The current of a source is not what a sweep is
+/// run for.
+fn first_output(table: &SweepTable) -> Option<usize> {
+    let first = |wanted: fn(&SweepOutput) -> bool| table.outputs.iter().position(wanted);
+    first(|output| output.kind == OutputKind::Measurement)
+        .or_else(|| first(|output| output.plotted && output.unit == "V"))
+        .or_else(|| first(|output| output.unit == "V"))
+        .or_else(|| first(|_| true))
+}
+
 /// The value and the quantity the sheet draws, as positions in the table:
-/// the reader's choice where the table still has it, else the first
-/// measured value (a `.MEAS` result before a sample, a sample before a
-/// signal) against the first numeric quantity.
+/// the reader's choice where the table still has it, else the first value
+/// worth opening on against the first numeric quantity.
 #[must_use]
 pub fn resolve(table: &SweepTable, state: &SweepSheetState) -> (Option<usize>, Option<usize>) {
     let output = state
         .output
         .as_deref()
         .and_then(|name| table.outputs.iter().position(|output| output.name == name))
-        .or_else(|| {
-            [
-                OutputKind::Measurement,
-                OutputKind::Sample,
-                OutputKind::Signal,
-            ]
-            .into_iter()
-            .find_map(|kind| table.outputs.iter().position(|output| output.kind == kind))
-        });
+        .or_else(|| first_output(table));
     let x = state
         .x
         .as_deref()

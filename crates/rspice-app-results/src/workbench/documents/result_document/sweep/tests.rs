@@ -110,6 +110,32 @@ fn a_stepped_transient_reads_its_gain_against_the_stepped_value() {
     assert!(Arc::ptr_eq(&plan, &again));
 }
 
+/// A sheet with nothing chosen opens on the voltage the deck names, not on
+/// the source's current, which the run keeps before it.
+#[test]
+fn a_sweep_opens_on_the_voltage_its_deck_names() {
+    let kept = |index, r| {
+        let mut point = point(index, r);
+        point.measurements.clear();
+        point.waveforms[0].unit = Some("V".to_owned());
+        for (name, unit) in [("V(in)", "V"), ("I(V1)", "A")] {
+            let mut unnamed = point.waveforms[0].clone();
+            unnamed.name = name.to_owned();
+            unnamed.unit = Some(unit.to_owned());
+            unnamed.visible = false;
+            point.waveforms.insert(0, unnamed);
+        }
+        point
+    };
+    let mut state = state_with(vec![kept(0, 1e3), kept(1, 2e3)]);
+    let mut parts = state.results_parts();
+    let mut context = SheetContext::of(&mut parts);
+    let plan = plan(&mut context).expect("the family as a table");
+    let (output, _) = view::resolve(&plan.table, &context.results.session.sweep);
+    let opened = output.map(|output| plan.table.outputs[output].name.as_str());
+    assert_eq!(opened, Some("V(out)"));
+}
+
 /// A lone transient is no sweep, so the sheet is not offered for it.
 #[test]
 fn a_lone_point_is_no_sweep() {

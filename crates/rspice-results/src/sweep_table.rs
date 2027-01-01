@@ -140,6 +140,9 @@ pub struct SweepOutput {
     pub name: String,
     pub unit: String,
     pub kind: OutputKind,
+    /// Whether the run plots it of itself: of a deck's run, the signals the
+    /// deck names. A table is built without knowing, and says every one is.
+    pub plotted: bool,
     /// The row's finite value, or `None` where the point has none. Empty for
     /// a [`OutputKind::Signal`], which is read on request.
     pub values: Vec<Option<f64>>,
@@ -455,6 +458,7 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
             name: waveform.name.clone(),
             unit: waveform.unit.clone().unwrap_or_default(),
             kind: OutputKind::Sample,
+            plotted: true,
             values: (0..count)
                 .map(|row| waveform.y.sample(row).filter(|value| value.is_finite()))
                 .collect(),
@@ -601,6 +605,7 @@ fn expanded_table<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
             name: waveform.name.clone(),
             unit: waveform.unit.clone().unwrap_or_default(),
             kind: OutputKind::Signal,
+            plotted: true,
             values: Vec::new(),
         });
     }
@@ -826,6 +831,7 @@ fn output_slot(
         name: name.to_owned(),
         unit: unit(),
         kind: OutputKind::Measurement,
+        plotted: true,
         values: vec![None; rows],
     });
     outputs.len() - 1

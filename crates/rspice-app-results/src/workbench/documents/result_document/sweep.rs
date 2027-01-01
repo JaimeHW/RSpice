@@ -3,13 +3,14 @@
 //! stay as they are.
 
 use super::{AnalysisPresentationKey, ResultIdentity, ResultViewer, ResultsReads, SheetContext};
-use crate::state::{RunHistoryRevision, SimulationState};
+use crate::state::{RunHistoryRevision, SimulationRun, SimulationState};
 use crate::workbench::framework::requests::ShowFamilyValue;
 use egui::Ui;
 use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::sweep_table::{self, OutputKind, SweepTable};
 use rspice_results_ui::sweep::{self as view, PointSelection, SelectedPoint};
 use rspice_results_ui::table::SheetPrint;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The shown analysis's family as rows, and what it was read from.
@@ -36,6 +37,21 @@ fn shown_index(simulation: &SimulationState) -> Option<usize> {
     }
 }
 
+/// The family the analysis of `run` at `index` belongs to as a table, which
+/// knows the signals the run plots of itself.
+fn table_of(run: &SimulationRun, index: usize) -> Option<SweepTable> {
+    let mut table = sweep_table::sweep_table(&run.analyses, index)?;
+    let traces = &run.analyses[*table.analyses.first()?].waveforms;
+    let plotted: HashMap<&str, bool> = traces
+        .iter()
+        .map(|trace| (trace.name.as_str(), trace.visible))
+        .collect();
+    for output in &mut table.outputs {
+        output.plotted = plotted.get(output.name.as_str()).copied().unwrap_or(true);
+    }
+    Some(table)
+}
+
 /// The family of the shown analysis as a table, read again only when the
 /// retained runs or the shown analysis changed.
 pub(super) fn plan(context: &mut SheetContext<'_>) -> Option<Arc<SweepPlan>> {
@@ -54,7 +70,7 @@ pub(super) fn plan(context: &mut SheetContext<'_>) -> Option<Arc<SweepPlan>> {
     let built = Arc::new(SweepPlan {
         source,
         analysis: key,
-        table: sweep_table::sweep_table(&run.analyses, index)?,
+        table: table_of(run, index)?,
     });
     context.results.plans.sweep = Some(Arc::clone(&built));
     Some(built)
@@ -237,8 +253,7 @@ pub(super) fn printed_points(state: ResultsReads<'_>) -> Option<SheetPrint> {
     let run = simulation.active_run()?;
     let index = shown_index(simulation)?;
     let sheet = &*state.results.session.sweep;
-    let table = sweep_table::sweep_table(&run.analyses, index)
-        .filter(|table| lists_points(simulation, table, sheet))?;
+    let table = table_of(run, index).filter(|table| lists_points(simulation, table, sheet))?;
     let values = drawn_values(simulation, &table, sheet);
     let digits = state.presentation_policy().displayed_significant_digits();
     let printed = view::printed(&view::SweepPoints {
@@ -294,7 +309,7 @@ fn of_the_points<T>(
     let simulation = &state.model.simulation;
     let run = simulation.active_run()?;
     let index = shown_index(simulation)?;
-    let table = sweep_table::sweep_table(&run.analyses, index)?;
+    let table = table_of(run, index)?;
     let sheet = &*state.results.session.sweep;
     let values = drawn_values(simulation, &table, sheet);
     let points = view::SweepPoints {

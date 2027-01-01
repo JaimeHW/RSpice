@@ -1,5 +1,5 @@
 use super::*;
-use rspice_results::sweep_table::{SweepOutput, SweptAxis, SweptValue};
+use rspice_results::sweep_table::{SweptAxis, SweptValue};
 
 fn table() -> SweepTable {
     let numbers = |values: &[f64]| {
@@ -28,12 +28,14 @@ fn table() -> SweepTable {
                 name: "V(out)".into(),
                 unit: "V".into(),
                 kind: OutputKind::Signal,
+                plotted: true,
                 values: Vec::new(),
             },
             SweepOutput {
                 name: "gain".into(),
                 unit: String::new(),
                 kind: OutputKind::Measurement,
+                plotted: true,
                 values: vec![Some(0.5), Some(1.0 / 3.0)],
             },
         ],
@@ -63,6 +65,35 @@ fn the_sheet_opens_on_a_measurement_against_a_numeric_quantity() {
         ..Default::default()
     };
     assert_eq!(resolve(&table, &gone), (Some(1), Some(1)));
+}
+
+/// Without a measurement the sheet opens on a voltage: the first the run
+/// plots, as the deck names it, or else the first there is, and on a
+/// source's current only where no voltage was kept.
+#[test]
+fn the_sheet_opens_on_a_voltage_before_a_sources_current() {
+    let output = |name: &str, unit: &str, plotted| SweepOutput {
+        name: name.into(),
+        unit: unit.into(),
+        kind: OutputKind::Sample,
+        plotted,
+        values: vec![Some(1.0), Some(2.0)],
+    };
+    let opens_on = |outputs: Vec<SweepOutput>| {
+        let table = SweepTable { outputs, ..table() };
+        let (output, _) = resolve(&table, &SweepSheetState::default());
+        output.map(|output| table.outputs[output].name.clone())
+    };
+    let kept = |named: &str| {
+        [("I(V1)", "A"), ("V(IN)", "V"), ("V(OUT)", "V")]
+            .map(|(name, unit)| output(name, unit, name == named))
+            .to_vec()
+    };
+    assert_eq!(opens_on(kept("V(OUT)")).as_deref(), Some("V(OUT)"));
+    assert_eq!(opens_on(kept("")).as_deref(), Some("V(IN)"));
+    assert_eq!(opens_on(kept("I(V1)")).as_deref(), Some("V(IN)"));
+    let current = vec![output("I(V1)", "A", false)];
+    assert_eq!(opens_on(current).as_deref(), Some("I(V1)"));
 }
 
 /// A signal's column says where each point read it.
@@ -169,6 +200,7 @@ fn stepped(count: usize) -> SweepTable {
             name: "gain".into(),
             unit: String::new(),
             kind: OutputKind::Measurement,
+            plotted: true,
             values: (0..count).map(|row| Some(1e3 / (r(row) + 1e3))).collect(),
         }],
         signal_axis: None,
