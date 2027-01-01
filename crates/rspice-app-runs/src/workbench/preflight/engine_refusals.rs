@@ -300,6 +300,10 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             ),
             remediation: drawing.element(instance).1,
         }],
+        EngineRefusalKind::PointValues {
+            message,
+            dimension_id,
+        } => vec![super::row_value_issue(message, dimension_id.as_deref())],
         EngineRefusalKind::Build { message, instance } => {
             let remediation = instance.as_deref().map_or(
                 PreflightRemediation::NetlistSource { line: None },

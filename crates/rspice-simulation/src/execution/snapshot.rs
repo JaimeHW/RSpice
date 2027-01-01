@@ -1240,6 +1240,55 @@ pub(crate) struct PreparedRunSet {
     own: rspice_simulation_contract::run_set::OwnValues,
 }
 
+/// The rows of a run set that set values in the decks of its points.
+#[derive(Debug, Clone, Default)]
+struct ValueRows(Vec<ValueRow>);
+
+#[derive(Debug, Clone)]
+struct ValueRow {
+    id: String,
+    name: String,
+}
+
+impl ValueRows {
+    fn of(state: &RunSetState) -> Self {
+        let rows = state.dimensions.iter().filter(|dimension| {
+            dimension.enabled
+                && matches!(
+                    dimension.kind(),
+                    RunSetDimensionKind::Parameter
+                        | RunSetDimensionKind::Source
+                        | RunSetDimensionKind::InstanceParameter
+                )
+        });
+        Self(
+            rows.map(|row| ValueRow {
+                id: row.id.clone(),
+                name: row.name.clone(),
+            })
+            .collect(),
+        )
+    }
+
+    /// What is said of a deck that `error` refuses with `point`'s values in
+    /// it, and the row it is about: the only one that sets a value, or none,
+    /// with the point's values named, where several do.
+    fn refusal(
+        &self,
+        point: &rspice_results::provenance::AnalysisResultPvtPoint,
+        error: &dyn std::fmt::Display,
+    ) -> (String, Option<String>) {
+        let values = point.words();
+        match self.0.as_slice() {
+            [row] => (
+                format!("The row {} cannot run {values}: {error}", row.name),
+                Some(row.id.clone()),
+            ),
+            _ => (format!("The point {values} cannot run: {error}"), None),
+        }
+    }
+}
+
 impl PreparedRunSet {
     /// The refusal of a run whose deck stops reading, for `error`, once
     /// `point` sets its values in it: about the row that sets one, where it
@@ -1249,26 +1298,9 @@ impl PreparedRunSet {
         point: &rspice_results::provenance::AnalysisResultPvtPoint,
         error: &dyn std::fmt::Display,
     ) -> PreparationError {
-        let mut rows = self.state.dimensions.iter().filter(|dimension| {
-            dimension.enabled
-                && matches!(
-                    dimension.kind(),
-                    RunSetDimensionKind::Parameter
-                        | RunSetDimensionKind::Source
-                        | RunSetDimensionKind::InstanceParameter
-                )
-        });
-        let row = rows.next().filter(|_| rows.next().is_none());
-        let values = point.words();
-        let message = match row {
-            Some(row) => format!("The row {} cannot run {values}: {error}", row.name),
-            None => format!("The point {values} cannot run: {error}"),
-        };
-        PreparationError::new(PreparationStage::Netlist, message).about(
-            crate::preparation::PreparationSubject::RunSet {
-                dimension_id: row.map(|row| row.id.clone()),
-            },
-        )
+        let (message, dimension_id) = ValueRows::of(&self.state).refusal(point, error);
+        PreparationError::new(PreparationStage::Netlist, message)
+            .about(crate::preparation::PreparationSubject::RunSet { dimension_id })
     }
 
     pub(crate) fn new(
@@ -1331,6 +1363,9 @@ pub struct PreparedRunSnapshot {
     pvt_points: Vec<PreparedPvtPoint>,
     tasks: Vec<PreparedTask>,
     executable_netlist: TaskDeck,
+    /// The rows that set values in the points' decks, which a refusal of one
+    /// of those decks is about. Not sealed: the points hold their values.
+    value_rows: ValueRows,
     save_policy: SavePolicy,
     model_identities: Vec<ModelSourceIdentity>,
     project_model_sources: Vec<PreparedModelSourceIdentity>,
@@ -2217,6 +2252,11 @@ impl PreparedRunSnapshot {
             pvt_points,
             tasks: parts.tasks,
             executable_netlist: run_deck,
+            value_rows: parts
+                .run_set
+                .as_ref()
+                .map(|run_set| ValueRows::of(&run_set.state))
+                .unwrap_or_default(),
             save_policy: parts.save_policy,
             model_identities: parts.model_identities,
             project_model_sources: parts.project_model_sources,

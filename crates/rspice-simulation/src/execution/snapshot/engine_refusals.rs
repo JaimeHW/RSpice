@@ -78,6 +78,14 @@ pub enum EngineRefusalKind {
         /// The deck instance of the block.
         instance: String,
     },
+    /// A deck the build refuses for the values its point sets: the design
+    /// builds without them.
+    PointValues {
+        /// The row and the value it cannot run, with the engine's reason.
+        message: String,
+        /// The row of the run set, where one alone sets the point's values.
+        dimension_id: Option<String>,
+    },
     /// Any other refusal the build raised, in the engine's words.
     Build {
         message: String,
@@ -379,12 +387,45 @@ impl PreparedRunSnapshot {
             verdicts.extend(alike.iter().map(|(deck, _)| deck.key()).zip(given));
         }
 
+        // Whether the run's own deck, which holds none of the points' values,
+        // builds at each temperature asked of it.
+        let mut designs: HashMap<(u8, u64), bool> = HashMap::new();
         for (task, deck) in dispatched {
             let Some(Some(verdict)) = verdicts.get(&deck.key()) else {
                 continue;
             };
             let refused = refused_task(task);
             for kind in task_refusals(task, verdict) {
+                let kind = match (kind, self.values_of(task)) {
+                    (EngineRefusalKind::Build { message, instance }, Some(point)) => {
+                        let design = DispatchedDeck {
+                            source: &self.executable_netlist,
+                            temperature: deck.temperature,
+                        };
+                        let builds =
+                            *designs.entry(deck.temperature.key()).or_insert_with(
+                                || match verdicts.get(&design.key()) {
+                                    Some(verdict) => {
+                                        matches!(verdict, Some(DeckVerdict::Built { .. }))
+                                    }
+                                    None => {
+                                        data_files.is_ok()
+                                            && self.design_builds(task, design, abort)
+                                    }
+                                },
+                            );
+                        if builds {
+                            let (message, dimension_id) = self.value_rows.refusal(point, &message);
+                            EngineRefusalKind::PointValues {
+                                message,
+                                dimension_id,
+                            }
+                        } else {
+                            EngineRefusalKind::Build { message, instance }
+                        }
+                    }
+                    (kind, _) => kind,
+                };
                 record(&mut check.refusals, kind, &refused);
             }
             if let DeckVerdict::Built { converters, .. } = verdict
@@ -394,6 +435,37 @@ impl PreparedRunSnapshot {
             }
         }
         check
+    }
+
+    /// The point whose values a row of the run set wrote into `task`'s deck,
+    /// where one did. A trial's values are drawn, not written in a row.
+    fn values_of<'a>(
+        &self,
+        task: &'a PreparedTask,
+    ) -> Option<&'a rspice_results::provenance::AnalysisResultPvtPoint> {
+        task.pvt_point
+            .as_ref()
+            .filter(|point| !self.value_rows.0.is_empty() && point.trial().is_none())
+    }
+
+    /// Whether the run's own `deck` builds, with the Verilog-A `task`'s
+    /// runner installs.
+    fn design_builds(
+        &self,
+        task: &PreparedTask,
+        deck: DispatchedDeck<'_>,
+        abort: &dyn rspice_core::abort_signal::AbortSignal,
+    ) -> bool {
+        let runtimes = task
+            .veriloga_runtimes
+            .as_ref()
+            .unwrap_or(&self.project_veriloga_runtimes)
+            .install();
+        runtimes.is_ok()
+            && matches!(
+                self.build_verdict(&deck.source.text(), deck.temperature, abort),
+                Some(DeckVerdict::Built { .. })
+            )
     }
 
     /// The deck one task's engine call builds, as the runner composes it: the
@@ -526,12 +598,11 @@ impl PreparedRunSnapshot {
                         {
                             EngineRefusalKind::ConnectRules { message, instance }
                         }
-                        rspice_core::SimulationError::BehavioralReference(_) => {
-                            EngineRefusalKind::Build {
-                                message: crate::error::SimulationError::from(error).sentence(),
-                                instance,
-                            }
-                        }
+                        rspice_core::SimulationError::BehavioralReference(_)
+                        | rspice_core::SimulationError::Circuit(_) => EngineRefusalKind::Build {
+                            message: crate::error::SimulationError::from(error).sentence(),
+                            instance,
+                        },
                         _ => EngineRefusalKind::Build { message, instance },
                     });
                 }

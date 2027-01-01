@@ -511,10 +511,7 @@ fn preparation_issue(
                 Some("Change the optimization setup so it has candidates to run"),
             )
         }
-        Some(PreparationSubject::RunSet { .. }) => (
-            "Corners & sweeps",
-            Some("Give every corner and sweep values that make points to run"),
-        ),
+        Some(PreparationSubject::RunSet { .. }) => (ROWS_CHECK, Some(ROWS_REQUIRED)),
         Some(PreparationSubject::Outputs) => (
             "Outputs",
             Some("Name in each output a node or part the design holds"),
@@ -563,6 +560,25 @@ fn preparation_issue(
                 PreflightRemediation::SavedOutput { name: None }
             }
             _ => preparation_remediation(error.stage(), error.line()),
+        },
+    }
+}
+
+/// The check a refusal about a corner or sweep stands under, and what it asks.
+const ROWS_CHECK: &str = "Corners & sweeps";
+const ROWS_REQUIRED: &str = "Give every corner and sweep values that make points to run";
+
+/// The blocker for a value of the corners and sweeps that the engine cannot
+/// build the design with, on the row that sets it where there is one.
+fn row_value_issue(message: &str, dimension: Option<&str>) -> PreflightIssue {
+    PreflightIssue {
+        check: ROWS_CHECK.to_owned(),
+        headline: None,
+        observed: message.to_owned(),
+        required: Some(ROWS_REQUIRED.to_owned()),
+        remediation: PreflightRemediation::RunSet {
+            dimension: dimension.map(str::to_owned),
+            mode: rspice_simulation_contract::run_set::RunMode::SweepsAndCorners,
         },
     }
 }

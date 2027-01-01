@@ -12,6 +12,56 @@ fn refusals_of(deck: &str, tasks: Vec<PreparedTask>) -> Vec<EngineRefusal> {
         .engine_refusals(&rspice_core::NoAbort)
 }
 
+/// A value of a row that leaves a part without one is refused on the row,
+/// with the value: the design builds without it. What the design itself
+/// cannot build is not.
+#[test]
+fn a_part_value_a_row_makes_impossible_is_refused_on_the_row() {
+    let of = |own: &str| {
+        let mut run = parts();
+        run.executable_netlist = format!(
+            "a divider\n.param N={own}\nV1 in 0 1\nR1 in out 1k\n\
+             R2 out 0 {{1k/(N-1)}}\n.op\n.end\n"
+        );
+        run.tasks = vec![prepared("op", "DC Operating Point", task())];
+        let run_set = global_parameter_run_set("N", &["1", "2", "3"]);
+        let row = run_set
+            .state
+            .enabled_dimensions()
+            .next()
+            .expect("the run set has its row")
+            .clone();
+        run.run_set = Some(run_set);
+        let refusals = PreparedRunSnapshot::new(run)
+            .expect("the decks read")
+            .engine_refusals(&rspice_core::NoAbort);
+        (refusals, row)
+    };
+
+    let (refusals, row) = of("2");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let EngineRefusalKind::PointValues {
+        message,
+        dimension_id,
+    } = &refusals[0].kind
+    else {
+        panic!("{refusals:?}");
+    };
+    assert_eq!(dimension_id.as_deref(), Some(row.id.as_str()));
+    assert!(
+        message.starts_with(&format!("The row {} cannot run ", row.name))
+            && message.contains("N = 1: Resistor 'R2'")
+            && message.contains("Division by zero"),
+        "{message}"
+    );
+
+    let (refusals, _) = of("1");
+    assert!(
+        matches!(refusals[0].kind, EngineRefusalKind::Build { .. }),
+        "the design's own value is at fault: {refusals:?}"
+    );
+}
+
 const FORCED_ISLAND: &str = "forced island\n\
 V1 in 0 1\n\
 R1 in 0 1k\n\
