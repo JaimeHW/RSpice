@@ -2675,16 +2675,18 @@ fn result_browser_analysis_head(
         .right();
     let domain_left = label_end + 6.0;
     if domain_left < text_right {
-        let available = text_right - domain_left;
-        let galley = ui.fonts_mut(|fonts| {
-            fonts.layout(
-                domain.to_owned(),
+        // Where the whole of it does not fit, the interval alone says more
+        // than nothing.
+        let interval = domain.split_once(" \u{b7} ").map(|(_, interval)| interval);
+        let fitting = std::iter::once(domain).chain(interval).find_map(|text| {
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
                 theme::sans(tokens::FS_MICRO, FontWeight::Medium),
                 c.text_faint,
-                available,
-            )
+            );
+            (galley.size().x <= text_right - domain_left).then_some(galley)
         });
-        if galley.rows.len() == 1 {
+        if let Some(galley) = fitting {
             ui.painter().galley(
                 egui::pos2(domain_left, rect.center().y - galley.size().y / 2.0),
                 galley,
