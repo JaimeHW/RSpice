@@ -26,11 +26,12 @@ use egui::Ui;
 use rspice_app_workbench::workbench::docks::console;
 use rspice_results::number_format::grouped_count;
 use rspice_results::point_readings::{
-    PointReading, PointValue, by_point, measured_by_point, spread,
+    PointNumber, PointReading, PointValue, by_point, measured_by_point, spread,
 };
+use rspice_results::saved_output::SavedOutputReceipt;
 use rspice_results::visualization_document::{MeasurementId, MeasurementWindow};
 use rspice_ui_kit::widgets::table::{
-    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, TableState,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, TableState, Tone,
 };
 use rspice_ui_kit::widgets::{chip_width, compact_chip};
 use rspice_vocabulary::property::shown_number_spelling;
@@ -41,6 +42,12 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 enum Reading {
     Value(String),
+    /// What the part that was solved of a run that was cut short gives, and
+    /// why the whole may give another.
+    Undecided {
+        text: String,
+        why: String,
+    },
     /// The least and the greatest of several points, and at which points.
     Spread {
         text: String,
@@ -114,7 +121,16 @@ fn over_points(
     format: &dyn Fn(f64, Option<&str>) -> String,
 ) -> (Vec<Reading>, Vec<PointRow>, Option<String>) {
     let one = |reading: &PointReading| match &reading.value {
-        PointValue::Value(value, unit) => Reading::Value(format(*value, unit.as_deref())),
+        PointValue::Value(number) => {
+            let text = format(number.value, number.unit.as_deref());
+            match &number.open {
+                Some(why) => Reading::Undecided {
+                    text: rspice_results::cut_short::undecided(&text),
+                    why: format!("Undecided: {why}."),
+                },
+                None => Reading::Value(text),
+            }
+        }
         PointValue::Failed(why) => Reading::Failed(why.clone()),
         PointValue::NotRun => Reading::Failed("The run has not solved this point.".to_owned()),
     };
@@ -162,6 +178,9 @@ fn over_points(
         if spread.not_run > 0 {
             note.push_str(&format!(", {} not run", grouped_count(spread.not_run)));
         }
+        if spread.open > 0 {
+            note.push_str(&format!(", {} undecided", grouped_count(spread.open)));
+        }
     }
     (readings, points, Some(note))
 }
@@ -183,7 +202,7 @@ fn spread_reading(
         ));
     };
     let number = |reading: &PointReading| match &reading.value {
-        PointValue::Value(value, unit) => format(*value, unit.as_deref()),
+        PointValue::Value(number) => format(number.value, number.unit.as_deref()),
         PointValue::Failed(_) | PointValue::NotRun => String::new(),
     };
     let at = |reading: &PointReading| {
@@ -200,6 +219,13 @@ fn spread_reading(
         hint.push_str(&format!(", nominal {}", number(nominal)));
     }
     hint.push('.');
+    if let Some(why) = readings.iter().find_map(PointReading::why_open) {
+        hint.push_str(&format!(
+            "\nUndecided at {} of {} points: {why}.",
+            grouped_count(spread.open),
+            grouped_count(readings.len()),
+        ));
+    }
     Reading::Spread {
         text: if least == greatest {
             least
@@ -269,7 +295,9 @@ fn row_text(row: &Row) -> Vec<String> {
     [name, expression, window]
         .into_iter()
         .chain(row.readings.iter().map(|reading| match reading {
-            Reading::Value(value) | Reading::Spread { text: value, .. } => value.clone(),
+            Reading::Value(value)
+            | Reading::Undecided { text: value, .. }
+            | Reading::Spread { text: value, .. } => value.clone(),
             Reading::Failed(_) | Reading::Absent => String::new(),
         }))
         .chain(std::iter::once(from(row).to_owned()))
@@ -352,38 +380,44 @@ fn output_rows(
         .into_iter()
         .map(|output| {
             let unit = output.value_unit();
-            let by_run =
-                runs.iter()
-                    .map(|run| {
-                        let late = simulation
-                            .late_output_receipts(run)
-                            .any(|(_, receipt)| receipt.output_id == output.id);
-                        let receipts = simulation.output_receipts(run, output.id);
-                        let read = |receipt: &rspice_results::saved_output::SavedOutputReceipt| {
-                            match &receipt.status {
-                                Status::Evaluated { value } => Some(Ok((value.value(), None))),
-                                Status::Unavailable { reason } => Some(Err(reason.clone())),
-                                _ => None,
-                            }
-                        };
-                        // One analysis can hold a receipt of the output per
-                        // reading; a number among them is what it read.
-                        let mut of_analysis = HashMap::new();
-                        for (position, receipt) in receipts {
-                            if let Some(reading) = read(receipt) {
-                                let held = of_analysis.entry(position).or_insert(reading.clone());
-                                if held.is_err() {
-                                    *held = reading;
-                                }
+            let by_run = runs
+                .iter()
+                .map(|run| {
+                    let late = simulation
+                        .late_output_receipts(run)
+                        .any(|(_, receipt)| receipt.output_id == output.id);
+                    let receipts = simulation.output_receipts(run, output.id);
+                    let read = |position: usize, receipt: &SavedOutputReceipt| match &receipt.status
+                    {
+                        Status::Evaluated { value } => Some(Ok(PointNumber {
+                            value: value.value(),
+                            unit: None,
+                            open: run
+                                .analyses
+                                .get(position)
+                                .and_then(|analysis| analysis.open_output(receipt)),
+                        })),
+                        Status::Unavailable { reason } => Some(Err(reason.clone())),
+                        _ => None,
+                    };
+                    // One analysis can hold a receipt of the output per
+                    // reading; a number among them is what it read.
+                    let mut of_analysis = HashMap::new();
+                    for (position, receipt) in receipts {
+                        if let Some(reading) = read(position, receipt) {
+                            let held = of_analysis.entry(position).or_insert(reading.clone());
+                            if held.is_err() {
+                                *held = reading;
                             }
                         }
-                        // The run's own reasons are said only beside a number.
-                        if !late && of_analysis.values().all(Result::is_err) {
-                            return Vec::new();
-                        }
-                        by_point(*run, |position, _| of_analysis.get(&position).cloned())
-                    })
-                    .collect::<Vec<_>>();
+                    }
+                    // The run's own reasons are said only beside a number.
+                    if !late && of_analysis.values().all(Result::is_err) {
+                        return Vec::new();
+                    }
+                    by_point(*run, |position, _| of_analysis.get(&position).cloned())
+                })
+                .collect::<Vec<_>>();
             let (readings, points, note) = over_points(&by_run, &|value, _| {
                 rspice_results::number_format::fmt_column_reading(value, &unit, digits)
             });
@@ -950,9 +984,11 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
     for (index, run) in page.runs.iter().enumerate() {
         let width = longest(&mut page.rows.iter().filter_map(
             |row| match row.readings.get(index) {
-                Some(Reading::Value(value) | Reading::Spread { text: value, .. }) => {
-                    Some(value.clone())
-                }
+                Some(
+                    Reading::Value(value)
+                    | Reading::Undecided { text: value, .. }
+                    | Reading::Spread { text: value, .. },
+                ) => Some(value.clone()),
                 _ => None,
             },
         ))
@@ -1023,6 +1059,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
         };
         cells.extend(row.readings.iter().map(|reading| match reading {
             Reading::Value(value) => Cell::quantity(value),
+            Reading::Undecided { text, why } => Cell::quantity(text).toned(Tone::Caution).hint(why),
             Reading::Spread { text, hint } => Cell::number(text).hint(hint),
             Reading::Failed(why) => Cell::absent().hint(why),
             Reading::Absent => Cell::absent().hint("This run did not measure it"),
@@ -1306,9 +1343,9 @@ pub(crate) fn page_rows(state: ResultsReads<'_>) -> (Vec<String>, Vec<RowText>) 
                 row.readings
                     .iter()
                     .map(|reading| match reading {
-                        Reading::Value(value) | Reading::Spread { text: value, .. } => {
-                            value.clone()
-                        }
+                        Reading::Value(value)
+                        | Reading::Undecided { text: value, .. }
+                        | Reading::Spread { text: value, .. } => value.clone(),
                         Reading::Failed(why) => format!("failed: {why}"),
                         Reading::Absent => "absent".to_owned(),
                     })
@@ -1445,6 +1482,55 @@ mod tests {
         .expect("the view lets it go");
         let (_, rows) = page_rows(state.results_reads());
         assert_eq!(rows[0].0, "max(V(gone))");
+    }
+
+    /// A run that was cut short gives the value of the part it solved, which
+    /// the table marks with Verify's word and says why, on the page and in
+    /// its copy alike. A card that ended in that part is not marked.
+    #[test]
+    fn a_value_that_reads_past_a_cut_short_run_is_marked_undecided() {
+        let plan = SimulationPlanId::new();
+        let mut run = completed_prepared_run(plan, ObjectRevision::INITIAL, digest(0x50));
+        let mut result = AnalysisResult::new(1, AnalysisType::Transient, "TRAN");
+        for (name, value) in [("vmax", 2.0), ("t_rise", 3.0)] {
+            result
+                .measurements
+                .push(rspice_core::MeasureResult::success(name, value));
+        }
+        result.checks.cut_short = Some(rspice_results::cut_short::CutShort {
+            last_time: 1.2e-3,
+            stop_time: 5e-3,
+            measurements: vec!["VMAX".to_owned()],
+            assertions: Vec::new(),
+        });
+        run.add_analysis(result);
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state.quick_frame();
+
+        let page = read_page(state.results_reads(), &HashSet::new());
+        let readings = page
+            .rows
+            .iter()
+            .map(|row| (row.name.as_str(), &row.readings[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            readings,
+            [
+                (
+                    "vmax",
+                    &Reading::Undecided {
+                        text: "undecided \u{b7} 2.000".to_owned(),
+                        why: "Undecided: the transient stopped at 1.2 ms of 5 ms, because its \
+                              results had no more room."
+                            .to_owned(),
+                    }
+                ),
+                ("t_rise", &Reading::Value("3.000".to_owned())),
+            ]
+        );
+        assert!(page.tsv().contains("undecided \u{b7} 2.000"));
     }
 
     /// A netlist's measurement of a run over temperatures is one row of its

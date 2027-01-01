@@ -52,6 +52,14 @@ impl CutShort {
     }
 }
 
+/// `number`, which the run did not go far enough to decide, marked with the
+/// word Verify says of it. The word stands first, so the number keeps its
+/// place in a column set to the right.
+#[must_use]
+pub fn undecided(number: &str) -> String {
+    format!("undecided \u{b7} {number}")
+}
+
 /// The measurements that end at an event they find: once found, nothing later
 /// moves it, as long as no level is taken from the whole trace.
 const EVENTS: [&str; 8] = [

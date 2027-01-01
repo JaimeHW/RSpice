@@ -14,12 +14,23 @@ use crate::waveform::RetainedWaveform;
 /// What one point read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PointValue {
-    /// A number, in its unit where the measurement has one.
-    Value(f64, Option<String>),
+    /// A number.
+    Value(PointNumber),
     /// Nothing, because the simulation or the measurement failed: why.
     Failed(String),
     /// Nothing, because the run has not solved the point.
     NotRun,
+}
+
+/// The number one point read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointNumber {
+    pub value: f64,
+    /// Its unit, where the measurement has one.
+    pub unit: Option<String>,
+    /// Why it is not decided: it reads past the end of a run that was cut
+    /// short, so it is what the part that was solved gives.
+    pub open: Option<String>,
 }
 
 /// One point's reading.
@@ -102,7 +113,16 @@ impl PointReading {
     #[must_use]
     pub const fn number(&self) -> Option<f64> {
         match &self.value {
-            PointValue::Value(value, _) => Some(*value),
+            PointValue::Value(number) => Some(number.value),
+            PointValue::Failed(_) | PointValue::NotRun => None,
+        }
+    }
+
+    /// Why the number the point read is not decided, when it is not.
+    #[must_use]
+    pub fn why_open(&self) -> Option<&str> {
+        match &self.value {
+            PointValue::Value(number) => number.open.as_deref(),
             PointValue::Failed(_) | PointValue::NotRun => None,
         }
     }
@@ -128,7 +148,7 @@ fn point_words(point: &AnalysisResultPvtPoint) -> String {
 /// not solved, is a reading without a number.
 pub fn by_point<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>>(
     run: &SimulationRun<A>,
-    read: impl Fn(usize, &AnalysisResult<W>) -> Option<Result<(f64, Option<String>), String>>,
+    read: impl Fn(usize, &AnalysisResult<W>) -> Option<Result<PointNumber, String>>,
 ) -> Vec<PointReading> {
     let source = |analysis: &AnalysisResult<W>| {
         analysis.provenance().map(|provenance| {
@@ -148,7 +168,7 @@ pub fn by_point<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>>(
             continue;
         }
         let value = match read(position, analysis) {
-            Some(Ok((value, unit))) => PointValue::Value(value, unit),
+            Some(Ok(number)) => PointValue::Value(number),
             Some(Err(why)) => PointValue::Failed(why),
             None if !analysis.success => {
                 let why = analysis
@@ -212,14 +232,15 @@ pub fn measured_by_point<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>
             .find(|measured| measured.name == name)?;
         Some(match (&measured.error, measured.value) {
             (Some(error), _) => Err(error.clone()),
-            (None, Some(value)) => Ok((
+            (None, Some(value)) => Ok(PointNumber {
                 value,
-                measured
+                unit: measured
                     .units
                     .as_ref()
                     .and_then(|units| units.value.symbol())
                     .map(str::to_owned),
-            )),
+                open: analysis.open_measurement(measured),
+            }),
             (None, None) => Err(NO_VALUE.to_owned()),
         })
     })
@@ -347,6 +368,8 @@ pub struct Spread<'a> {
     pub nominal: Option<&'a PointReading>,
     pub failed: usize,
     pub not_run: usize,
+    /// The points whose number is not decided.
+    pub open: usize,
 }
 
 /// The spread of `readings`; `None` when no point read a number.
@@ -372,5 +395,9 @@ pub fn spread(readings: &[PointReading]) -> Option<Spread<'_>> {
             .find(|reading| reading.nominal && reading.number().is_some()),
         failed: count(|value| matches!(value, PointValue::Failed(_))),
         not_run: count(|value| matches!(value, PointValue::NotRun)),
+        open: readings
+            .iter()
+            .filter(|reading| reading.why_open().is_some())
+            .count(),
     })
 }

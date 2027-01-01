@@ -589,15 +589,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                 value: measurement.value.filter(|value| value.is_finite()),
                 passed: measurement.passed && measurement.error.is_none(),
                 failure: measurement.error.clone(),
-                open: self
-                    .checks
-                    .cut_short
-                    .as_ref()
-                    .filter(|cut| {
-                        !measurement.failure_limit_exceeded
-                            && cut.leaves_measurement_open(&measurement.name)
-                    })
-                    .map(crate::cut_short::CutShort::reason),
+                open: self.open_measurement(measurement),
             })
             .collect::<Vec<_>>();
         if !measurements.is_empty() {
@@ -613,6 +605,33 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             })
             .into_iter()
             .collect()
+    }
+
+    /// Why `measurement`, one of this analysis's `.MEAS` results, is not
+    /// decided: it reads past the end of a run that was cut short.
+    #[must_use]
+    pub fn open_measurement(&self, measurement: &rspice_core::MeasureResult) -> Option<String> {
+        self.checks
+            .cut_short
+            .as_ref()
+            .filter(|cut| {
+                !measurement.failure_limit_exceeded
+                    && cut.leaves_measurement_open(&measurement.name)
+            })
+            .map(crate::cut_short::CutShort::reason)
+    }
+
+    /// Why what `receipt` read on this analysis is not decided, as
+    /// [`Self::open_measurement`] says of a `.MEAS` result.
+    #[must_use]
+    pub fn open_output(&self, receipt: &crate::saved_output::SavedOutputReceipt) -> Option<String> {
+        self.checks
+            .cut_short
+            .as_ref()
+            .filter(|cut| {
+                cut.leaves_output_open(&receipt.source_expression, receipt.value().is_some())
+            })
+            .map(crate::cut_short::CutShort::reason)
     }
 
     /// The value the run kept for the plan output `output` on this analysis,
@@ -633,17 +652,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                     .map(crate::saved_output::ScalarOutputValue::value),
                 passed: receipt.value().is_some(),
                 failure: no_value_reason(receipt),
-                open: self
-                    .checks
-                    .cut_short
-                    .as_ref()
-                    .filter(|cut| {
-                        cut.leaves_output_open(
-                            &receipt.source_expression,
-                            receipt.value().is_some(),
-                        )
-                    })
-                    .map(crate::cut_short::CutShort::reason),
+                open: self.open_output(receipt),
             })
             .collect()
     }

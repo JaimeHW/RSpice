@@ -589,14 +589,18 @@ pub fn retained_result_artifacts(
             // The value in the unit the measurement implies, or bare with its
             // prefix where that is not known.
             measurement.value.map(|value| {
-                rspice_results::number_format::fmt_measured(
+                let number = rspice_results::number_format::fmt_measured(
                     value,
                     measurement
                         .units
                         .as_ref()
                         .and_then(|units| units.value.symbol()),
                     4,
-                )
+                );
+                match analysis.open_measurement(measurement) {
+                    Some(_) => rspice_results::cut_short::undecided(&number),
+                    None => number,
+                }
             }),
             ResultViewer::Table,
         );
