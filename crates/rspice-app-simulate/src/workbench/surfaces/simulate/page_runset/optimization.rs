@@ -52,6 +52,8 @@ pub(crate) struct OptimizationPage {
     picker: Option<Picker>,
     /// What Steps holds while it is typed in, and why it was refused.
     steps: Option<(String, Option<String>)>,
+    /// The same for Seed.
+    seed: Option<(String, Option<String>)>,
     /// Add goal takes the keyboard when the bar is next drawn: where a
     /// press on "no goals set" lands.
     pub(super) focus_add_goal: bool,
@@ -59,9 +61,10 @@ pub(crate) struct OptimizationPage {
 
 /// Why the page's refused text was refused, while its field still holds it.
 pub(super) fn refused_field(page: &OptimizationPage) -> Option<String> {
-    page.steps
-        .as_ref()
-        .and_then(|(_, refused)| refused.clone())
+    [&page.steps, &page.seed]
+        .into_iter()
+        .flatten()
+        .find_map(|(_, refused)| refused.clone())
         .or_else(|| page.open.as_ref().and_then(OpenCell::refusal))
 }
 
@@ -329,8 +332,49 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     pickers(ui, cx, &outputs);
 }
 
+/// A typed whole number of the search: `held` until it is typed over, its
+/// text kept in `slot` meanwhile, committed as the edit `read` makes of it
+/// when the field lets go, or refused there with its reason.
+fn whole_number_row<N: std::str::FromStr + PartialEq + Copy + std::fmt::Display>(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    label: &str,
+    hint: &str,
+    slot: fn(&mut OptimizationPage) -> &mut Option<(String, Option<String>)>,
+    held: N,
+    read: impl FnOnce(Option<N>) -> Result<OptimizationEdit, &'static str>,
+) {
+    let typed = slot(&mut cx.state.run_set.optimization).take();
+    let was_typed = typed.is_some();
+    let (mut text, refused) = typed.unwrap_or_else(|| (held.to_string(), None));
+    let response = property_row_number_input(ui, label, &mut text, refused.is_some());
+    let response = response.on_hover_text(refused.as_deref().unwrap_or(hint));
+    let escaped = ui.input(|input| input.key_pressed(Key::Escape));
+    // A field that lost the keyboard while the page was not drawn commits
+    // the first time it is drawn again.
+    let released = response.lost_focus()
+        || (was_typed && refused.is_none() && !response.has_focus())
+        || (response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
+    if released && !escaped {
+        let number = text.trim().parse::<N>().ok();
+        if number == Some(held) {
+            return;
+        }
+        match read(number) {
+            Ok(change) => edit(cx, change),
+            Err(reason) => {
+                record_plan_refusal(cx, reason.to_owned());
+                *slot(&mut cx.state.run_set.optimization) = Some((text, Some(reason.to_owned())));
+            }
+        }
+    } else if !escaped && (response.has_focus() || refused.is_some()) {
+        *slot(&mut cx.state.run_set.optimization) = Some((text, refused));
+    }
+}
+
 /// How the run searches: its method, how many candidates it may simulate,
-/// and whether it ends at the first that meets every goal.
+/// the seed of a Global search, and whether it ends at the first candidate
+/// that meets every goal.
 fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let setup = cx.model.sim_setup.run_set.optimization.clone();
     let mut chosen = OptimizationMethod::ALL
@@ -354,32 +398,33 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
     }
 
-    let typed = cx.state.run_set.optimization.steps.take();
-    let was_typed = typed.is_some();
-    let (mut text, refused) = typed.unwrap_or_else(|| (setup.steps.to_string(), None));
-    let response = property_row_number_input(ui, "Steps", &mut text, refused.is_some());
-    let response = match &refused {
-        Some(reason) => response.on_hover_text(reason.as_str()),
-        None => response.on_hover_text("The most candidates the run simulates."),
-    };
-    let escaped = ui.input(|input| input.key_pressed(Key::Escape));
-    // A field that lost the keyboard while the page was not drawn commits
-    // the first time it is drawn again.
-    let released = response.lost_focus()
-        || (was_typed && refused.is_none() && !response.has_focus())
-        || (response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
-    if released && !escaped {
-        match text.trim().parse::<u32>() {
-            Ok(steps) if steps == setup.steps => {}
-            Ok(steps) if steps > 0 => edit(cx, OptimizationEdit::SetSteps(steps)),
-            _ => {
-                let reason = "Steps must be a whole number of 1 or more.".to_owned();
-                record_plan_refusal(cx, reason.clone());
-                cx.state.run_set.optimization.steps = Some((text, Some(reason)));
-            }
-        }
-    } else if !escaped && (response.has_focus() || refused.is_some()) {
-        cx.state.run_set.optimization.steps = Some((text, refused));
+    whole_number_row(
+        ui,
+        cx,
+        "Steps",
+        "The most candidates the run simulates.",
+        |page| &mut page.steps,
+        setup.steps,
+        |steps| match steps {
+            Some(steps) if steps > 0 => Ok(OptimizationEdit::SetSteps(steps)),
+            _ => Err("Steps must be a whole number of 1 or more."),
+        },
+    );
+    if setup.method == OptimizationMethod::Global {
+        whole_number_row(
+            ui,
+            cx,
+            "Seed",
+            "The seed the search draws its candidates from: the same seed tries the same ones.",
+            |page| &mut page.seed,
+            setup.seed,
+            |seed| {
+                seed.map(OptimizationEdit::SetSeed)
+                    .ok_or("The seed must be a whole number of 0 or more.")
+            },
+        );
+    } else {
+        cx.state.run_set.optimization.seed = None;
     }
 
     let mut stop = setup.stop_when_met;

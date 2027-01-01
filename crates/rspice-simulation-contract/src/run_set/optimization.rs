@@ -210,6 +210,9 @@ pub struct OptimizationSetup {
     pub method: OptimizationMethod,
     /// The most search steps the run takes.
     pub steps: u32,
+    /// The seed a Global search draws its walk from: the same seed tries the
+    /// same candidates.
+    pub seed: u64,
     /// End the run at the first point that meets every goal; a run with a
     /// goal that [no value meets](Self::endless_goal) never ends so.
     pub stop_when_met: bool,
@@ -221,6 +224,7 @@ impl Default for OptimizationSetup {
         Self {
             method: OptimizationMethod::Local,
             steps: 50,
+            seed: 12345,
             stop_when_met: true,
             goals: Vec::new(),
         }
@@ -296,6 +300,7 @@ impl OptimizationSetup {
 pub enum OptimizationEdit {
     SetMethod(OptimizationMethod),
     SetSteps(u32),
+    SetSeed(u64),
     SetStopWhenMet(bool),
     /// Add a goal on `output`; `target` starts it from the output's limit.
     AddGoal {
@@ -331,6 +336,7 @@ impl OptimizationEdit {
         match self {
             Self::SetMethod(_) => "set-optimization-method",
             Self::SetSteps(_) => "set-optimization-steps",
+            Self::SetSeed(_) => "set-optimization-seed",
             Self::SetStopWhenMet(_) => "set-optimization-stop",
             Self::AddGoal { .. } => "add-goal",
             Self::SetGoalOutput { .. } => "set-goal-output",
@@ -375,6 +381,7 @@ impl OptimizationEdit {
             Self::SetMethod(method) => setup.method = *method,
             Self::SetSteps(0) => return Err("Steps must be at least 1.".to_owned()),
             Self::SetSteps(steps) => setup.steps = *steps,
+            Self::SetSeed(seed) => setup.seed = *seed,
             Self::SetStopWhenMet(on) => setup.stop_when_met = *on,
             Self::AddGoal {
                 output,
@@ -428,6 +435,7 @@ impl OptimizationEdit {
         match self {
             Self::SetMethod(method) => format!("Optimization searches {}", method.label()),
             Self::SetSteps(steps) => format!("Optimization takes at most {steps} steps"),
+            Self::SetSeed(seed) => format!("Optimization seed {seed}"),
             Self::SetStopWhenMet(true) => "Optimization stops when every goal is met".to_owned(),
             Self::SetStopWhenMet(false) => "Optimization takes every step, met or not".to_owned(),
             Self::AddGoal { .. } => "Added a goal".to_owned(),

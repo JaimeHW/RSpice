@@ -315,7 +315,7 @@ impl Readied {
         }
         let method = match setup.method {
             OptimizationMethod::Local => CandidateMethod::Local,
-            OptimizationMethod::Global => CandidateMethod::Global,
+            OptimizationMethod::Global => CandidateMethod::Global { seed: setup.seed },
         };
         let search = CandidateSearch::new(candidates, method, setup.steps as usize)
             .map_err(|reason| NotReady::Search(words_of(&reason)))?;

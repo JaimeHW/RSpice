@@ -128,16 +128,20 @@ impl OptimizerEngine {
             .map(|_| self.next_random())
             .collect();
 
-        // Generate random neighbor
+        // A move reaches over the whole range at the start and narrows as the
+        // search cools: the first moves cover the range, wherever they start,
+        // and the last ones stay near the point the search has come to. It is
+        // drawn from the part of its reach inside the bounds, so none is
+        // spent on a bound itself.
+        let width = (self.temperature / self.config.sa_initial_temp)
+            .sqrt()
+            .min(1.0);
         let mut neighbor_vars = self.current_vars();
         for (i, var) in self.variables.iter().enumerate() {
-            let perturbation = if var.quantum.is_some() {
-                (perturbations[i] - 0.5) * 2.0 * var.displacement(self.step_size)
-            } else {
-                // Preserve the continuous search's arithmetic and seeded sequence.
-                (perturbations[i] - 0.5) * 2.0 * (var.max - var.min) * self.step_size
-            };
-            let new_val = var.proposal(var.value + perturbation);
+            let reach = var.displacement(width);
+            let low = (var.value - reach).max(var.min);
+            let high = (var.value + reach).min(var.max);
+            let new_val = var.proposal(low + perturbations[i] * (high - low));
             neighbor_vars.insert(var.name.clone(), new_val);
         }
 
