@@ -257,7 +257,11 @@ impl Field {
     /// What an empty field shows in its value's place: what the engine does
     /// while the plan states no value, read from the engine, not a default
     /// of the page's own. A field an untouched plan states shows that value.
+    /// A number carries its unit here; words have none.
     fn stand_in(self, options: &SimulationOptions) -> String {
+        let unit = self
+            .unit()
+            .map_or_else(String::new, |unit| format!(" {unit}"));
         match self {
             // Each transient steps at up to its own step time.
             Self::MaxTimestep => "Transient step".to_owned(),
@@ -267,15 +271,22 @@ impl Field {
                 crate::simulation::plan::option_text(options.reltol)
             ),
             Self::LteAbstol => format!(
-                "{} (voltage tolerance)",
+                "{}{unit} (voltage tolerance)",
                 crate::simulation::plan::option_text(options.vntol)
             ),
             // No resistance from the nodes to ground.
             Self::Rshunt => "None".to_owned(),
             // The statistical functions draw from the engine's fixed stream.
             Self::Seed => rspice_core::netlist::expr::DEFAULT_RANDOM_SEED.to_string(),
-            _ => self.default_text(),
+            _ => self.default_text() + &unit,
         }
+    }
+
+    /// The unit to print behind `text` in the field: only behind a number,
+    /// so words, an empty field's hint and a number typed with its own unit
+    /// take none.
+    fn unit_behind(self, text: &str) -> Option<&'static str> {
+        self.unit().filter(|_| text.trim().parse::<f64>().is_ok())
     }
 
     /// What hovering the field says: the option it writes and what applies
@@ -848,13 +859,8 @@ fn typed_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, field: Field) {
             property_row_input_with_default(ui, field.label(), text, &default, reason.is_some())
         })
         .inner;
-    if let Some(unit) = field.unit() {
-        let shown = if text.is_empty() {
-            default.as_str()
-        } else {
-            text.as_str()
-        };
-        paint_unit(ui, &response, shown, unit);
+    if let Some(unit) = field.unit_behind(text) {
+        paint_unit(ui, &response, text, unit);
     }
     let escaped = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape));
     let typed = text.clone();
@@ -874,7 +880,7 @@ fn typed_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, field: Field) {
     }
 }
 
-/// The unit after the value's words, muted, as a reading prints it.
+/// The unit after the number `shown`, muted, as a reading prints it.
 fn paint_unit(ui: &Ui, response: &egui::Response, shown: &str, unit: &str) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter();
@@ -914,8 +920,9 @@ mod tests {
     /// An empty field says what the engine does while the plan states no
     /// value: a transient steps at up to its own step, the truncation factor
     /// is the compatibility's, the step error is bounded by the voltage
-    /// tolerances, no node is shunted,
-    /// and the statistical functions draw from the engine's fixed stream.
+    /// tolerances, no node is shunted, and the statistical functions draw
+    /// from the engine's fixed stream. A number there carries its unit, and
+    /// the field prints one of its own only behind a number typed in it.
     #[test]
     fn an_empty_field_says_what_applies() {
         let options = SimulationOptions {
@@ -938,7 +945,7 @@ mod tests {
                 "Transient step",
                 "2",
                 "2e-3 (relative tolerance)",
-                "5e-6 (voltage tolerance)",
+                "5e-6 V (voltage tolerance)",
                 "None",
                 "1",
             ]
@@ -963,6 +970,11 @@ mod tests {
             "1e-3",
             "a stated field shows its default"
         );
+        assert_eq!(Field::Gmin.stand_in(&options), "1e-12 S");
+        assert_eq!(Field::Gmin.unit_behind("2e-12"), Some("S"));
+        for text in ["", "2 pS", "none"] {
+            assert_eq!(Field::Gmin.unit_behind(text), None, "{text}");
+        }
     }
 
     /// Behaviour offers "As the netlist says" only on a netlist test, whose
