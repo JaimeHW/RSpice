@@ -18,6 +18,8 @@ use crate::state::DesignVariable;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
+mod open_point;
+
 /// A session whose run set declares nothing, whose plan owns `variables`
 /// and whose design is the voltage divider, with its supply VCC.
 fn seeded(variables: &[(&str, &str)]) -> FeatureHarness<SimulateFeature> {

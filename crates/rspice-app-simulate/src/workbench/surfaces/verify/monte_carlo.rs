@@ -413,8 +413,8 @@ fn commit_limit(
     .map(|_| ())
 }
 
-/// Where a trial sits in its analysis's family, for the family view's
-/// filter. A Corners & sweeps trial is an analysis of its own, which opens
+/// Where a trial sits in its analysis's family, for Results to select it
+/// there. A Corners & sweeps trial is an analysis of its own, which opens
 /// whole.
 fn trial_evidence(run: &crate::state::SimulationRun, trial: &Trial) -> Option<Evidence> {
     let analysis = run.analyses.get(trial.analysis)?;
@@ -431,6 +431,25 @@ fn trial_evidence(run: &crate::state::SimulationRun, trial: &Trial) -> Option<Ev
         analysis: trial.analysis,
         sample,
     })
+}
+
+/// The specification a trial opens Results on where the reader points at none:
+/// the first it fails, else the first that judges it, as the inspector lists
+/// them.
+fn leading_specification<'s>(
+    sheet: &'s Sheet,
+    campaign: &model::Campaign,
+    trial: usize,
+) -> Option<&'s Row> {
+    let judged = campaign.rows.iter().filter_map(|index| {
+        let row = &sheet.rows[*index];
+        Some((row, row.statistics.as_ref()?.trials.get(trial)?))
+    });
+    judged
+        .clone()
+        .find(|(_, trial)| !trial.passing)
+        .or_else(|| judged.clone().next())
+        .map(|(row, _)| row)
 }
 
 /// A seed in decimal, as the Monte Carlo setup takes it and Results spells
@@ -1033,10 +1052,14 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     },
                 );
             }
-            open = asked.open.and_then(|trial| {
+            open = asked.open.and_then(|(trial, specification)| {
                 let run = cx.model.simulation.active_run()?;
-                let row = &sheet.rows[*campaign.rows.first()?];
-                trial_evidence(run, row.statistics.as_ref()?.trials.get(trial)?)
+                let row = specification.map_or_else(
+                    || leading_specification(sheet, campaign, trial),
+                    |row| sheet.rows.get(row),
+                )?;
+                let evidence = trial_evidence(run, row.statistics.as_ref()?.trials.get(trial)?)?;
+                Some((evidence, row.measurement.clone()))
             });
             if export == Some(Export::Trials) {
                 csv = Some((export::TRIALS, trials_view::trials_csv(&shown)));
@@ -1067,8 +1090,8 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let session = &mut cx.state.verification;
         export::save(ui.ctx(), session, kind, csv.into_bytes());
     }
-    if let Some(evidence) = open {
-        open_in_results(cx, evidence);
+    if let Some((evidence, measurement)) = open {
+        open_in_results(cx, evidence, &measurement);
     }
     if let Some((open, comparison, unit)) = committed {
         match commit_limit(cx, &open, &comparison, &unit) {

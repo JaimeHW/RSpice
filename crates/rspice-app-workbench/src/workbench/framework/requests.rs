@@ -522,26 +522,23 @@ impl Request for ShowWaveforms {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Narrow the Family slicing form to this filter. Raised by a hand-off that
-/// opens the form on one member of a family, just before it runs the form's
-/// command, and taken straight after that command returns: opening the form
-/// seeds its filter from the policy in force, and the member has to survive
-/// that seeding.
-#[derive(Clone, Debug)]
-pub struct SetFamilyFilter(pub String);
-
-impl Request for SetFamilyFilter {
-    const DRAIN: Drain = Drain::AfterContribution;
+/// Show one value of the shown analysis's family on the sheet that draws it:
+/// against the swept quantity on the Sweep sheet, or over the trials on the
+/// Histogram. Raised by every hand-off that opens Results on a value of a
+/// sweep, a corner table or a Monte Carlo analysis, as it runs the command
+/// that brings the run forward, and taken straight after that command
+/// returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowFamilyValue {
+    /// The value, by the name the sheet lists it under; `None` leaves the
+    /// sheet on the one it draws.
+    pub output: Option<String>,
+    /// The point to mark, by its row in the sweep, or the trial to select, by
+    /// its place among the trials the run kept; `None` marks none.
+    pub row: Option<usize>,
 }
 
-/// Draw this output, by the name the sweep table gives it, in Results' sweep
-/// viewer. Raised by a hand-off that opens the viewer on one measurement
-/// across a sweep's points, as it runs the viewer's command, and taken
-/// straight after that command returns.
-#[derive(Clone, Debug)]
-pub struct ShowSweepOutput(pub String);
-
-impl Request for ShowSweepOutput {
+impl Request for ShowFamilyValue {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 

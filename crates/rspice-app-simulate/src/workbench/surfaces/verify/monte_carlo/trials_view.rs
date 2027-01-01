@@ -264,8 +264,9 @@ pub(in super::super) struct TrialsAsked {
     pub(in super::super) specification: Option<usize>,
     /// The trial the reader chose, by its place in the campaign.
     pub(in super::super) trial: Option<usize>,
-    /// The trial whose results the reader asked to open.
-    pub(in super::super) open: Option<usize>,
+    /// The trial whose results the reader asked to open, and the
+    /// specification whose value they pointed at, by its place in the sheet.
+    pub(in super::super) open: Option<(usize, Option<usize>)>,
 }
 
 /// Draw the Trials view.
@@ -420,7 +421,28 @@ pub(in super::super) fn trials_view(
         }
     }
     if let Some(row) = response.activate.filter(|row| *row >= first_trial) {
-        asked.open = view.trials.get(row - first_trial).copied();
+        // A double-click points at a value, and Enter acts on the cell the
+        // selection is on.
+        let column = response
+            .double_clicked
+            .filter(|cell| cell.row == row)
+            .map_or_else(
+                || {
+                    state
+                        .selection
+                        .as_ref()
+                        .and_then(|selection| selection.column)
+                },
+                |cell| cell.column,
+            );
+        let specification = column
+            .and_then(|column| column.checked_sub(LEADING))
+            .and_then(|column| view.columns.get(column))
+            .copied();
+        asked.open = view
+            .trials
+            .get(row - first_trial)
+            .map(|trial| (*trial, specification));
     }
     asked
 }

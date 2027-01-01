@@ -20,7 +20,6 @@
 
 use std::collections::HashMap;
 
-use rspice_results::family_projection::FamilyManifest;
 use rspice_results::number_format::grouped_count;
 use rspice_results::verification::{
     Cell as SheetCell, CellStatus, Evidence, Point, PointAxis, Row, RowStatus, Sheet,
@@ -33,9 +32,9 @@ use crate::ui::widgets::table::{
     Cell, Column, ContextRequest, CopiedOnly, DataTable, RowKey, Selection, SortKey, Span,
     TableState, TextRun, fitted_standard_width,
 };
-use crate::workbench::framework::command_registry::ids;
-use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
+use crate::workbench::framework::requests::ShowFamilyValue;
 use crate::workbench::simulate::commands::SimulateCommand;
+use crate::workbench::surfaces::open_in_results::{self as hop, Target};
 
 mod grouped;
 mod layout;
@@ -767,45 +766,29 @@ pub(super) fn open_by_point(cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Open the analysis of the run Verify reads that `evidence` names in
-/// Results, narrowed to the member of its family it names where the family
-/// view can be.
-pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence) {
-    if !cx.model.simulation.select_analysis(evidence.analysis) {
-        record_action(
-            &mut cx.state.verification,
-            Err("Nothing was opened: the analysis is no longer in this run.".to_owned()),
-        );
-        return;
-    }
-    record_action(&mut cx.state.verification, Ok(()));
-    let filter = evidence
-        .sample
-        .map(|sample| format!("sample = {}", sample + 1))
-        .filter(|filter| {
-            cx.model
-                .simulation
-                .active_analysis()
-                .and_then(|analysis| {
-                    FamilyManifest::from_metadata(
-                        analysis.analysis_type,
-                        analysis.family_metadata.as_ref(),
-                    )
-                    .ok()?
-                })
-                .is_some_and(|family| {
-                    family
-                        .matching_source_indices(filter)
-                        .is_ok_and(|members| !members.is_empty())
-                })
-        });
-    cx.wb.activate(crate::workbench::state::Workspace::Results);
-    if let Some(filter) = filter {
-        // The family form seeds its filter when its command opens it, so the
-        // member is narrowed to once that command has run.
-        cx.wb.outbox.push(SetFamilyFilter(filter));
-        cx.execute(ids::FAMILY_SLICING);
-    }
+/// Why nothing of a run that left the history can be opened.
+const NO_RUN: &str = "The run is no longer kept.";
+
+/// Open what `measurement` was read from in Results, at the point `evidence`
+/// names in the run Verify reads: an analysis whole where the point has one
+/// of its own, else the sheet that draws the points of its analysis, with the
+/// point marked.
+pub(super) fn open_in_results(
+    cx: &mut Cx<'_, SimulateFeature>,
+    evidence: Evidence,
+    measurement: &str,
+) {
+    let opened = cx
+        .model
+        .simulation
+        .active_run()
+        .ok_or(NO_RUN)
+        .and_then(|run| hop::target(run, evidence, measurement))
+        .and_then(|target| hop::open(cx, target));
+    record_action(
+        &mut cx.state.verification,
+        opened.map_err(|why| format!("Nothing was opened. {why}")),
+    );
 }
 
 /// The name Results' sweep viewer draws `row`'s measurement under across
@@ -832,18 +815,20 @@ fn sweep_output(
 /// ADE plots across corners: `output` is the measurement, by the name the
 /// viewer draws it under.
 fn plot_across_corners(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence, output: String) {
-    if !cx.model.simulation.select_analysis(evidence.analysis) {
-        record_action(
-            &mut cx.state.verification,
-            Err("Nothing was plotted: the analysis is no longer in this run.".to_owned()),
-        );
-        return;
-    }
-    record_action(&mut cx.state.verification, Ok(()));
-    cx.wb.activate(crate::workbench::state::Workspace::Results);
-    cx.execute(ids::RESULT_SWEEP);
-    // The viewer opens on the measurement once its command has run.
-    cx.wb.outbox.push(ShowSweepOutput(output));
+    let plotted = hop::open(
+        cx,
+        Target {
+            analysis: evidence.analysis,
+            value: Some(ShowFamilyValue {
+                output: Some(output),
+                row: None,
+            }),
+        },
+    );
+    record_action(
+        &mut cx.state.verification,
+        plotted.map_err(|why| format!("Nothing was plotted. {why}")),
+    );
 }
 
 /// One section of what the inspector states about a selection.
@@ -1183,10 +1168,11 @@ fn copy_asked(ui: &Ui, table: &str) -> bool {
 }
 
 /// The row menu of a Corners table: Open in Results for the cell `cell_at`
-/// names by its row, as a specification and a point of the sheet, and Plot
-/// across corners where the analysis behind it has other points to plot the
-/// specification's measurement across; Copy for any row, which the table
-/// answers the frame after.
+/// names by its row, as a specification and a point of the sheet, greyed with
+/// the reason where nothing of it can be opened, and Plot across corners where
+/// the analysis behind it has other points to plot the specification's
+/// measurement across; Copy for any row, which the table answers the frame
+/// after.
 /// Returns the cell action taken.
 fn cell_menu(
     ui: &Ui,
@@ -1205,17 +1191,22 @@ fn cell_menu(
             .zip(row)
             .zip(evidence)
             .is_some_and(|((run, row), evidence)| sweep_output(run, row, evidence).is_some());
-        let mut items = Vec::new();
-        if evidence.is_some() {
-            items.push(("Open in Results", CellAction::Open));
-        }
+        let refusal = if cell.is_none() {
+            Some("Open this on one of the row's values.")
+        } else {
+            match run.zip(row).zip(evidence) {
+                Some(((run, row), evidence)) => hop::target(run, evidence, &row.measurement).err(),
+                None => Some("This point has no result to open."),
+            }
+        };
+        let mut items = vec![("Open in Results", CellAction::Open, refusal)];
         if plots {
-            items.push(("Plot across corners", CellAction::Plot));
+            items.push(("Plot across corners", CellAction::Plot, None));
         }
-        items.push(("Copy", CellAction::Copy));
+        items.push(("Copy", CellAction::Copy, None));
         items
     };
-    let (row, choice) = super::checks::row_menu(ui, table, request, items)?;
+    let (row, choice) = super::checks::row_menu_refusing(ui, table, request, items)?;
     match items(row).get(choice)?.1 {
         CellAction::Copy => {
             ask_copy(ui, table);
@@ -1332,17 +1323,18 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let sheet = cx.model.simulation.verification_sheet()?;
         let row = sheet.rows.get(row)?;
         let evidence = row.cells.get(point)?.evidence?;
-        let output = (action == CellAction::Plot)
-            .then(|| sweep_output(run, row, evidence))
-            .flatten();
-        Some((action, evidence, output))
+        // The value by the name its action reads it under.
+        let value = match action {
+            CellAction::Open => row.measurement.clone(),
+            CellAction::Plot => sweep_output(run, row, evidence)?,
+            CellAction::Copy => return None,
+        };
+        Some((action, evidence, value))
     });
     match asked {
-        Some((CellAction::Open, evidence, _)) => open_in_results(cx, evidence),
-        Some((CellAction::Plot, evidence, Some(output))) => {
-            plot_across_corners(cx, evidence, output);
-        }
-        Some((CellAction::Plot, _, None) | (CellAction::Copy, ..)) | None => {}
+        Some((CellAction::Open, evidence, value)) => open_in_results(cx, evidence, &value),
+        Some((CellAction::Plot, evidence, value)) => plot_across_corners(cx, evidence, value),
+        Some((CellAction::Copy, ..)) | None => {}
     }
 }
 

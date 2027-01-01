@@ -279,6 +279,65 @@ fn a_corner_run_keeps_only_the_quantities_that_differ() {
     assert_eq!(table.numeric_axes().count(), 0);
 }
 
+/// A family that measured every point holds its members in its rows' order.
+/// One that lost some names each by what it was solved at, and a corner that
+/// two rows share, at two temperatures, names neither.
+#[test]
+fn a_member_keeps_its_row_where_the_family_lost_others() {
+    use crate::family_measurements::FamilyMemberMeasurements;
+    let swept =
+        |values: &[f64], members: &[(usize, f64)]| AnalysisResultFamilyMetadata::Parametric {
+            target: "DEVICE R1".to_owned(),
+            sweep_values: values.to_vec(),
+            failed_points: Vec::new(),
+            member_measurements: members
+                .iter()
+                .map(|(index, value)| {
+                    FamilyMemberMeasurements::new(
+                        FamilyMemberId::SweepPoint {
+                            index: *index,
+                            value: *value,
+                        },
+                        Vec::new(),
+                    )
+                })
+                .collect(),
+        };
+    let values = [1e3, 2e3, 4e3];
+    let whole = swept(&values, &[(0, 1e3), (1, 2e3), (2, 4e3)]);
+    assert_eq!(member_row(&whole, 2), Some(2));
+    assert_eq!(member_row(&whole, 3), None);
+    // The second point measured nothing.
+    let lost = swept(&values, &[(0, 1e3), (2, 4e3)]);
+    assert_eq!(member_row(&lost, 1), Some(2));
+    // The members count the points asked for, the rows those kept.
+    let counted = swept(&values, &[(3, 4e3)]);
+    assert_eq!(member_row(&counted, 0), Some(2));
+
+    let corners = AnalysisResultFamilyMetadata::Corner {
+        x_values: vec![0.0, 1.0, 2.0],
+        x_label: "Corner Index".to_owned(),
+        x_unit: String::new(),
+        temperatures_c: vec![27.0, 27.0, 125.0],
+        corner_labels: vec!["TT".into(), "SS".into(), "SS".into()],
+        failed_corners: 0,
+        member_measurements: ["TT", "SS"]
+            .iter()
+            .map(|label| {
+                FamilyMemberMeasurements::new(
+                    FamilyMemberId::Corner {
+                        index: 7,
+                        label: (*label).to_owned(),
+                    },
+                    Vec::new(),
+                )
+            })
+            .collect(),
+    };
+    assert_eq!(member_row(&corners, 0), Some(0));
+    assert_eq!(member_row(&corners, 1), None);
+}
+
 /// A family of one authored analysis, one member at each point `points`
 /// names: its sections, its temperature, the corner that made it and
 /// whether it is the nominal point.

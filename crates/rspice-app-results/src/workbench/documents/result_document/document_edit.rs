@@ -678,6 +678,6 @@ mod properties;
 mod trace_pick;
 
 pub use compare::{compare_availability, open_compare};
-pub use family::{family_available, open_family, set_family_filter};
+pub use family::{family_available, open_family};
 pub use measurement::open_measurement;
 pub use properties::open_properties;

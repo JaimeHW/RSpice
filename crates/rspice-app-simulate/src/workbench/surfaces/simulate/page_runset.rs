@@ -22,7 +22,6 @@ use crate::state::SimulationPage;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::TestContentKey;
-use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 use rspice_simulation_contract::run_set::{
@@ -39,6 +38,7 @@ mod bar;
 mod exchange;
 mod kept_trials;
 mod monte_carlo;
+mod open_point;
 mod optimization;
 mod points;
 mod sources;
@@ -826,152 +826,6 @@ pub(crate) fn sweep_part(
         }
         Ok(action.describe(&before, edit.state()))
     })
-}
-
-/// The analysis in this plan's retained dataset that holds a retained family,
-/// or why no point on this page can be opened in one.
-///
-/// Only the metadata's presence is checked, not the expanded manifest: this
-/// runs every time the point menu is drawn, and expanding a thousand-trial
-/// Monte Carlo family to answer "is there one" would be a cost paid for
-/// nothing.
-pub fn family_target(model: &Model) -> Result<usize, &'static str> {
-    let run = super::output_evidence::selected_plan_dataset(model).ok_or_else(|| {
-        if model.simulation.active_run().is_some() {
-            "The active dataset was not produced by this test, so its family does not describe \
-             these points."
-        } else {
-            "No run has been retained, so there is no family to open a point in."
-        }
-    })?;
-    // The active analysis first: the family dock renders whichever analysis is
-    // selected, so preferring it keeps the hop on what the reader was already
-    // looking at when that analysis has a family of its own.
-    let active = model
-        .simulation
-        .view
-        .active_analysis_idx
-        .filter(|index| {
-            run.analyses
-                .get(*index)
-                .is_some_and(|analysis| analysis.family_metadata.is_some())
-        })
-        .or_else(|| {
-            run.analyses
-                .iter()
-                .position(|analysis| analysis.family_metadata.is_some())
-        });
-    active.ok_or(
-        "The retained dataset holds no analysis with a family, so there are no members to slice.",
-    )
-}
-
-/// Land in the family view narrowed to one declared point.
-///
-/// The family view's initial selection is its typed filter, so the point's
-/// coordinates are compiled into one, clause per axis the retained family
-/// actually declares. Coordinates the family does not know about are dropped
-/// rather than made into a clause that fails to compile — and if nothing is
-/// left, the hop refuses instead of landing on the whole family and calling
-/// that the point.
-pub fn open_point_in_family(
-    cx: &mut Cx<'_, SimulateFeature>,
-    analysis_index: usize,
-    coordinates: &[(String, String, String)],
-) {
-    let Some(query) = family_query_for_point(cx, analysis_index, coordinates) else {
-        return;
-    };
-    if !cx.model.simulation.select_analysis(analysis_index) {
-        cx.wb.prompt_warning(
-            "The retained analysis that holds the family could not be selected, so the family \
-             view was left unchanged.",
-        );
-        return;
-    }
-    // Results first, so the form opens somewhere the reader can see it rather
-    // than behind this page. The filter is taken once the form's command has
-    // run, because opening the form seeds it from the policy in force — a
-    // carried point has to survive that seeding, not race it.
-    cx.wb.activate(crate::workbench::state::Workspace::Results);
-    cx.wb
-        .outbox
-        .push(crate::workbench::framework::requests::SetFamilyFilter(
-            query,
-        ));
-    cx.execute(ids::FAMILY_SLICING);
-}
-
-/// Compile one point into the family view's filter, or say why it cannot be.
-pub fn family_query_for_point(
-    cx: &mut Cx<'_, SimulateFeature>,
-    analysis_index: usize,
-    coordinates: &[(String, String, String)],
-) -> Option<String> {
-    match family_query(cx.model, analysis_index, coordinates) {
-        Ok(query) => Some(query),
-        Err(why) => {
-            cx.wb.prompt_warning(why);
-            None
-        }
-    }
-}
-
-/// [`family_query_for_point`]'s query, or why the point has no member to
-/// open: what the point menu greys Open in Results for.
-pub(crate) fn family_query(
-    model: &Model,
-    analysis_index: usize,
-    coordinates: &[(String, String, String)],
-) -> Result<String, String> {
-    let manifest = model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .map(|plan| plan.id())
-        .and_then(|plan_id| model.simulation.active_run_for_plan(plan_id))
-        .and_then(|run| run.analyses.get(analysis_index))
-        .and_then(|analysis| {
-            rspice_results::family_projection::FamilyManifest::from_metadata(
-                analysis.analysis_type,
-                analysis.family_metadata.as_ref(),
-            )
-            .ok()
-            .flatten()
-        });
-    let Some(manifest) = manifest else {
-        return Err(
-            "The retained analysis is no longer a family, so this point could not be opened in \
-             the family view."
-                .to_owned(),
-        );
-    };
-    let clauses: Vec<String> = coordinates
-        .iter()
-        .filter_map(|(id, name, lexical)| {
-            let dimension = manifest
-                .dimension(id)
-                .or_else(|| manifest.dimension(name))?;
-            Some(format!("{} = {lexical}", dimension.id))
-        })
-        .collect();
-    if clauses.is_empty() {
-        return Err(
-            "The retained family declares none of this point's axes, so there is no member to \
-             open. The dataset was produced from a different declared space."
-                .to_owned(),
-        );
-    }
-    let query = clauses.join(" · ");
-    match manifest.matching_source_indices(&query) {
-        Ok(indices) if indices.is_empty() => Err(format!(
-            "The retained family holds no member at {query}, so there is nothing to open."
-        )),
-        Ok(_) => Ok(query),
-        Err(error) => Err(format!(
-            "This point could not be expressed against the retained family: {error}"
-        )),
-    }
 }
 
 /// The sections the test reads of each model file whose row in the run set is

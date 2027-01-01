@@ -4,10 +4,11 @@
 
 use super::{AnalysisPresentationKey, ResultIdentity, ResultViewer, ResultsReads, SheetContext};
 use crate::state::{RunHistoryRevision, SimulationState};
+use crate::workbench::framework::requests::ShowFamilyValue;
 use egui::Ui;
 use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::sweep_table::{self, OutputKind, SweepTable};
-use rspice_results_ui::sweep as view;
+use rspice_results_ui::sweep::{self as view, PointSelection, SelectedPoint};
 use rspice_results_ui::table::SheetPrint;
 use std::sync::Arc;
 
@@ -89,10 +90,88 @@ fn set_on_bar<T>(
     drawn
 }
 
-/// The points of the shown analysis's sweep, where the Table tab has more to
-/// list of them than the analysis's own samples.
+/// The analysis that holds the point in row `row` of `table`.
+fn analysis_of_row(
+    simulation: &SimulationState,
+    table: &SweepTable,
+    row: usize,
+) -> Option<AnalysisPresentationKey> {
+    let run = simulation.active_run()?;
+    let analysis = run.analyses.get(*table.analyses.get(row)?)?;
+    Some(AnalysisPresentationKey::new(run.dataset_id, analysis))
+}
+
+/// The row of the selected point, while the family shown is the one it was
+/// selected in: a point of another run or another family marks none here.
+fn selected_row(
+    simulation: &SimulationState,
+    table: &SweepTable,
+    state: &view::SweepSheetState,
+) -> Option<usize> {
+    let selected = state.selected?;
+    (analysis_of_row(simulation, table, selected.row)? == selected.analysis).then_some(selected.row)
+}
+
+/// Keep what the reader did to the selected point.
+fn select_point(context: &mut SheetContext<'_>, table: &SweepTable, selection: PointSelection) {
+    let state = &mut context.results.session.sweep;
+    match selection {
+        PointSelection::Kept => {}
+        PointSelection::Cleared => state.selected = None,
+        PointSelection::Chosen(row) => {
+            state.selected =
+                analysis_of_row(context.simulation, table, row).map(|analysis| SelectedPoint {
+                    analysis,
+                    row,
+                    reveal: false,
+                });
+        }
+    }
+}
+
+/// Draw `value` on the sheet, its plot fitted to it afresh, with its point
+/// marked and its row in the list of the points brought into view.
+pub(super) fn show_value(context: &mut SheetContext<'_>, value: ShowFamilyValue) {
+    let Some(plan) = plan(context) else {
+        return;
+    };
+    if let Some(output) = value.output {
+        context.results.session.sweep.output = Some(output);
+    }
+    context
+        .results
+        .session
+        .reset_plot_view(ResultViewer::Sweep, 0);
+    let Some(row) = value.row else {
+        return;
+    };
+    select_point(context, &plan.table, PointSelection::Chosen(row));
+    if let Some(selected) = &mut context.results.session.sweep.selected {
+        selected.reveal = true;
+        context.results.session.table.points = true;
+    }
+}
+
+/// The points of the shown analysis's sweep, where the Table tab lists them:
+/// it has more to say of them than the analysis's own samples do, or one of
+/// them is selected, and its row is in that list.
 fn listed_points(context: &mut SheetContext<'_>) -> Option<Arc<SweepPlan>> {
-    plan(context).filter(|plan| !view::samples_are_the_points(&plan.table))
+    plan(context).filter(|plan| {
+        lists_points(
+            context.simulation,
+            &plan.table,
+            &context.results.session.sweep,
+        )
+    })
+}
+
+/// Whether the Table tab lists the points of `table` as points.
+fn lists_points(
+    simulation: &SimulationState,
+    table: &SweepTable,
+    state: &view::SweepSheetState,
+) -> bool {
+    !view::samples_are_the_points(table) || selected_row(simulation, table, state).is_some()
 }
 
 /// Whether the Table tab offers the points of the shown analysis's sweep.
@@ -125,18 +204,26 @@ pub(super) fn show_points(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
     };
     let state = (*context.results.session.sweep).clone();
     let values = drawn_values(context.simulation, &plan.table, &state);
-    view::show_points(
+    let selected = selected_row(context.simulation, &plan.table, &state);
+    let selection = view::show_points(
         ui,
         &view::SweepView {
             table: &plan.table,
             values: &values,
             state: &state,
+            selected,
             plot_view: Default::default(),
             result: ResultIdentity::new(plan.analysis, context.results.samples_generation),
             significant_digits: context.significant_digits,
             kind_tag: "",
         },
     );
+    if selected.is_some()
+        && let Some(selected) = &mut context.results.session.sweep.selected
+    {
+        selected.reveal = false;
+    }
+    select_point(context, &plan.table, selection);
     true
 }
 
@@ -149,9 +236,9 @@ pub(super) fn printed_points(state: ResultsReads<'_>) -> Option<SheetPrint> {
     let simulation = &state.model.simulation;
     let run = simulation.active_run()?;
     let index = shown_index(simulation)?;
-    let table = sweep_table::sweep_table(&run.analyses, index)
-        .filter(|table| !view::samples_are_the_points(table))?;
     let sheet = &*state.results.session.sweep;
+    let table = sweep_table::sweep_table(&run.analyses, index)
+        .filter(|table| lists_points(simulation, table, sheet))?;
     let values = drawn_values(simulation, &table, sheet);
     let digits = state.presentation_policy().displayed_significant_digits();
     let printed = view::printed(&view::SweepPoints {
@@ -258,12 +345,16 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     let session = &mut context.results.session;
     let pinned = session.plot_view(ResultViewer::Sweep, 0);
     let state = (*session.sweep).clone();
+    let selected = plan
+        .as_ref()
+        .and_then(|plan| selected_row(context.simulation, &plan.table, &state));
     let drawn = view::show(
         ui,
         plan.as_ref().map(|plan| view::SweepView {
             table: &plan.table,
             values: &values,
             state: &state,
+            selected,
             plot_view: pinned,
             result: ResultIdentity::new(plan.analysis, samples),
             significant_digits: context.significant_digits,
@@ -284,6 +375,9 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     }
     if let Some(plot) = drawn.plot.as_ref() {
         super::record_drawn_axes(context.results, ResultViewer::Sweep, plot);
+    }
+    if let Some(plan) = &plan {
+        select_point(context, &plan.table, drawn.selection);
     }
 }
 

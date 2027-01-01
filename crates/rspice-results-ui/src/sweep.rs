@@ -6,7 +6,8 @@
 //! curve per value of every other swept quantity, told apart by colour,
 //! then by dash. The X caption's menu swaps which swept quantity stands on
 //! X, as ViVA's Swap Sweep Var does. The plot has the whole sheet; the
-//! points it draws are listed on the Table tab, one row per point.
+//! points it draws are listed on the Table tab, one row per point. The point
+//! selected in that list has a ring round its dot on the plot.
 
 use crate::presentation::{
     PlotView, table_row_menu, well_hint, well_hint_leading, with_table_state,
@@ -20,7 +21,7 @@ use rspice_results::drawn_strip::{
     DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnPane, DrawnStrip,
 };
 use rspice_results::number_format::typed::FieldUnit;
-use rspice_results::result_presentation::ResultIdentity;
+use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
 use rspice_ui_kit::tokens::Tokens;
@@ -46,6 +47,29 @@ pub struct SweepSheetState {
     /// Where a signal is read on each member's own X axis; its record's end
     /// when `None`.
     pub at: Option<f64>,
+    /// The point the reader selected.
+    pub selected: Option<SelectedPoint>,
+}
+
+/// A selected point: its row in the table, and the analysis that holds it.
+/// The analysis names its run, so a selection made on one run marks nothing
+/// on another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SelectedPoint {
+    pub analysis: AnalysisPresentationKey,
+    pub row: usize,
+    /// The list of the points has yet to bring the row into view.
+    pub reveal: bool,
+}
+
+/// What the reader did to the selected point this frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PointSelection {
+    #[default]
+    Kept,
+    /// The point in this row of the table.
+    Chosen(usize),
+    Cleared,
 }
 
 /// The value and the quantity the sheet draws, as positions in the table:
@@ -244,6 +268,8 @@ pub struct SweepView<'a> {
     /// Each row's value of the drawn output, read where the reader asked.
     pub values: &'a [Option<f64>],
     pub state: &'a SweepSheetState,
+    /// The row of the selected point, when this table holds it.
+    pub selected: Option<usize>,
     pub plot_view: PlotView,
     pub result: ResultIdentity,
     /// The reader's displayed significant digits.
@@ -471,6 +497,26 @@ pub struct SweepResponse {
     pub plot: Option<plot::PlotResponse>,
     /// The reader asked for the points in the table.
     pub open_points: bool,
+    pub selection: PointSelection,
+}
+
+/// Whether the reader let go of the selected point: Escape, where it does not
+/// close a menu or a list, or leave a field being typed in.
+fn lets_go(ui: &Ui) -> bool {
+    let ctx = ui.ctx();
+    let typing = ctx.text_edit_focused();
+    // A field lets go of the keyboard on Escape before anything is drawn, so
+    // the frame before says whether one held it.
+    let was_typing = ctx.data_mut(|data| {
+        let held =
+            data.get_temp_mut_or_default::<bool>(egui::Id::new("rspice.results.sweep.typing"));
+        std::mem::replace(held, typing)
+    });
+    ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        && !typing
+        && !was_typing
+        && !egui::Popup::is_any_open(ctx)
+        && !rspice_ui_kit::widgets::menu_was_open(ctx)
 }
 
 /// Draw the value against the swept quantity.
@@ -484,6 +530,9 @@ pub fn show(
         well_hint(ui, ABSENT_STATE);
         return response;
     };
+    if view.selected.is_some() && lets_go(ui) {
+        response.selection = PointSelection::Cleared;
+    }
     let (output, x) = resolve(view.table, view.state);
     if let Some((_, x)) = output.zip(x) {
         draw_plot(ui, &view, x, cache, &mut response);
@@ -533,11 +582,18 @@ impl<'a> DrawnSweep<'a> {
     }
 }
 
-/// List the points on the Table tab, a row for each.
-pub fn show_points(ui: &mut Ui, view: &SweepView<'_>) {
+/// List the points on the Table tab, a row for each, the selected point's row
+/// selected; returns what the reader did to that selection.
+pub fn show_points(ui: &mut Ui, view: &SweepView<'_>) -> PointSelection {
+    let let_go = view.selected.is_some() && lets_go(ui);
     let (output, _) = resolve(view.table, view.state);
     let points = PointRows::of(&view.points(), output);
-    points_table(ui, view, &points, ui.available_height());
+    let selection = points_table(ui, view, &points, ui.available_height());
+    if let_go {
+        PointSelection::Cleared
+    } else {
+        selection
+    }
 }
 
 /// One curve's points in ascending X, the rows with no value left out.
@@ -595,6 +651,35 @@ fn curve_color(ui: &Ui, level: usize) -> egui::Color32 {
     traces[level % traces.len()]
 }
 
+/// The radii of the two rings round a selected point, in points, and how far
+/// the outer one reaches: a dot fills the room inside them.
+const RINGS: [f32; 2] = [6.0, 8.0];
+const RING_REACH: f32 = 9.0;
+
+/// Ring the selected point `at` in the colour of selected things, and in that
+/// of its curve round it, as a selected root or mode is ringed.
+fn ring_point(
+    painter: &egui::Painter,
+    mapper: &plot::PlotMapper,
+    pane: egui::Rect,
+    at: (f64, f64),
+    [accent, curve]: [egui::Color32; 2],
+) {
+    let center = egui::pos2(mapper.x(at.0), mapper.y(at.1));
+    if !mapper.rect.expand(0.5).contains(center) {
+        return;
+    }
+    // A point on the plot's edge keeps its whole ring.
+    let mut painter = painter.clone();
+    painter.set_clip_rect(mapper.rect.expand(RING_REACH).intersect(pane));
+    painter.circle_stroke(center, RINGS[0], egui::Stroke::new(1.5, accent));
+    painter.circle_stroke(center, RINGS[1], egui::Stroke::new(1.8, curve));
+}
+
+/// What a screen reader is told the plot draws.
+const PLOT_DETAIL: &str =
+    "Each point's value against the swept quantity, a curve per value of the others";
+
 fn draw_plot(
     ui: &mut Ui,
     view: &SweepView<'_>,
@@ -629,11 +714,18 @@ fn draw_plot(
         Vec::new()
     };
     let count = table.rows.len();
-    let subtitle = format!(
-        "{head} against {} · {count} point{}",
-        axis.name,
-        if count == 1 { "" } else { "s" }
-    );
+    let selected = view.selected.filter(|row| *row < count);
+    let subtitle = match selected {
+        Some(row) => format!(
+            "{head} against {} \u{b7} {} selected \u{b7} Esc clears",
+            axis.name, table.rows[row]
+        ),
+        None => format!(
+            "{head} against {} · {count} point{}",
+            axis.name,
+            if count == 1 { "" } else { "s" }
+        ),
+    };
     StripHeader::new(view.kind_tag, &subtitle, &legend).show(ui);
 
     let Some(PlotScales {
@@ -652,6 +744,15 @@ fn draw_plot(
     .with_label(&axis.name);
     let (y0, y1) = view.plot_view.y.unwrap_or(fitted_y);
     let y_axis = Axis::linear_with(y0, y1, &column.unit, 7).with_label(&column.name);
+    let selected_value = selected.and_then(|row| view.values.get(row).copied().flatten());
+    let detail = selected.map_or(std::borrow::Cow::Borrowed(PLOT_DETAIL), |row| {
+        let value = selected_value.map_or_else(
+            || "no value".to_owned(),
+            |value| fmt_si_significant(value, &column.unit, digits),
+        );
+        let point = &table.rows[row];
+        format!("{PLOT_DETAIL}. Selected point: {point}, {head} {value}").into()
+    });
     let mut spec = PlotSpec::new(
         x_axis,
         if log { XScale::Log10 } else { XScale::Linear },
@@ -660,9 +761,7 @@ fn draw_plot(
     .with_significant_digits(digits)
     .with_x_bounds(fitted_x)
     .accessible_name("Sweep")
-    .accessible_detail(
-        "Each point's value against the swept quantity, a curve per value of the others.",
-    );
+    .accessible_detail(&detail);
     // What is drawn is one output against one quantity, read where the reader
     // asked: another choice is another curve.
     let chosen = (&column.name, &axis.name, view.state.at.map(f64::to_bits));
@@ -686,6 +785,18 @@ fn draw_plot(
                 .width(4.0)
                 .cache_key(view.result.part(("points", chosen, index))),
         );
+    }
+    let ringed = selected.and_then(|row| {
+        let curve = curves.iter().find(|curve| curve.rows.contains(&row))?;
+        let level = curve.levels.first().copied().unwrap_or(0);
+        let at = (axis.number(row)?, selected_value?);
+        Some((at, curve_color(ui, level)))
+    });
+    if let Some((at, curve)) = ringed {
+        let (pane, accent) = (ui.clip_rect(), Tokens::get(ui.ctx()).color.accent);
+        spec.overlay = Some(Box::new(move |painter, mapper| {
+            ring_point(painter, mapper, pane, at, [accent, curve]);
+        }));
     }
     let readout = |at: f64| {
         curves
@@ -804,8 +915,13 @@ fn slotted_spellings(axis: &rspice_results::sweep_table::SweptAxis) -> Vec<Strin
 
 /// The points' table: a column per swept quantity, as the netlist states
 /// it, then a column per measured value, and the drawn signal's value when
-/// a signal is drawn.
-fn points_table(ui: &mut Ui, view: &SweepView<'_>, points: &PointRows<'_>, height: f32) {
+/// a signal is drawn. Returns what the reader did to the selected row.
+fn points_table(
+    ui: &mut Ui,
+    view: &SweepView<'_>,
+    points: &PointRows<'_>,
+    height: f32,
+) -> PointSelection {
     let table = view.table;
     let digits = view.significant_digits;
     let PointRows {
@@ -841,14 +957,33 @@ fn points_table(ui: &mut Ui, view: &SweepView<'_>, points: &PointRows<'_>, heigh
         view.state.at.map(f64::to_bits),
         digits,
     ));
-    let asked = with_table_state(ui, "sweep", |ui, state| {
-        DataTable::new("rspice.results.sweep", &columns, table.rows.len())
+    let reveal = view.state.selected.is_some_and(|selected| selected.reveal);
+    let (asked, selection) = with_table_state(ui, "sweep", |ui, state| {
+        // The plot and the list mark one point, which the reader may have
+        // selected or let go of elsewhere.
+        if state.selected_row() != view.selected {
+            match view.selected {
+                Some(row) => state.select(row, None),
+                None => {
+                    state.selection = None;
+                    state.others.clear();
+                    state.anchor = None;
+                }
+            }
+        }
+        let shown = DataTable::new("rspice.results.sweep", &columns, table.rows.len())
             .state(state)
             .freeze(1)
             .revision(revision)
             .max_height(height)
-            .show(ui, |row| points.cells(row))
-            .context_menu
+            .reveal_selection(view.selected.is_some() && reveal)
+            .show(ui, |row| points.cells(row));
+        let selection = match state.selected_row() {
+            _ if !shown.selection_changed => PointSelection::Kept,
+            Some(row) => PointSelection::Chosen(row),
+            None => PointSelection::Cleared,
+        };
+        (shown.context_menu, selection)
     });
     table_row_menu(ui, "sweep", asked, |ui, row| {
         if ui.button("Copy exact row").clicked() {
@@ -874,6 +1009,7 @@ fn points_table(ui: &mut Ui, view: &SweepView<'_>, points: &PointRows<'_>, heigh
             ui.close();
         }
     });
+    selection
 }
 
 #[cfg(test)]

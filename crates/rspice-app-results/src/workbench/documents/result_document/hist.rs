@@ -16,6 +16,7 @@ use crate::source_revision::SourceRevision;
 use crate::state::{
     AnalysisResultFamilyMetadata, AnalysisType, MonteCarloVariableMetadata, SimulationState,
 };
+use crate::workbench::framework::requests::ShowFamilyValue;
 use rspice_results::histogram::{Histogram, SampleMoments};
 use rspice_results::histogram::{HistogramBuilder, HistogramDisplayMode};
 use rspice_results::population::{ColumnKind, PopulationColumn};
@@ -811,6 +812,33 @@ fn keep_reading(state: &mut ResultsParts<'_>, before: &HistogramReading) {
             Some(SheetSettingValue::Histogram(reading)),
         );
     }
+}
+
+/// Draw the distribution of `value`, fitted afresh, with its trial selected
+/// as a click on the Scatter selects one. The run's view keeps the
+/// measurement, as when the reader picks it in the bar.
+pub(super) fn show_value(state: &mut ResultsParts<'_>, value: ShowFamilyValue) {
+    super::working_view::sync(state);
+    resolve_population(state);
+    take_kept_reading(state);
+    let before = state.analysis.histogram_state.reading();
+    if let Some(output) = &value.output
+        && let Some(name) = histogram_names(state.results_reads())
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(output))
+    {
+        state.analysis.histogram_state.selected = Some(name);
+    }
+    keep_reading(state, &before);
+    let population = population::plan(&mut SheetContext::of(state));
+    let session = &mut state.results.session;
+    session.reset_plot_view(super::ResultViewer::Hist, 0);
+    if let Some(population) = population
+        && let Some(row) = value.row.filter(|row| *row < population.trials.len())
+    {
+        *session.members.on(population.analysis()) = vec![row];
+    }
+    super::working_view::capture(state);
 }
 
 /// The sheet's controls in its bar; `false` when there is no distribution

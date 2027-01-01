@@ -82,10 +82,9 @@ use rspice_app_workbench::workbench::framework::requests::{
     OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenPublishedPage, OpenRunSetup,
     OpenSharedProject, OpenStimulusDefinition, OpenTestAt, OpenWebPage, PrintActiveView,
     ProjectFileAction, PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel,
-    RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
+    RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SheetRequest, ShowFamilyValue,
     ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowRunInVerify, ShowSavedOutput,
-    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, TakeCloudVersion,
-    VoidVerilogAEvidence,
+    ShowSchematicAnnotations, ShowWaveforms, StateFile, TakeCloudVersion, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -826,15 +825,8 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, SetFamilyFilter(filter)| {
-                ResultsFeature::set_family_filter(&mut features::cx(app), filter);
-            },
-        );
-        requests::drain(
-            self,
-            |app| &mut app.state.workbench.outbox,
-            |app, ShowSweepOutput(output)| {
-                ResultsFeature::show_sweep_output(&mut features::cx(app), output);
+            |app, value: ShowFamilyValue| {
+                ResultsFeature::show_family_value(&mut features::cx(app), value);
             },
         );
         requests::drain(

@@ -17,6 +17,8 @@ pub(crate) use document_edit::show as show_document_dialog;
 mod events;
 mod evidence_checks;
 mod eye;
+mod family_value;
+pub(crate) use family_value::show_family_value;
 mod fft;
 mod floquet;
 pub mod frame_work;
@@ -151,8 +153,7 @@ pub(crate) fn add_selected_result_as_pane(state: &mut ResultsParts<'_>) {
 
 pub use document_edit::{
     add_pane_available, compare_availability, family_available, linked_cursors, open_add_pane,
-    open_compare, open_family, open_measurement, open_properties, set_family_filter,
-    toggle_linked_cursors,
+    open_compare, open_family, open_measurement, open_properties, toggle_linked_cursors,
 };
 
 #[cfg(any(test, feature = "test-support"))]

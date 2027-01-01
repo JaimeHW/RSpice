@@ -53,14 +53,14 @@ fn the_sheet_opens_on_a_measurement_against_a_numeric_quantity() {
     let chosen = SweepSheetState {
         output: Some("V(out)".into()),
         x: Some("corner".into()),
-        at: None,
+        ..Default::default()
     };
     assert_eq!(resolve(&table, &chosen), (Some(0), Some(1)));
     // A choice the table no longer holds falls back rather than vanishing.
     let gone = SweepSheetState {
         output: Some("bandwidth".into()),
         x: Some("c".into()),
-        at: None,
+        ..Default::default()
     };
     assert_eq!(resolve(&table, &gone), (Some(1), Some(1)));
 }
@@ -151,4 +151,261 @@ fn a_swept_numbers_digits_end_in_one_column() {
         slotted_spellings(&temperatures),
         [temperatures.spelled(0), temperatures.spelled(1)]
     );
+}
+
+/// A sweep of `count` points over `r`, each measuring the gain of a divider
+/// whose lower leg is 1 kΩ.
+fn stepped(count: usize) -> SweepTable {
+    let r = |row: usize| 1e3 * (row + 1) as f64;
+    SweepTable {
+        rows: (0..count).map(|row| format!("r={}k", row + 1)).collect(),
+        analyses: vec![0; count],
+        axes: vec![SweptAxis {
+            name: "r".into(),
+            unit: String::new(),
+            values: (0..count).map(|row| SweptValue::Number(r(row))).collect(),
+        }],
+        outputs: vec![SweepOutput {
+            name: "gain".into(),
+            unit: String::new(),
+            kind: OutputKind::Measurement,
+            values: (0..count).map(|row| Some(1e3 / (r(row) + 1e3))).collect(),
+        }],
+        signal_axis: None,
+    }
+}
+
+/// An analysis of a run of its own.
+fn analysis_key() -> AnalysisPresentationKey {
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::waveform::RetainedWaveform;
+    let analysis = AnalysisResult::<RetainedWaveform>::new(
+        1,
+        rspice_results::analysis_type::AnalysisType::Parametric,
+        "Sweep",
+        0.0,
+    );
+    AnalysisPresentationKey::new(rspice_vocabulary::product::DatasetId::new(), &analysis)
+}
+
+/// One frame of `draw` over a view of `table`, with the point in row
+/// `selected` marked and its row yet to be brought into view.
+fn frame<T>(
+    ctx: &egui::Context,
+    (table, selected): (&SweepTable, Option<usize>),
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+    draw: impl Fn(&mut Ui, SweepView<'_>) -> T,
+) -> (T, egui::FullOutput) {
+    use rspice_ui_kit::raster::HeadlessContext as _;
+    let analysis = analysis_key();
+    let state = SweepSheetState {
+        selected: selected.map(|row| SelectedPoint {
+            analysis,
+            row,
+            reveal: true,
+        }),
+        ..Default::default()
+    };
+    let mut drawn = None;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run_headless(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let view = SweepView {
+                table,
+                values: &table.outputs[0].values,
+                state: &state,
+                selected,
+                plot_view: PlotView::default(),
+                result: ResultIdentity::new(analysis, 0),
+                significant_digits: 4,
+                kind_tag: "DCS",
+            };
+            drawn = Some(draw(ui, view));
+        });
+    });
+    (drawn.expect("the frame drew"), output)
+}
+
+fn plotted(ui: &mut Ui, view: SweepView<'_>) -> SweepResponse {
+    show(ui, Some(view), &mut plot::DecimationCache::default())
+}
+
+fn context(theme: rspice_ui_kit::Theme) -> egui::Context {
+    let ctx = egui::Context::default();
+    theme.apply(&ctx);
+    ctx.enable_accesskit();
+    ctx
+}
+
+/// Every circle and every run of words the frame painted.
+fn painted(
+    output: &egui::FullOutput,
+) -> (Vec<egui::epaint::CircleShape>, Vec<(String, egui::Pos2)>) {
+    fn walk(
+        shape: &egui::Shape,
+        circles: &mut Vec<egui::epaint::CircleShape>,
+        words: &mut Vec<(String, egui::Pos2)>,
+    ) {
+        match shape {
+            egui::Shape::Circle(circle) => circles.push(*circle),
+            egui::Shape::Text(text) => words.push((text.galley.text().to_owned(), text.pos)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, circles, words)),
+            _ => {}
+        }
+    }
+    let (mut circles, mut words) = (Vec::new(), Vec::new());
+    for shape in &output.shapes {
+        walk(&shape.shape, &mut circles, &mut words);
+    }
+    (circles, words)
+}
+
+fn escape() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The radius of a point's dot on the plot.
+const DOT_RADIUS: f32 = 4.0 * 0.9;
+
+/// The selected point has two rings round its own dot, at any size of the
+/// sheet and in either mode, so a reader who sees no colour finds it; the
+/// header and the screen reader name it. With none selected there is no ring.
+#[test]
+fn a_selected_point_is_ringed_and_named() {
+    use rspice_ui_kit::EngineeringCanvasTheme as Canvas;
+    use rspice_ui_kit::tokens::Mode;
+    let table = stepped(3);
+    for (mode, canvas_theme) in [(Mode::Dark, Canvas::Dark), (Mode::Light, Canvas::Light)] {
+        for size in [egui::vec2(900.0, 600.0), egui::vec2(480.0, 360.0)] {
+            let theme = rspice_ui_kit::Theme {
+                mode,
+                canvas_theme,
+                ..Default::default()
+            };
+            let drawn = |selected| {
+                let ctx = context(theme);
+                let once = || frame(&ctx, (&table, selected), size, Vec::new(), plotted).1;
+                let _ = once();
+                once()
+            };
+            let ring = |circle: &&egui::epaint::CircleShape| {
+                circle.fill == egui::Color32::TRANSPARENT && RINGS.contains(&circle.radius)
+            };
+            let (circles, words) = painted(&drawn(None));
+            assert_eq!(circles.iter().filter(ring).count(), 0);
+            assert!(!words.iter().any(|(words, _)| words.contains("selected")));
+
+            let output = drawn(Some(1));
+            let (circles, words) = painted(&output);
+            let rings: Vec<_> = circles.iter().filter(ring).collect();
+            assert_eq!(rings.len(), 2, "{mode:?} {size:?}");
+            // The dots stand in the points' order, the selected one between
+            // the other two.
+            let mut dots: Vec<egui::Pos2> = circles
+                .iter()
+                .filter(|circle| circle.radius == DOT_RADIUS)
+                .map(|circle| circle.center)
+                .collect();
+            dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(dots.len(), 3);
+            for ring in rings {
+                assert!(ring.center.distance(dots[1]) < 0.5, "{ring:?} {dots:?}");
+            }
+            assert!(
+                words
+                    .iter()
+                    .any(|(words, _)| words.contains("r=2k selected")),
+                "{words:?}"
+            );
+            let told = format!(
+                "Selected point: r=2k, gain {}",
+                fmt_si_significant(1.0 / 3.0, "", 4)
+            );
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .expect("the frame's accessible tree")
+                .nodes;
+            assert!(
+                nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label())
+                    .any(|label| label.contains(&told)),
+                "a screen reader is told the point and its value"
+            );
+        }
+    }
+}
+
+/// Escape lets go of the selected point, and says nothing where none is.
+#[test]
+fn escape_lets_go_of_the_selected_point() {
+    let table = stepped(3);
+    let size = egui::vec2(900.0, 600.0);
+    for (selected, asked) in [
+        (Some(1), PointSelection::Cleared),
+        (None, PointSelection::Kept),
+    ] {
+        let ctx = context(rspice_ui_kit::Theme::default());
+        let (quiet, _) = frame(&ctx, (&table, selected), size, Vec::new(), plotted);
+        assert_eq!(quiet.selection, PointSelection::Kept);
+        let (drawn, _) = frame(&ctx, (&table, selected), size, vec![escape()], plotted);
+        assert_eq!(drawn.selection, asked);
+    }
+}
+
+/// The list of the points has the selected one's row in view, and the row the
+/// reader picks there is the point selected next.
+#[test]
+fn the_list_shows_the_selected_row_and_moves_the_selection() {
+    let table = stepped(400);
+    let size = egui::vec2(600.0, 300.0);
+    let ctx = context(rspice_ui_kit::Theme::default());
+    let listed = |events| {
+        frame(&ctx, (&table, Some(299)), size, events, |ui, view| {
+            show_points(ui, &view)
+        })
+    };
+    let _ = listed(Vec::new());
+    let (kept, output) = listed(Vec::new());
+    assert_eq!(kept, PointSelection::Kept);
+    let (_, words) = painted(&output);
+    let at = |name: &str| {
+        words
+            .iter()
+            .find(|(words, _)| words.trim() == name)
+            .map(|(_, at)| *at)
+    };
+    assert!(
+        at("300k").is_some(),
+        "the point's row is in view: {words:?}"
+    );
+    assert!(at("1k").is_none(), "the list has left its first rows");
+    let other = at("299k").expect("the row beside it");
+    let edge = |pressed| egui::Event::PointerButton {
+        pos: other,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (_, _) = listed(vec![egui::Event::PointerMoved(other)]);
+    let (pressed, _) = listed(vec![edge(true)]);
+    let (released, _) = listed(vec![edge(false)]);
+    assert!(
+        [pressed, released].contains(&PointSelection::Chosen(298)),
+        "{pressed:?} {released:?}"
+    );
+    let (let_go, _) = listed(vec![escape()]);
+    assert_eq!(let_go, PointSelection::Cleared);
 }

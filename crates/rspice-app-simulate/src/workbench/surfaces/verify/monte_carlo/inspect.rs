@@ -170,8 +170,8 @@ struct Asked {
     partner: Option<MonteCarloPartner>,
     /// List these trials alone in the Trials view, of this campaign.
     pick: Option<(MonteCarloPick, usize)>,
-    /// Open this trial in Results.
-    open: Option<Evidence>,
+    /// Open this trial in Results, on this measurement.
+    open: Option<(Evidence, String)>,
     /// Keep this trial as a corner of the test, or say why it cannot be.
     keep: Option<Result<MonteCarloSample, String>>,
 }
@@ -252,8 +252,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(choose) = asked.choose {
         super::choose(session, choose);
     }
-    if let Some(evidence) = asked.open {
-        open_in_results(cx, evidence);
+    if let Some((evidence, measurement)) = asked.open {
+        open_in_results(cx, evidence, &measurement);
     }
     match asked.keep {
         Some(Ok(sample)) => {
@@ -1107,7 +1107,9 @@ fn chosen_trial(
         open
     };
     if open.clicked() {
-        asked.open = evidence;
+        asked.open = evidence
+            .zip(leading_specification(sheet, campaign, trial))
+            .map(|(evidence, row)| (evidence, row.measurement.clone()));
     }
     let mut beside = ui.new_child(
         UiBuilder::new()

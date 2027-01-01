@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 
 use crate::analysis_result::AnalysisResult;
+use crate::family_measurements::FamilyMemberId;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::number_format::{spice_coordinate, swept_device_unit};
 use crate::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
@@ -466,6 +467,42 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
         outputs,
         signal_axis: None,
     })
+}
+
+/// The row [`sweep_table`] gives the member at `position` of those the family
+/// measured, `None` where the family cannot tell. A family that measured every
+/// point holds its members in its rows' order; one that lost some names each
+/// by the value or the corner it was solved at.
+#[must_use]
+pub fn member_row(metadata: &AnalysisResultFamilyMetadata, position: usize) -> Option<usize> {
+    let members = metadata.member_measurements();
+    let member = &members.get(position)?.member;
+    // The row the member's own index names, when that row is its point, else
+    // the one row that is.
+    let row_of = |count: usize, is_it: &dyn Fn(usize) -> bool| {
+        if members.len() == count {
+            return Some(position);
+        }
+        let index = member.index();
+        if index < count && is_it(index) {
+            return Some(index);
+        }
+        let mut rows = (0..count).filter(|row| is_it(*row));
+        rows.next().filter(|_| rows.next().is_none())
+    };
+    match (metadata, member) {
+        (
+            AnalysisResultFamilyMetadata::Parametric { sweep_values, .. },
+            FamilyMemberId::SweepPoint { value, .. },
+        ) => row_of(sweep_values.len(), &|row| {
+            sweep_values[row].total_cmp(value).is_eq()
+        }),
+        (
+            AnalysisResultFamilyMetadata::Corner { corner_labels, .. },
+            FamilyMemberId::Corner { label, .. },
+        ) => row_of(corner_labels.len(), &|row| corner_labels[row] == *label),
+        _ => None,
+    }
 }
 
 /// The siblings of `analyses[index]` solved as points of one family, in the

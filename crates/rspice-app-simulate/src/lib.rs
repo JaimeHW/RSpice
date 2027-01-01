@@ -137,6 +137,7 @@ pub mod workbench {
     pub mod surfaces {
         pub use rspice_app_workbench::workbench::surfaces::*;
 
+        pub(crate) mod open_in_results;
         pub mod simulate;
         pub mod verify;
     }

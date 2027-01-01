@@ -790,10 +790,11 @@ fn nothing_chosen_chooses_the_first_failing_row_else_the_first() {
     assert_eq!(selected(&harness), Some(key(0)));
 }
 
-/// A trial opens in Results as that trial: a campaign analysis narrowed to
-/// its member, a Corners & sweeps trial as its own analysis.
+/// A trial opens in Results as that trial: a campaign analysis on the value
+/// with the trial selected, a Corners & sweeps trial as its own analysis.
 #[test]
 fn a_trial_opens_in_results_as_its_member() {
+    use crate::workbench::framework::requests::ShowFamilyValue;
     let mut harness = monte_carlo_app();
     let statistics = sheet(&harness).rows[0].statistics.clone().expect("trials");
     let trial = &statistics.trials[19];
@@ -809,7 +810,7 @@ fn a_trial_opens_in_results_as_its_member() {
         (Some(20), None),
         "trial 20 is an analysis of its own, opened whole"
     );
-    open_in_results(&mut harness.cx(), evidence);
+    open_in_results(&mut harness.cx(), evidence, "gain");
     assert_eq!(
         harness
             .model
@@ -819,13 +820,10 @@ fn a_trial_opens_in_results_as_its_member() {
         Some(harness.model.simulation.active_run().expect("run").analyses[evidence.analysis].id),
         "Results opens on the trial's analysis"
     );
-    assert!(
-        harness
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::requests::SetFamilyFilter>()
-            .is_none(),
-        "no family to narrow"
+    assert_eq!(
+        harness.wb.outbox.take::<ShowFamilyValue>(),
+        None,
+        "no family to select it in"
     );
 
     let mut family = SimulateTestHost::harness();
@@ -837,14 +835,13 @@ fn a_trial_opens_in_results_as_its_member() {
     )
     .expect("the trial is a member of its family");
     assert_eq!(evidence.sample, Some(19));
-    open_in_results(&mut family.cx(), evidence);
+    open_in_results(&mut family.cx(), evidence, "gain");
     assert_eq!(
-        family
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::requests::SetFamilyFilter>()
-            .map(|filter| filter.0),
-        Some("sample = 20".to_owned())
+        family.wb.outbox.take::<ShowFamilyValue>(),
+        Some(ShowFamilyValue {
+            output: Some("gain".to_owned()),
+            row: Some(19),
+        })
     );
     assert_eq!(
         harness.wb.workspace,

@@ -6,16 +6,18 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::Ui;
-use rspice_simulation_contract::run_set::{self, RunSetAction};
+use rspice_simulation_contract::run_set::RunSetAction;
 
 use crate::ui::widgets::table::{RowKey, TableState};
 use crate::ui::widgets::{MenuRowReason, PageBar, PageBarFilter};
 use crate::workbench::design_system::{WorkbenchIcon, empty_state};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
+use crate::workbench::surfaces::open_in_results::{self, Target};
 
 use super::super::run_points::{PointTableView, point_table};
-use super::{RunSetFrame, commit_one, family_query, family_target, open_point_in_family};
+use super::open_point::point_target;
+use super::{RunSetFrame, commit_one};
 
 const TABLE_ID: &str = "workbench.simulate.run_set.points";
 
@@ -175,19 +177,14 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
         return;
     };
     let menu_id = menu_id();
-    // Whether the point has a member to open, judged once as the menu opens.
+    // What the point opens, found once as the menu opens.
     let judged = menu_id.with("open-in-results").with(&key);
-    let family = ui
-        .data(|data| data.get_temp::<Result<usize, String>>(judged))
+    let target = ui
+        .data(|data| data.get_temp::<Result<Target, &'static str>>(judged))
         .unwrap_or_else(|| {
-            let family = family_target(cx.model)
-                .map_err(str::to_owned)
-                .and_then(|analysis| {
-                    let coordinates = point_coordinates(cx.model, &key);
-                    family_query(cx.model, analysis, &coordinates).map(|_| analysis)
-                });
-            ui.data_mut(|data| data.insert_temp(judged, family.clone()));
-            family
+            let target = point_target(cx.model, &key);
+            ui.data_mut(|data| data.insert_temp(judged, target.clone()));
+            target
         });
     let (mut results, mut copy) = (false, false);
     crate::ui::widgets::menu_popup_at(
@@ -199,9 +196,9 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
     .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        let opens = ui.add_enabled(family.is_ok(), egui::Button::new("Open in Results"));
-        let opens = match &family {
-            Err(why) => opens.menu_row_reason(why.as_str()),
+        let opens = ui.add_enabled(target.is_ok(), egui::Button::new("Open in Results"));
+        let opens = match &target {
+            Err(why) => opens.menu_row_reason(*why),
             Ok(_) => opens,
         };
         results = opens.clicked();
@@ -213,7 +210,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
     if !egui::Popup::is_id_open(ui.ctx(), menu_id) || results || copy {
         egui::Popup::close_id(ui.ctx(), menu_id);
         cx.state.run_set.points.menu = None;
-        ui.data_mut(|data| data.remove::<Result<usize, String>>(judged));
+        ui.data_mut(|data| data.remove::<Result<Target, &'static str>>(judged));
     }
     if copy {
         // The selected rows when the point is one of them, else the point
@@ -226,36 +223,10 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
         }
         page.copy = true;
     }
-    if results && let Ok(analysis) = family {
-        let coordinates = point_coordinates(cx.model, &key);
-        open_point_in_family(cx, analysis, &coordinates);
+    if results
+        && let Ok(target) = target
+        && let Err(why) = open_in_results::open(cx, target)
+    {
+        cx.wb.prompt_warning(why);
     }
-}
-
-/// The point `key`'s coordinates, as the family view's filter names them:
-/// each axis's id, its name and the value's words.
-fn point_coordinates(
-    model: &crate::workbench::app_state::Model,
-    key: &str,
-) -> Vec<(String, String, String)> {
-    run_set::compose(&model.sim_setup.run_set)
-        .and_then(|points| {
-            points
-                .into_iter()
-                .find(|point| point.point_key() == key)
-                .map(|point| {
-                    point
-                        .coordinates
-                        .iter()
-                        .map(|(dimension, value)| {
-                            (
-                                dimension.id.clone(),
-                                dimension.name.clone(),
-                                value.lexical.clone(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-        })
-        .unwrap_or_default()
 }

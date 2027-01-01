@@ -941,6 +941,32 @@ fn a_rows_menu_shows_corners_opens_the_worst_point_duplicates_and_deletes() {
     );
 }
 
+/// With no value to open, Open worst point in Results is greyed: a press on
+/// it says why, opens nothing and leaves the menu up.
+#[test]
+fn a_worst_point_with_no_value_is_greyed_with_why() {
+    let ctx = context();
+    let mut harness = corner_harness();
+    assert_eq!(worst_point_refusal(&harness.model, "gain"), None);
+    harness.model.simulation.clear_runs();
+    refresh(&mut harness);
+    let output = first_rows_menu(&ctx, &mut harness);
+    let at = painted_at(&output, OPEN_WORST_POINT).expect("the menu lists it");
+    // A mouse's press and its release come in frames of their own.
+    let mut pressed = press(at, egui::PointerButton::Primary);
+    let released = pressed.split_off(pressed.len() - 1);
+    let _ = frame(&ctx, &mut harness, pressed);
+    let _ = frame(&ctx, &mut harness, released);
+    let (output, _) = frame(&ctx, &mut harness, Vec::new());
+    for words in [
+        "This run holds no value of this specification.",
+        OPEN_WORST_POINT,
+    ] {
+        assert!(painted_at(&output, words).is_some(), "{words}");
+    }
+    assert_eq!(harness.wb.workspace, Workspace::Verify);
+}
+
 /// A limit on a plan output duplicates as one plan change: the same output
 /// and limit under a fresh identity, requirement key, measurement name and a
 /// numbered name, selected; one undo takes the copy away.

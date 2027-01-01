@@ -659,8 +659,23 @@ fn a_point_outside_the_scope_reads_not_applicable() {
     );
 }
 
+/// The value of a family Results was asked to draw, and whether the run was
+/// brought in front of any document to draw it.
+fn asked_of_results(
+    harness: &mut FeatureHarness<SimulateFeature>,
+) -> (Option<ShowFamilyValue>, bool) {
+    use crate::workbench::framework::command_registry::ids;
+    use crate::workbench::framework::feature::Execute;
+    let value = harness.wb.outbox.take::<ShowFamilyValue>();
+    let mut executed = std::iter::from_fn(|| harness.wb.outbox.take::<Execute>());
+    (
+        value,
+        executed.any(|execute| execute.0 == ids::OPEN_RUN_IN_RESULTS),
+    )
+}
+
 /// Double-clicking a cell opens the analysis that gave its value: a run-set
-/// point's own analysis, or a corner family's on that member.
+/// point's own analysis whole, or a corner table's on the value, at its point.
 #[test]
 fn a_cell_opens_its_analysis_and_point_in_results() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.8], &[27.0, 125.0]);
@@ -678,7 +693,7 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
             .map(crate::state::AnalysisResultPvtPoint::sections),
         sheet_now.points[point].sections.as_deref()
     );
-    open_in_results(&mut harness.cx(), evidence);
+    open_in_results(&mut harness.cx(), evidence, "gain");
     assert_eq!(
         harness.model.simulation.view.active_analysis_idx,
         Some(evidence.analysis)
@@ -687,12 +702,9 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
         harness.wb.workspace,
         crate::workbench::state::Workspace::Results
     );
-    assert!(
-        harness
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::requests::SetFamilyFilter>()
-            .is_none(),
+    assert_eq!(
+        asked_of_results(&mut harness),
+        (None, true),
         "a run-set point is a whole analysis"
     );
 
@@ -701,14 +713,60 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
         .evidence
         .expect("the family gave the value");
     assert_eq!(evidence.sample, Some(3));
-    open_in_results(&mut harness.cx(), evidence);
+    open_in_results(&mut harness.cx(), evidence, "gain");
     assert_eq!(
-        harness
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::requests::SetFamilyFilter>()
-            .map(|filter| filter.0),
-        Some("sample = 4".to_owned())
+        asked_of_results(&mut harness),
+        (
+            Some(ShowFamilyValue {
+                output: Some("gain".to_owned()),
+                row: Some(3),
+            }),
+            true
+        )
+    );
+}
+
+/// A cell whose point gave no result keeps Open in Results in its row menu,
+/// greyed, and a press on it says why and opens nothing.
+#[test]
+fn a_cell_with_no_result_is_greyed_with_why() {
+    let ctx = context();
+    let harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    let mut judged = sheet(&harness).clone();
+    judged.rows[0].cells[0].evidence = None;
+    let mut asked = Some(ContextRequest {
+        cell: crate::ui::widgets::table::CellRef {
+            row: 0,
+            column: None,
+        },
+        position: egui::pos2(40.0, 40.0),
+    });
+    let mut draw = |events: Vec<Event>| {
+        page_pass(&ctx, page_input(events), |ui| {
+            let run = harness.model.simulation.active_run();
+            let at = |_| Some((0, 0));
+            let taken = cell_menu(ui, "test", asked.take(), (run, &judged), at);
+            assert_eq!(taken, None);
+        })
+    };
+    let _ = draw(Vec::new());
+    let (_, geometry) = draw(Vec::new());
+    let item = geometry
+        .one("menu.0")
+        .expect("the menu's first item")
+        .center();
+    // A mouse's press and its release come in frames of their own.
+    let mut press = click(item);
+    let release = press.split_off(press.len() - 1);
+    let _ = draw(press);
+    let _ = draw(release);
+    let (output, _) = draw(Vec::new());
+    let words = painted(&output);
+    assert!(
+        words
+            .iter()
+            .any(|(words, _)| words == "This point has no result to open."),
+        "{words:?}"
     );
 }
 
@@ -1258,28 +1316,18 @@ fn a_points_menu_opens_plots_and_copies_it() {
         Some(evidence.analysis)
     );
     assert_eq!(
-        harness
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::requests::ShowSweepOutput>()
-            .map(|output| output.0),
-        Some("idd".to_owned())
-    );
-    assert_eq!(
         harness.wb.workspace,
         crate::workbench::state::Workspace::Results
     );
-    let executed = std::iter::from_fn(|| {
-        harness
-            .wb
-            .outbox
-            .take::<crate::workbench::framework::feature::Execute>()
-    })
-    .map(|execute| execute.0)
-    .collect::<Vec<_>>();
-    assert!(
-        executed.contains(&ids::RESULT_SWEEP),
-        "the sweep viewer opens: {executed:?}"
+    assert_eq!(
+        asked_of_results(&mut harness),
+        (
+            Some(ShowFamilyValue {
+                output: Some("idd".to_owned()),
+                row: None,
+            }),
+            true
+        )
     );
 
     // Copy: the selected point's row under the named heads.

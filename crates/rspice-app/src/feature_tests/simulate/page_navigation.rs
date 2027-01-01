@@ -9,7 +9,7 @@
 
 use super::stage::show_on_stage;
 use egui::{Rect, vec2};
-use rspice_app_simulate::workbench::surfaces::simulate::{page_outputs, page_runset};
+use rspice_app_simulate::workbench::surfaces::simulate::page_outputs;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::{AppState, RSpiceApp};
@@ -179,127 +179,6 @@ fn the_bar_offers_the_tests_newest_run_and_the_plot() {
     assert!(
         retained.contains("Open Run 1"),
         "the control names the run it found:\n{retained}"
-    );
-}
-
-/// The refusals are the product: a run from another plan, a dataset with no
-/// family, and no run at all are three different answers.
-#[test]
-fn a_point_without_a_retained_family_says_which_kind_of_nothing_it_has() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    assert_eq!(
-        page_runset::family_target(&app.state.model),
-        Err("No run has been retained, so there is no family to open a point in.")
-    );
-
-    retain_run_for_active_plan(
-        &mut app.state,
-        AnalysisResult::new(1, AnalysisType::Transient, "retained TRAN"),
-    );
-    assert_eq!(
-        page_runset::family_target(&app.state.model),
-        Err(
-            "The retained dataset holds no analysis with a family, so there are no members to slice."
-        ),
-        "a dataset without family metadata is not a dataset with an empty family"
-    );
-}
-
-/// The family view's initial selection is its typed filter, so a point is
-/// carried into it by compiling its coordinates into one — over the axes the
-/// retained family actually declares, and nothing else.
-#[test]
-fn a_point_is_carried_into_the_family_view_as_a_filter_over_its_own_axes() {
-    use rspice_app_state::state::AnalysisResultFamilyMetadata;
-
-    let mut app = RSpiceApp::test_instance();
-    let analysis = AnalysisResult::new(1, AnalysisType::Corner, "corners").with_family_metadata(
-        AnalysisResultFamilyMetadata::Corner {
-            member_measurements: Vec::new(),
-            x_values: vec![1.8, 1.8],
-            x_label: "supply".to_owned(),
-            x_unit: "V".to_owned(),
-            temperatures_c: vec![27.0, 125.0],
-            corner_labels: vec!["TT".to_owned(), "TT".to_owned()],
-            failed_corners: 0,
-        },
-    );
-    retain_run_for_active_plan(&mut app.state, analysis);
-    assert_eq!(page_runset::family_target(&app.state.model), Ok(0));
-
-    // An axis the family does not declare contributes no clause, and one it
-    // does is matched by the dimension's own identity.
-    let coordinates = vec![
-        (
-            "temperature".to_owned(),
-            "Temperature".to_owned(),
-            "125".to_owned(),
-        ),
-        (
-            "moon-phase".to_owned(),
-            "Moon phase".to_owned(),
-            "waxing".to_owned(),
-        ),
-    ];
-    assert_eq!(
-        page_runset::family_query_for_point(
-            &mut crate::workbench::features::cx(&mut app),
-            0,
-            &coordinates
-        ),
-        Some("temperature = 125".to_owned()),
-        "only the axes the retained family declares reach the filter"
-    );
-
-    page_runset::open_point_in_family(
-        &mut crate::workbench::features::cx(&mut app),
-        0,
-        &coordinates,
-    );
-    // The shell answers the hand-off once the page has drawn.
-    app.after_contribution();
-    assert_eq!(
-        app.state.workbench.workspace,
-        rspice_app_state::workbench::workspace::Workspace::Results,
-        "the hop lands where the family view is drawn"
-    );
-    let Some(rspice_results_ui::document_dialogs::ResultDocumentDialog::Family(draft)) =
-        &app.state.results.result_document_dialog
-    else {
-        panic!("the hop opens Family slicing");
-    };
-    assert_eq!(
-        draft.filter, "temperature = 125",
-        "and it arrives narrowed to the member the point names"
-    );
-
-    // A point the family holds no member for refuses rather than landing on
-    // the whole family and calling that the point.
-    let absent = vec![(
-        "temperature".to_owned(),
-        "Temperature".to_owned(),
-        "-40".to_owned(),
-    )];
-    let before = app.state.model.log_buffer.revision();
-    assert_eq!(
-        page_runset::family_query_for_point(
-            &mut crate::workbench::features::cx(&mut app),
-            0,
-            &absent
-        ),
-        None
-    );
-    assert_eq!(
-        app.state.prompt_text(),
-        Some(
-            "The retained family holds no member at temperature = -40, so there is nothing to open."
-        )
-    );
-    assert_eq!(
-        app.state.model.log_buffer.revision(),
-        before,
-        "a refusal is a prompt, never a Console line"
     );
 }
 

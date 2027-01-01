@@ -33,7 +33,7 @@ use crate::product::AnalysisInstanceId;
 use crate::state::{SpecEntry, SpecPointScope, SpecificationDefinition, VerificationPage};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Outcome, Problem};
+use crate::ui::widgets::{MenuRowReason, Outcome, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::elide_text;
 use crate::workbench::framework::feature::Cx;
@@ -41,6 +41,7 @@ use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::{
     SpecificationCell, SpecificationCellDraft, SpecificationsMenu, SpecificationsMenuKind,
 };
+use crate::workbench::surfaces::open_in_results as hop;
 
 use super::corners::{
     MARK_COLUMN_W, SelectedPoint, failure_wash, limit_runs_cell, reading, reading_cell,
@@ -589,16 +590,39 @@ fn duplicate_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) 
 /// Open the analysis that gave `measurement`'s worst value in Results, on the
 /// trial, corner or sweep point it is of.
 fn open_worst_point(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
-    open_value(cx, measurement, |sheet, row| {
-        let worst = row.worst.as_ref();
-        // A run that holds no value opens on the analysis that was to give one.
-        worst.and_then(|worst| worst.evidence).or_else(|| {
-            let point = worst
-                .and_then(|worst| worst.point)
-                .or_else(|| sheet.points.iter().position(|point| point.nominal))?;
-            row.cells.get(point)?.evidence
-        })
-    });
+    open_value(cx, measurement, worst_evidence);
+}
+
+/// What gave `row` its worst value. A run that holds no value opens on the
+/// analysis that was to give one.
+fn worst_evidence(sheet: &Sheet, row: &Row) -> Option<Evidence> {
+    let worst = row.worst.as_ref();
+    worst.and_then(|worst| worst.evidence).or_else(|| {
+        let point = worst
+            .and_then(|worst| worst.point)
+            .or_else(|| sheet.points.iter().position(|point| point.nominal))?;
+        row.cells.get(point)?.evidence
+    })
+}
+
+/// Why the menu cannot open `measurement`'s worst value in Results; `None`
+/// where it can.
+fn worst_point_refusal(model: &Model, measurement: &str) -> Option<&'static str> {
+    const NO_VALUE: &str = "This run holds no value of this specification.";
+    let found = (|| {
+        let run = model.simulation.active_run()?;
+        let sheet = model.simulation.verification_sheet()?;
+        let row = sheet
+            .rows
+            .iter()
+            .find(|row| row.measurement.eq_ignore_ascii_case(measurement))?;
+        row.worst.as_ref()?.value?;
+        Some((run, worst_evidence(sheet, row)?, &row.measurement))
+    })();
+    let Some((run, evidence, measurement)) = found else {
+        return Some(NO_VALUE);
+    };
+    hop::target(run, evidence, measurement).err()
 }
 
 /// Open the analysis that gave one of `measurement`'s values in Results:
@@ -620,10 +644,13 @@ fn open_value(
             .find(|row| row.measurement.eq_ignore_ascii_case(measurement))
             .ok_or_else(|| format!("{measurement} is no longer in the test."))?;
         evidence(sheet, row)
+            .map(|evidence| (evidence, row.measurement.clone()))
             .ok_or_else(|| format!("This run holds no result of {} to open.", row.name))
     })();
     match found {
-        Ok(evidence) => super::corners::open_in_results(cx, evidence),
+        Ok((evidence, measurement)) => {
+            super::corners::open_in_results(cx, evidence, &measurement);
+        }
         Err(problem) => record_action(&mut cx.state.verification, Err(problem)),
     }
 }
@@ -881,12 +908,17 @@ enum MenuChoice {
     Delete(String),
 }
 
+/// The row action that opens Results where the specification did worst.
+const OPEN_WORST_POINT: &str = "Open worst point in Results";
+
 /// The menu the view has open: the measurements to add, or one row's actions.
 fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     let Some(menu) = cx.state.verification.specifications_menu.clone() else {
         return;
     };
     let mut items: Vec<(String, Option<MenuChoice>)> = Vec::new();
+    // Why opening the worst value is greyed.
+    let mut refusal = None;
     match &menu.kind {
         SpecificationsMenuKind::Add => {
             // A specification is a limit on one of the plan's outputs, or on a
@@ -932,22 +964,16 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
             }
             let sheet = cx.model.simulation.verification_sheet();
             let corners = sheet.is_some_and(|sheet| sheet.points.len() > 1);
-            let worst = sheet.is_some_and(|sheet| {
-                sheet.rows.iter().any(|row| {
-                    row.measurement.eq_ignore_ascii_case(measurement)
-                        && row
-                            .worst
-                            .as_ref()
-                            .is_some_and(|worst| worst.value.is_some())
-                })
-            });
+            refusal = worst_point_refusal(cx.model, measurement);
             items.push((
                 "Show in Corners".to_owned(),
                 corners.then(|| MenuChoice::ShowInCorners(measurement.clone())),
             ));
             items.push((
-                "Open worst point in Results".to_owned(),
-                worst.then(|| MenuChoice::OpenWorstPoint(measurement.clone())),
+                OPEN_WORST_POINT.to_owned(),
+                refusal
+                    .is_none()
+                    .then(|| MenuChoice::OpenWorstPoint(measurement.clone())),
             ));
             items.push((
                 "Duplicate".to_owned(),
@@ -982,7 +1008,12 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     .show(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         for (label, choice) in &items {
-            if menu_row(ui, label, choice.is_some()).clicked() {
+            let row = menu_row(ui, label, choice.is_some());
+            let row = match refusal.filter(|_| label == OPEN_WORST_POINT) {
+                Some(why) => row.menu_row_reason(why),
+                None => row,
+            };
+            if row.clicked() {
                 chosen.clone_from(choice);
                 ui.close();
             }

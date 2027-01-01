@@ -8,7 +8,7 @@ use rspice_app_results::workbench::documents::result_document::{
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::feature::Execute;
-use rspice_app_workbench::workbench::framework::requests::ShowSweepOutput;
+use rspice_app_workbench::workbench::framework::requests::ShowFamilyValue;
 use rspice_app_workbench::workbench::state::Workspace;
 use rspice_results::sweep_table::{OutputKind, signal_values, sweep_table};
 use rspice_ui_kit::raster::HeadlessContext as _;
@@ -104,9 +104,9 @@ const TWO_MEASUREMENTS: &str = "* stepped divider\n.param r=1k\nV1 in 0 DC 1\nR1
 R2 out 0 1k\n.tran 1u 10u\n.step param r list 1k 2k 4k\n.meas tran gain find V(out) at=5u\n\
 .meas tran vin find V(in) at=5u\n.end\n";
 
-/// A hand-off that opens the sweep viewer on one measurement, as Verify's
-/// Plot across corners does, opens it reading that measurement, not the
-/// first one it would read unasked.
+/// A hand-off that opens the sweep viewer on one measurement at one point, as
+/// Verify's Open in Results does, opens it reading that measurement, not the
+/// first one it would read unasked, with the point marked.
 #[test]
 fn a_hand_off_opens_the_sweep_viewer_on_its_measurement() {
     let mut app = RSpiceApp::test_instance();
@@ -133,11 +133,14 @@ fn a_hand_off_opens_the_sweep_viewer_on_its_measurement() {
     );
 
     app.state.workbench.activate(Workspace::Results);
-    app.state.workbench.outbox.push(Execute(ids::RESULT_SWEEP));
     app.state
         .workbench
         .outbox
-        .push(ShowSweepOutput(vin.clone()));
+        .push(Execute(ids::OPEN_RUN_IN_RESULTS));
+    app.state.workbench.outbox.push(ShowFamilyValue {
+        output: Some(vin.clone()),
+        row: Some(2),
+    });
     app.after_contribution();
     let session = &app.state.results.results.session;
     assert_eq!(session.viewer, ResultViewer::Sweep);
@@ -145,4 +148,6 @@ fn a_hand_off_opens_the_sweep_viewer_on_its_measurement() {
         .0
         .map(|index| table.outputs[index].name.clone());
     assert_eq!(read, Some(vin));
+    let marked = session.sweep.selected.expect("the point is marked");
+    assert_eq!(table.rows[marked.row], "r=4k");
 }

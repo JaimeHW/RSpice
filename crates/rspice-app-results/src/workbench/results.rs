@@ -28,8 +28,8 @@ use crate::workbench::documents::result_document::{
     fit_y_to_visible_x, hide_selected_trace, jump_cursor, linked_cursors, open_create_document,
     open_dataset_browser, opening_sheet, place_marker_at_cursor, plots_nothing,
     request_view_gesture, selected_trace_on_sheet, settle_shown_analysis, settling_analysis,
-    viewer_is_available, viewer_unavailability_reason, zoom_gesture_available, zoom_next,
-    zoom_next_available, zoom_previous, zoom_previous_available,
+    show_family_value, viewer_is_available, viewer_unavailability_reason, zoom_gesture_available,
+    zoom_next, zoom_next_available, zoom_previous, zoom_previous_available,
 };
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
 use crate::workbench::framework::dialogs::DialogKey;
@@ -39,7 +39,7 @@ use crate::workbench::framework::feature::{
 };
 use crate::workbench::framework::requests::{
     ClipboardText, ExportDataset, GetHostsResult, OpenTestAt, Outbox, RevealExecutedDeck,
-    SaveTraceAsStimulus,
+    SaveTraceAsStimulus, ShowFamilyValue,
 };
 use crate::workbench::menu_bar::waveform_export::{stimulus_name, stimulus_table, takes_pwl_form};
 use crate::workbench::slots::ResultsState;
@@ -183,20 +183,11 @@ impl ResultsFeature {
         );
     }
 
-    /// Narrow the open family form to the members `filter` names.
-    pub fn set_family_filter(cx: &mut Cx<'_, Self>, filter: String) {
-        crate::workbench::documents::result_document::set_family_filter(
-            &mut cx.state.result_document_dialog,
-            filter,
-        );
-    }
-
-    /// Draw `output` in the sweep viewer, its plot fitted to it afresh, as a
-    /// hand-off that opens the viewer on one measurement asks.
-    pub fn show_sweep_output(cx: &mut Cx<'_, Self>, output: String) {
-        let session = &mut cx.state.results.session;
-        session.sweep.output = Some(output);
-        session.reset_plot_view(ResultViewer::Sweep, 0);
+    /// Draw one value of the shown analysis's family on the sheet that holds
+    /// it, with the point or the trial it was read at marked, as a hand-off
+    /// that opens Results on a value asks.
+    pub fn show_family_value(cx: &mut Cx<'_, Self>, value: ShowFamilyValue) {
+        show_family_value(&mut results_parts(cx), value);
     }
 
     /// Hold that the failure banner of run `run_sequence`, or of none, has

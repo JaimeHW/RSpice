@@ -88,14 +88,6 @@ pub fn open_family(state: &mut ResultsParts<'_>) {
     }
 }
 
-/// Narrow the open Family slicing form to `filter`, as a hop that carries a
-/// point into the family does.
-pub fn set_family_filter(dialog: &mut Option<ResultDocumentDialog>, filter: String) {
-    if let Some(ResultDocumentDialog::Family(draft)) = dialog {
-        draft.filter = filter;
-    }
-}
-
 /// Resolve the form's choices against the family's manifest.
 pub fn choices(state: ResultsReads<'_>, draft: &FamilyDraft) -> FamilyChoices {
     let refused = |refusal: String| FamilyChoices {
