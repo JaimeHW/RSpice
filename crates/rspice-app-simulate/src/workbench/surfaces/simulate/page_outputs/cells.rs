@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use rspice_results::calculator::domain::ExpressionDomain;
-use rspice_results::specification::{SpecificationComparison, SpecificationDefinition};
+use rspice_results::specification::SpecificationDefinition;
 use rspice_results::verification::{CellStatus, Row as SheetRow, RowStatus, Sheet, Worst};
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
@@ -529,7 +529,7 @@ fn value_cell(
     if status == Some(CellStatus::Fail) {
         cell = cell.wash(facts.wash);
     }
-    if let Some(used) = limit.and_then(|limit| used_fraction(&limit.comparison, value)) {
+    if let Some(used) = limit.and_then(|limit| used_fraction(limit, value)) {
         cell = cell.meter(used, tone);
     }
     cell
@@ -550,10 +550,11 @@ pub(in crate::workbench) fn undecided_cell(
         .sort_by(SortKey::Number(value))
 }
 
-/// How much of its limit `value` uses: its share of a ceiling, a floor's
-/// share of it, or its distance from a range's middle over half the range.
-fn used_fraction(comparison: &SpecificationComparison, value: f64) -> Option<f32> {
-    let used = match comparison.bounds() {
+/// How much of the limit in force `value` uses: its share of a ceiling, a
+/// floor's share of it, or its distance from a range's middle over half the
+/// range.
+fn used_fraction(limit: &SpecificationDefinition, value: f64) -> Option<f32> {
+    let used = match limit.bounds_in_force() {
         (None, Some(max)) if max > 0.0 => value / max,
         (Some(min), None) if min > 0.0 && value > 0.0 => min / value,
         (Some(min), Some(max)) if max > min => {

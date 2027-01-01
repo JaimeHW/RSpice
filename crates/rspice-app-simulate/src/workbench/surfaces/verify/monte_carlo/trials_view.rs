@@ -82,10 +82,7 @@ fn statistic_cell(
     };
     let measured = shown.stats.count > 0;
     match statistic {
-        Statistic::Limit => match limit_text(row) {
-            text if text.is_empty() => Cell::empty().hint(TRACKED_HINT),
-            text => Cell::runs(limit_runs(&text)),
-        },
+        Statistic::Limit => limit_runs_cell(row),
         Statistic::Distribution => {
             distribution_cell(shown.distribution.as_ref(), (inks, None), shown.trials)
         }
@@ -121,7 +118,7 @@ fn trial_cell(row: &Row, trial: &Trial, wash: egui::Color32) -> Cell {
     if let Some(used) = used_fraction(row, value) {
         cell = cell.meter(used, tone);
     }
-    match super::model::margin(row, value) {
+    match row.signed_margin(value) {
         Some(margin) => cell.hint(format!(
             "Margin {}",
             difference_text(margin, value, &row.unit)
@@ -340,7 +337,8 @@ pub(in super::super) fn trials_view(
         match limit_text(row) {
             limit if limit.is_empty() => column,
             limit => column.tooltip(format!(
-                "Limit {limit}. Click to sort by margin, failing trials first."
+                "Limit {limit}{}. Click to sort by margin, failing trials first.",
+                guarded_words(row)
             )),
         }
     }));

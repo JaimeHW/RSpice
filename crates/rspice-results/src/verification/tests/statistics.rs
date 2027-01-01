@@ -7,6 +7,32 @@ use crate::specification::MonteCarloSpecificationGate;
 use crate::verification::{Acceptance, CellStatus, JointYield};
 use crate::yield_analysis::{judge_monte_carlo, judge_monte_carlo_trials};
 
+/// A capability counts the standard deviations to the limit the trials are
+/// judged by, so a guard band takes its share of them.
+#[test]
+fn a_capability_is_stated_to_the_limit_its_guard_band_leaves() {
+    let gain = entry("gain", Some(40.0), None, "dB");
+    let specifications = vec![governed(&gain, |definition| {
+        definition.guard_band = Some(1.5);
+    })];
+    let trials = monte_carlo(
+        None,
+        4_000,
+        &[("gain", &[Some(42.0), Some(41.0), Some(45.0), Some(43.0)])],
+    );
+    let judged = judge_monte_carlo(&trials, &specifications);
+    let run = history(vec![trials]);
+    let sheet = build(&specifications, &SpecificationPolicy::default(), &run, None);
+    let statistics = sheet.rows[0].statistics.as_ref().expect("four trials");
+    let count = statistics.yield_count.expect("a limited row has a yield");
+    assert_eq!((count.passing, count.total), (3, 4));
+    let spread = &statistics.distribution;
+    let capability = (spread.mean - 41.5) / (3.0 * spread.std_dev);
+    let stated = spread.cpk.expect("a limited row has a capability");
+    assert!((stated - capability).abs() < 1e-12, "{stated}");
+    assert_eq!(format!("{spread:?}"), format!("{:?}", judged[0].stats));
+}
+
 /// The statistics a row states are the yield judge's, number for number:
 /// the trial that did not converge is a failing trial with no value.
 #[test]

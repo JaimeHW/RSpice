@@ -594,7 +594,7 @@ impl<'a> ScatterSide<'a> {
             name: &row.name,
             unit: &row.unit,
             log,
-            bounds: super::spark::bounds_of(&row.comparison)
+            bounds: super::spark::bounds_of(row)
                 .into_iter()
                 .filter_map(|bound| {
                     let at = if log {

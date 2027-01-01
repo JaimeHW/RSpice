@@ -87,11 +87,11 @@ pub(in super::super) fn reading(value: f64, unit: &str) -> Vec<TextRun> {
     reading_runs(&format_value(value, unit), unit)
 }
 
-/// How much of its limit `value` uses: its share of a ceiling, a floor's
-/// share of it, or its distance from a range's middle over half the range;
-/// `None` for a specification with no limit.
+/// How much of the limit in force `value` uses: its share of a ceiling, a
+/// floor's share of it, or its distance from a range's middle over half the
+/// range; `None` for a specification with no limit.
 pub(in super::super) fn used_fraction(row: &Row, value: f64) -> Option<f32> {
-    let used = match row.comparison.bounds() {
+    let used = match row.bounds_in_force() {
         (None, Some(max)) if max > 0.0 => value / max,
         (Some(min), None) if min > 0.0 && value > 0.0 => min / value,
         (Some(min), Some(max)) if max > min => {
@@ -151,7 +151,7 @@ pub(in super::super) fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Co
 
 /// A limit's words as runs: its numbers bright and the words around them
 /// muted, so `≤ 5 mA` reads as a muted `≤`, a bright `5` and a muted unit.
-pub(in super::super) fn limit_runs(text: &str) -> Vec<TextRun> {
+pub(super) fn limit_runs(text: &str) -> Vec<TextRun> {
     let mut runs = Vec::new();
     let mut muted = String::new();
     for (index, word) in text.split(' ').enumerate() {

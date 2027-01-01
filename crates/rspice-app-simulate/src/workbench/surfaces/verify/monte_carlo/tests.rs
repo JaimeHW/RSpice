@@ -14,7 +14,7 @@ use super::super::raster::{
     seed_monte_carlo_over_different_trials,
 };
 use super::model::{
-    Digest, campaigns, log_axis, margin, margin_key, sheet_columns, sheet_trials, spans_decades,
+    Digest, campaigns, log_axis, margin_key, sheet_columns, sheet_trials, spans_decades,
     yield_bands,
 };
 use super::spark::bounds_of;
@@ -575,7 +575,7 @@ fn a_margin_sorts_failing_trials_first_and_is_signed() {
     assert!(margin_key(gain, &gain_trials[0]) < margin_key(gain, &gain_trials[9]));
     assert!(margin_key(gain, &gain_trials[2]) < margin_key(gain, &gain_trials[0]));
 
-    assert_eq!(margin(gain, 39.5), Some(-0.5));
+    assert_eq!(gain.signed_margin(39.5), Some(-0.5));
     assert_eq!(difference_text(-0.8, 39.2, "dB"), "\u{2212}0.8 dB");
     assert_eq!(difference_text(40.0e-6, 1.16e-3, "A"), "+40 \u{b5}A");
 }
@@ -1162,22 +1162,71 @@ const FLOOR_40: Bound = Bound {
     side: Side::Floor,
 };
 
+/// Put a guard band on the plan's specification of `measurement`.
+fn guard(harness: &mut FeatureHarness<SimulateFeature>, measurement: &str, band: f64) {
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    let content = &mut harness.model.workspace.content;
+    let mut definitions = content
+        .ensure_active_plan_data(plan_id)
+        .specification_definitions
+        .clone();
+    definitions
+        .iter_mut()
+        .find(|definition| definition.measurement == measurement)
+        .expect("the plan limits it")
+        .guard_band = Some(band);
+    content.replace_active_specification_definitions(plan_id, definitions);
+    refresh_verification(&mut harness.model);
+}
+
+/// A trial is judged by the limit less its guard band, so its margin and
+/// how much of the limit it uses are read from there; the Limit cell keeps
+/// the limit as it was written and says on hover what tightens it.
+#[test]
+fn a_guard_band_moves_the_margin_and_the_limit_cell_says_so() {
+    let mut harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
+    guard(&mut harness, "gain", 1.5);
+    let gain = &sheet(&harness).rows[0];
+    let trials = &gain.statistics.as_ref().expect("gain").trials;
+    assert!(
+        !trials[0].passing && trials[9].passing,
+        "41 dB fails, 41.9 dB holds"
+    );
+    assert_eq!(margin_key(gain, &trials[0]), -0.5, "41 dB");
+    assert!(margin_key(gain, &trials[9]) > 0.0, "41.9 dB");
+    assert_eq!(used_fraction(gain, 83.0), Some(0.5));
+    let said = format!("{:?}", limit_runs_cell(gain));
+    assert!(
+        said.contains("40") && said.contains("tightened by its guard band of 1.5 dB"),
+        "{said}"
+    );
+    let idd = format!("{:?}", limit_runs_cell(&sheet(&harness).rows[1]));
+    assert!(!idd.contains("guard band"), "{idd}");
+}
+
 /// A range's two bounds each fail on their own side, and each is tagged
-/// with its own comparison.
+/// with its own comparison. A guard band moves both inwards.
 #[test]
 fn a_ranges_bounds_fail_outward() {
-    let bounds = bounds_of(&SpecificationComparison::Range {
-        minimum: 1.62,
-        maximum: 1.98,
-    });
+    let mut harness = seeded(
+        vec![(None, ten_trials())],
+        vec![limit("gain", Some(1.5), Some(2.0), "V")],
+    );
+    guard(&mut harness, "gain", 0.125);
+    let bounds = bounds_of(&sheet(&harness).rows[0]);
     assert_eq!(
         bounds
             .iter()
             .map(|bound| (bound.side, bound.tag("V")))
             .collect::<Vec<_>>(),
         [
-            (Side::Floor, "\u{2265} 1.62 V".to_owned()),
-            (Side::Ceiling, "\u{2264} 1.98 V".to_owned()),
+            (Side::Floor, "\u{2265} 1.625 V".to_owned()),
+            (Side::Ceiling, "\u{2264} 1.875 V".to_owned()),
         ]
     );
 }

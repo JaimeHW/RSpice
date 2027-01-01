@@ -40,7 +40,7 @@ pub(in super::super) fn row_distribution(
     shown: &Population<'_>,
     log: bool,
 ) -> Option<Distribution> {
-    distribution(&shown.samples(), &bounds_of(&row.comparison), log)
+    distribution(&shown.samples(), &bounds_of(row), log)
 }
 
 /// A Distribution cell: the trials drawn small, the chosen trial's value
@@ -163,12 +163,7 @@ fn row_cells(
         Cell::empty().outcome(Outcome::Failed).hint("Fails")
     };
     let limit = {
-        let text = limit_text(row);
-        let cell = if text.is_empty() {
-            Cell::empty().hint(TRACKED_HINT)
-        } else {
-            Cell::runs(limit_runs(&text))
-        };
+        let cell = limit_runs_cell(row);
         match editable {
             None => cell,
             Some(true) => cell.editable(),

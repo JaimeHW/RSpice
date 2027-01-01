@@ -141,10 +141,10 @@ fn unmeasured(row: &Row) -> String {
 /// Nothing is said of a run with one point.
 fn failing_place(sheet: &Sheet, row: &Row, worst: &Worst, value: f64) -> (&'static str, String) {
     let reach = |failing: usize| {
-        let (least, _) = row.comparison.bounds();
+        let (least, _) = row.bounds_in_force();
         match least {
             _ if failing < 2 => "",
-            Some(least) if value < least + row.guard_band => "down to ",
+            Some(least) if value < least => "down to ",
             _ => "up to ",
         }
     };
@@ -207,11 +207,8 @@ fn own_place(sheet: &Sheet, worst: &Worst) -> String {
 /// `value` as Verify prints it, with as many more digits as it takes to read
 /// apart from the limit it breaks: 2.40004 V against at most 2.4 V.
 fn told_apart(row: &Row, value: f64) -> String {
-    let (least, most) = row.comparison.bounds();
-    let limits = [
-        least.map(|least| least + row.guard_band),
-        most.map(|most| most - row.guard_band),
-    ];
+    let (least, most) = row.bounds_in_force();
+    let limits = [least, most];
     let reads_as_limit = |digits: usize| {
         let rounded = |value: f64| format!("{value:.*e}", digits.saturating_sub(1));
         limits

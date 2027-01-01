@@ -581,22 +581,11 @@ fn analysis_band_facts(
     }
 }
 
-/// The signed margin of `value` to a row's limit: positive inside it,
-/// negative past it, to the nearer bound of a range; `None` without a limit.
-pub(crate) fn margin(row: &Row, value: f64) -> Option<f64> {
-    match row.comparison.bounds() {
-        (Some(min), Some(max)) => Some((value - min).min(max - value)),
-        (Some(min), None) => Some(value - min),
-        (None, Some(max)) => Some(max - value),
-        (None, None) => None,
-    }
-}
-
 /// How many standard deviations the mean stands inside the nearer limit;
 /// negative past it.
 pub(crate) fn mean_to_limit(row: &Row, mean: f64, std_dev: f64) -> Option<f64> {
     (std_dev > 0.0)
-        .then(|| margin(row, mean))
+        .then(|| row.signed_margin(mean))
         .flatten()
         .map(|margin| margin / std_dev)
 }
@@ -647,7 +636,7 @@ pub(crate) fn log_statistics(row: &Row, values: &[f64]) -> Option<LogStatistics>
     let count = logs.len() as f64;
     let mean = logs.iter().sum::<f64>() / count;
     let std_dev = (logs.iter().map(|log| (log - mean).powi(2)).sum::<f64>() / (count - 1.0)).sqrt();
-    let to_limit = match row.comparison.bounds() {
+    let to_limit = match row.bounds_in_force() {
         (min, max) if std_dev > 0.0 => {
             let floor = min
                 .filter(|min| *min > 0.0)
@@ -725,7 +714,7 @@ pub(crate) fn margin_key(row: &Row, trial: &rspice_results::verification::Trial)
     match trial.value {
         None => f64::NEG_INFINITY,
         Some(value) => {
-            let margin = margin(row, value).unwrap_or(value);
+            let margin = row.signed_margin(value).unwrap_or(value);
             if trial.passing {
                 margin
             } else {

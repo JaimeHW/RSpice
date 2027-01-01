@@ -105,7 +105,8 @@ fn judge<'a, W: AsRef<RetainedWaveform> + 'a>(
     trials: impl FnOnce() -> Vec<crate::specification_verdict::TrialJudgment>,
 ) -> Option<YieldResult> {
     let entry = specification.entry();
-    let limit_type = match (entry.min, entry.max) {
+    let (min, max) = specification.bounds_in_force();
+    let limit_type = match (min, max) {
         (Some(_), Some(_)) => SpecLimitType::Range,
         (Some(_), None) => SpecLimitType::Lower,
         (None, Some(_)) => SpecLimitType::Upper,
@@ -118,8 +119,8 @@ fn judge<'a, W: AsRef<RetainedWaveform> + 'a>(
     let spec = YieldSpec {
         target: output_name(analyses, &entry.measurement),
         limit_type,
-        min: entry.min,
-        max: entry.max,
+        min,
+        max,
         target_val: None,
         unit: entry.unit.clone(),
         weight: 1.0,
@@ -432,6 +433,11 @@ mod tests {
             [true, false, true],
             "10.5 dB holds the 10 dB floor but not its 0.6 dB guard band"
         );
+        let result = &results[0];
+        assert_eq!((result.spec.min, result.spec.max), (Some(10.0 + 0.6), None));
+        let capability = (result.stats.mean - 10.6) / (3.0 * result.stats.std_dev);
+        let stated = result.stats.cpk.expect("a limited output has a capability");
+        assert!((stated - capability).abs() < 1e-12, "{stated}");
     }
 
     /// The yield is the population the sign-off divides, trial for trial.

@@ -65,19 +65,13 @@ impl PopulationLimit {
     /// Approximate plot coordinates of the acceptance edges. Verdicts always
     /// use the exact margin above, not these rounded display coordinates.
     pub fn min(&self) -> Option<f64> {
-        self.specification
-            .entry()
-            .min
-            .map(|value| value + self.specification.guard_band())
-            .filter(|value| value.is_finite())
+        let (min, _) = self.specification.bounds_in_force();
+        min.filter(|value| value.is_finite())
     }
 
     pub fn max(&self) -> Option<f64> {
-        self.specification
-            .entry()
-            .max
-            .map(|value| value - self.specification.guard_band())
-            .filter(|value| value.is_finite())
+        let (_, max) = self.specification.bounds_in_force();
+        max.filter(|value| value.is_finite())
     }
 
     pub fn normalized(&self) -> Self {

@@ -23,7 +23,7 @@ use super::explore::{
     Partner, bar_trials, fitted_line, marked_value, mean_trend, moves_with, pairs, spread_trend,
     yield_known_since, yield_trend,
 };
-use super::model::{Campaign, Digest, log_statistics, margin, mean_to_limit};
+use super::model::{Campaign, Digest, log_statistics, mean_to_limit};
 use super::plots::{
     ScatterSpec, Swatch, TrendSpec, fit_words, legend, paint_histogram, paint_quantile,
     paint_scatter, paint_trend,
@@ -588,7 +588,7 @@ fn specification(
     if stats.count > 0 {
         let reading = |ui: &mut Ui, label: &str, value: f64| {
             let text = format_value(value, unit);
-            if margin(row, value).is_some_and(|margin| margin < 0.0) {
+            if row.signed_margin(value).is_some_and(|margin| margin < 0.0) {
                 let _ = property_row_toned(ui, label, &text, failing_ink);
             } else {
                 let _ = property_row(ui, label, &text);
@@ -741,7 +741,7 @@ fn specification(
                     Some(value) => [
                         vec![name],
                         reading(value, unit),
-                        margin(row, value).map_or_else(Vec::new, |margin| {
+                        row.signed_margin(value).map_or_else(Vec::new, |margin| {
                             reading_runs(&difference_text(margin, value, unit), unit)
                         }),
                     ],
@@ -1108,7 +1108,7 @@ fn chosen_trial(
                     Some(value) => [
                         vec![name],
                         reading(value, &row.unit),
-                        margin(row, value).map_or_else(Vec::new, |margin| {
+                        row.signed_margin(value).map_or_else(Vec::new, |margin| {
                             reading_runs(&difference_text(margin, value, &row.unit), &row.unit)
                         }),
                     ],

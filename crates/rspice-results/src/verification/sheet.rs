@@ -16,7 +16,8 @@ use crate::specification::{
 };
 use crate::specification_verdict::{
     Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, answers,
-    blocks_acceptance, candidates_for, status_of, verdict_over, worst_read,
+    blocks_acceptance, candidates_for, less_guard_band, signed_margin, status_of, verdict_over,
+    worst_read,
 };
 use crate::waveform::RetainedWaveform;
 
@@ -131,6 +132,22 @@ pub struct Row {
 }
 
 impl Row {
+    /// The lowest and highest value that passes: the limit less the guard
+    /// band. What a picture draws, and what a statistic is stated against.
+    #[must_use]
+    pub fn bounds_in_force(&self) -> (Option<f64>, Option<f64>) {
+        less_guard_band(self.comparison.bounds(), self.guard_band)
+    }
+
+    /// The signed margin of `value` to the limit in force, as the verdict
+    /// reads it: positive inside it, negative past it, to the nearer bound
+    /// of a range; `None` without a limit.
+    #[must_use]
+    pub fn signed_margin(&self, value: f64) -> Option<f64> {
+        let (minimum, maximum) = self.comparison.bounds();
+        signed_margin(minimum, maximum, value).map(|margin| margin - self.guard_band)
+    }
+
     /// Whether the run read the row at some of its points and ended, or has
     /// yet to come to, the rest: it is not judged, but it holds values.
     #[must_use]
@@ -432,6 +449,7 @@ fn row<W: AsRef<RetainedWaveform>>(
     let entry = specification.entry();
     let definition = specification.definition();
     let limited = entry.min.is_some() || entry.max.is_some();
+    let in_force = specification.bounds_in_force();
     let candidates = candidates_for(specification, analyses.iter().copied(), unrun);
 
     let answers = answers(&candidates, points);
@@ -497,7 +515,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         Cell {
             status: match status {
                 SpecificationVerdictStatus::MissingEvidence if !all_ran => CellStatus::NotRun,
-                status => cell_status(status, value, entry.min, entry.max, judged),
+                status => cell_status(status, value, in_force, judged),
             },
             value,
             signed_margin: worst.and_then(|worst| worst.signed_margin),
@@ -550,7 +568,7 @@ fn row<W: AsRef<RetainedWaveform>>(
     let status = judged.then(|| {
         let base = match verdict.status() {
             SpecificationVerdictStatus::Pass => {
-                if read.is_some_and(|worst| is_near(worst.value, entry.min, entry.max)) {
+                if read.is_some_and(|worst| is_near(worst.value, in_force)) {
                     RowStatus::Near
                 } else {
                     RowStatus::Pass
@@ -572,7 +590,7 @@ fn row<W: AsRef<RetainedWaveform>>(
     });
     let statistics = super::statistics::row_statistics(
         &entry.measurement,
-        (judged && limited).then_some((entry.min, entry.max)),
+        (judged && limited).then_some(in_force),
         &candidates,
         &answers,
     );
@@ -631,16 +649,13 @@ fn undecided(status: SpecificationVerdictStatus, evidence: &[&Candidate]) -> Opt
 fn cell_status(
     status: SpecificationVerdictStatus,
     worst: Option<f64>,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
+    in_force: (Option<f64>, Option<f64>),
     judged: bool,
 ) -> CellStatus {
     match status {
         SpecificationVerdictStatus::MeasurementFailure => CellStatus::Error,
         SpecificationVerdictStatus::BoundFailure if judged => CellStatus::Fail,
-        SpecificationVerdictStatus::Pass if judged && is_near(worst, minimum, maximum) => {
-            CellStatus::Near
-        }
+        SpecificationVerdictStatus::Pass if judged && is_near(worst, in_force) => CellStatus::Near,
         SpecificationVerdictStatus::Pass | SpecificationVerdictStatus::BoundFailure => {
             CellStatus::Pass
         }
@@ -648,8 +663,9 @@ fn cell_status(
     }
 }
 
-/// Whether a passing value sits within [`NEAR_LIMIT_FRACTION`] of its limit.
-fn is_near(value: Option<f64>, minimum: Option<f64>, maximum: Option<f64>) -> bool {
+/// Whether a passing value sits within [`NEAR_LIMIT_FRACTION`] of the limit
+/// in force, which a guard band moves towards it.
+fn is_near(value: Option<f64>, (minimum, maximum): (Option<f64>, Option<f64>)) -> bool {
     value
         .and_then(|value| normalized_margin(minimum, maximum, value))
         .is_some_and(|margin| margin < NEAR_LIMIT_FRACTION)

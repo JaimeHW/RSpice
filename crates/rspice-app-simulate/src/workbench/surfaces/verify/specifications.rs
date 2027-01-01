@@ -44,11 +44,11 @@ use crate::workbench::state::{
 };
 
 use super::corners::{
-    MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, failure_wash, limit_runs, reading, reading_cell,
-    shown_points, shown_specifications, turned_selection, waiver_words, with_guard_band,
+    MARK_COLUMN_W, SelectedPoint, failure_wash, limit_runs_cell, reading, reading_cell,
+    shown_points, shown_specifications, turned_selection, waiver_words,
 };
 use super::specification_edit::{
-    definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
+    definition_index, edit_specifications, limit_spelling, parse_limit, set_limit,
 };
 use super::toolbar::{PageToolbar, RunChoice, Summary, TestChoice, ToolbarAction, empty_line};
 use super::{difference_text, record_action, verification_plan_id, verification_run};
@@ -1472,10 +1472,7 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
             editable(cell)
         }
         Col::Limit => {
-            let cell = match limit_text(&row.comparison, unit) {
-                Some(text) => with_guard_band(row, Cell::runs(limit_runs(&text))),
-                None => Cell::empty().hint(TRACKED_HINT),
-            };
+            let cell = limit_runs_cell(row);
             let key = match row.comparison.bounds() {
                 (Some(bound), _) | (None, Some(bound)) => SortKey::Number(bound),
                 (None, None) => SortKey::Missing,

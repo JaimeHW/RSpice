@@ -309,6 +309,14 @@ impl PreparedSpecification {
             .unwrap_or(0.0)
     }
 
+    /// The lowest and highest value the requirement admits: its limit less
+    /// its guard band. A picture draws these and a statistic is stated
+    /// against them; whether one value holds is [`Self::signed_margin`]'s.
+    #[must_use]
+    pub fn bounds_in_force(&self) -> (Option<f64>, Option<f64>) {
+        less_guard_band((self.entry().min, self.entry().max), self.guard_band())
+    }
+
     /// Subtract the guard band from the margin, preserving the evaluator's
     /// operation order even when adding it to a bound would round it away.
     pub fn signed_margin(&self, value: f64) -> Option<f64> {
@@ -968,7 +976,18 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
     status_blocks(verdict.status)
 }
 
-fn signed_margin(minimum: Option<f64>, maximum: Option<f64>, value: f64) -> Option<f64> {
+/// `bounds` moved inwards by a guard band.
+pub(crate) fn less_guard_band(
+    (minimum, maximum): (Option<f64>, Option<f64>),
+    guard_band: f64,
+) -> (Option<f64>, Option<f64>) {
+    (
+        minimum.map(|minimum| minimum + guard_band),
+        maximum.map(|maximum| maximum - guard_band),
+    )
+}
+
+pub(crate) fn signed_margin(minimum: Option<f64>, maximum: Option<f64>, value: f64) -> Option<f64> {
     match (minimum, maximum) {
         (Some(minimum), Some(maximum)) => Some((value - minimum).min(maximum - value)),
         (Some(minimum), None) => Some(value - minimum),

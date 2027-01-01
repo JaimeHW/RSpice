@@ -485,7 +485,8 @@ fn a_guard_band_turns_a_narrow_pass_into_a_fail() {
 
     assert_eq!(sheet.rows[0].status, Some(RowStatus::Near));
     assert_eq!(sheet.rows[1].status, Some(RowStatus::Fail));
-    assert_eq!(sheet.rows[1].guard_band, 1.0);
+    assert_eq!(sheet.rows[1].bounds_in_force(), (Some(41.0), None));
+    assert_eq!(sheet.rows[1].signed_margin(40.5), Some(-0.5));
     assert_eq!(cell_statuses(&sheet, 1), [CellStatus::Fail]);
     assert_eq!(
         sheet
@@ -495,6 +496,27 @@ fn a_guard_band_turns_a_narrow_pass_into_a_fail() {
             .map(|acceptance| acceptance.blocking.clone()),
         Some(vec![1])
     );
+}
+
+/// Near is near the limit in force: 42.5 dB is well clear of 40 dB and a
+/// hair over the 42 dB its guard band leaves.
+#[test]
+fn a_value_is_near_the_limit_its_guard_band_leaves() {
+    let gain = entry("gain", Some(40.0), None, "dB");
+    let specifications = vec![
+        limit("gain", Some(40.0), None, "dB"),
+        governed(&gain, |definition| definition.guard_band = Some(2.0)),
+    ];
+    let run = history(vec![measured(
+        AnalysisType::Ac,
+        Some(at("TT", 1.8, 27.0, true)),
+        &[("gain", 42.5)],
+    )]);
+    let sheet = build(&specifications, &SpecificationPolicy::default(), &run, None);
+    assert_eq!(sheet.rows[0].status, Some(RowStatus::Pass));
+    assert_eq!(cell_statuses(&sheet, 0), [CellStatus::Pass]);
+    assert_eq!(sheet.rows[1].status, Some(RowStatus::Near));
+    assert_eq!(cell_statuses(&sheet, 1), [CellStatus::Near]);
 }
 
 #[test]

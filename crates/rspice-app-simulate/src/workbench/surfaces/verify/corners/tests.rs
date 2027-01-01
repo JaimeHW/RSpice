@@ -538,13 +538,14 @@ fn every_colour_is_the_sheets_status() {
         [
             CellStatus::Fail,
             CellStatus::Fail,
-            CellStatus::Pass,
-            CellStatus::Pass,
-            CellStatus::Pass,
+            CellStatus::Near,
+            CellStatus::Near,
+            CellStatus::Near,
             CellStatus::Fail,
-            CellStatus::Pass
+            CellStatus::Near
         ],
-        "42.3 and 42.4 dB clear the floor but not its guard band"
+        "42.3 and 42.4 dB clear the floor but not its guard band, and the rest \
+         are within a twentieth of 42.5 dB"
     );
 
     // Transposed: a specification a row, the points across.
@@ -566,7 +567,7 @@ fn every_colour_is_the_sheets_status() {
         "fails only by its guard band"
     );
     assert_eq!(inks("39.4 dB"), [t.color.err]);
-    assert_eq!(inks("44.2 dB"), [t.color.text], "a pass is neutral");
+    assert_eq!(inks("52.3 deg"), [t.color.text], "a pass is neutral");
     assert_eq!(inks("47 deg"), [t.color.warn], "near its floor");
 }
 

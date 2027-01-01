@@ -7,6 +7,7 @@
 //! stand on the same axis.
 
 use egui::{Color32, Painter, Rect, Stroke, pos2};
+use rspice_results::verification::Row;
 
 use super::super::histogram::{
     Bound, HistogramModel, Side, histogram_model, histogram_model_binned,
@@ -95,11 +96,9 @@ pub(in super::super) fn distribution(
     })
 }
 
-/// The bounds a limit draws, each with the side that fails.
-pub(in super::super) fn bounds_of(
-    comparison: &rspice_results::specification::SpecificationComparison,
-) -> Vec<Bound> {
-    let (floor, ceiling) = comparison.bounds();
+/// The bounds a row's limit in force draws, each with the side that fails.
+pub(in super::super) fn bounds_of(row: &Row) -> Vec<Bound> {
+    let (floor, ceiling) = row.bounds_in_force();
     floor
         .map(|value| Bound {
             value,

@@ -3,7 +3,7 @@
 //! without running again.
 
 use rspice_results::specification::{PreparedSpecification, PreparedSpecificationPolicy};
-use rspice_results::verification::RowStatus;
+use rspice_results::verification::{RowStatus, limit_text};
 
 use super::super::corners::reading_words;
 use super::super::format_value;

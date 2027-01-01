@@ -37,10 +37,8 @@ use crate::workbench::simulate::commands::SimulateCommand;
 
 mod grouped;
 
-use grouped::points_table;
-pub(super) use grouped::{
-    MARK_COLUMN_W, failure_wash, limit_runs, reading, reading_cell, used_fraction,
-};
+pub(super) use grouped::{MARK_COLUMN_W, failure_wash, reading, reading_cell, used_fraction};
+use grouped::{limit_runs, points_table};
 
 /// The transposed arrangement's table: a specification a row.
 const SPECIFICATIONS_ID: &str = "verify.corners";
@@ -367,7 +365,7 @@ pub(crate) fn limit_text(row: &Row) -> String {
 }
 
 /// What a tracked specification's empty limit says on hover.
-pub(super) const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
+const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
 
 /// What a limit says on hover: that it is tightened by its guard band where
 /// it has one, or that there is none to judge by.
@@ -390,20 +388,37 @@ fn limit_cell(row: &Row) -> Cell {
     with_guard_band(row, Cell::number(limit_text(row)))
 }
 
+/// A limit's cell where its numbers stand out from its words and its unit;
+/// on hover what [`limit_hint`] says of it.
+pub(super) fn limit_runs_cell(row: &Row) -> Cell {
+    with_guard_band(row, Cell::runs(limit_runs(&limit_text(row))))
+}
+
 /// `cell`, a limit's, saying on hover what [`limit_hint`] says of it.
-pub(super) fn with_guard_band(row: &Row, cell: Cell) -> Cell {
+fn with_guard_band(row: &Row, cell: Cell) -> Cell {
     match limit_hint(row) {
         Some(hint) => cell.hint(hint),
         None => cell,
     }
 }
 
-/// What a limit's margin is a share of: a one-sided limit's bound, half a
-/// range; `None` for a specification that only tracks its value.
+/// What follows a limit in a sentence: the guard band it is tightened by,
+/// nothing where it has none.
+pub(super) fn guarded_words(row: &Row) -> String {
+    if row.guard_band > 0.0 {
+        format!(" guarded by {}", format_bound(row.guard_band, &row.unit))
+    } else {
+        String::new()
+    }
+}
+
+/// What a limit's margin is a share of: a one-sided limit's bound, half the
+/// range its guard band leaves; `None` for a specification that only tracks
+/// its value.
 fn limit_scale(row: &Row) -> Option<f64> {
     match row.comparison.bounds() {
         (Some(bound), None) | (None, Some(bound)) => Some(bound.abs()),
-        (Some(min), Some(max)) => Some((max - min) * 0.5),
+        (Some(min), Some(max)) => Some((max - min) * 0.5 - row.guard_band),
         (None, None) => None,
     }
 }
@@ -422,11 +437,7 @@ pub(super) fn reading_words(row: &Row, cell: &SheetCell) -> Option<String> {
     };
     let apart = difference_text(margin.abs(), value, &row.unit);
     let apart = apart.trim_start_matches(['+', '\u{2212}']);
-    let guarded = if row.guard_band > 0.0 {
-        format!(" guarded by {}", format_bound(row.guard_band, &row.unit))
-    } else {
-        String::new()
-    };
+    let guarded = guarded_words(row);
     if margin.is_sign_negative() {
         return Some(format!("{shown}: {apart} over {limit}{guarded}"));
     }

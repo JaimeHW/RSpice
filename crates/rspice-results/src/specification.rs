@@ -410,6 +410,15 @@ impl SpecificationDefinition {
         }
     }
 
+    /// The lowest and highest value it admits: its limit less its guard band.
+    #[must_use]
+    pub fn bounds_in_force(&self) -> (Option<f64>, Option<f64>) {
+        crate::specification_verdict::less_guard_band(
+            self.comparison.bounds(),
+            self.guard_band.unwrap_or(0.0),
+        )
+    }
+
     pub fn apply_legacy_projection(&mut self, entry: &SpecEntry) {
         // The legacy projection cannot distinguish an authored
         // `EqualWithin` comparison from an equivalent min/max range. Preserve
