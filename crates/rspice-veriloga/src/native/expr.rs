@@ -11338,6 +11338,7 @@ mod tests {
             name: module_name.into(),
             default_transition: 1.0e-9,
             default_discipline: None,
+            qualified_disciplines: None,
             noise_process_count: 0,
             ac_stimuli: Default::default(),
             noise_file_error: None,
