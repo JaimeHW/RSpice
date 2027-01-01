@@ -130,6 +130,43 @@ fn the_trials_of_a_run_fold_under_one_row_after_the_nominal_analysis() {
     assert_eq!(heads(&nodes)[3..], trials(&[1, 2, 3]));
 }
 
+/// A trial another page opens Results on is unfolded in the list and brought
+/// into view, its signals under it; the reader may fold it again.
+#[test]
+fn a_trial_opened_from_another_page_is_unfolded_and_in_view() {
+    let mut browser = Browser::new(monte_carlo(&[AnalysisType::Transient], 60));
+    browser.frame(Vec::new());
+    assert_eq!(
+        heads(&browser.frame(Vec::new())).len(),
+        3,
+        "folded at first"
+    );
+
+    let host = &mut browser.host;
+    assert!(host.model.simulation.select_analysis(50));
+    let run = host.model.simulation.active_run().expect("a run");
+    host.results.results.show_member_alone(run, 50);
+    let in_view = |nodes: &[Node]| {
+        let trial = nodes
+            .iter()
+            .find(|node| node.label.contains("Trial 50") && node.label.ends_with(", expanded"))?;
+        Some((
+            trial.rect,
+            trial.rect.top() > 0.0 && trial.rect.bottom() < 900.0,
+        ))
+    };
+    // The list scrolls there over a few frames.
+    let mut seen = None;
+    for _ in 0..60 {
+        seen = in_view(&browser.frame(Vec::new()));
+    }
+    let (row, shown) = seen.expect("the trial's row, unfolded");
+    assert!(shown, "{row:?}");
+
+    let nodes = browser.click(row.center());
+    assert!(in_view(&nodes).is_none(), "folded again: {nodes:?}");
+}
+
 /// A query opens the trials to what it finds among them, and leaves them
 /// folded where it finds nothing in them; without it they are as the reader
 /// left them.

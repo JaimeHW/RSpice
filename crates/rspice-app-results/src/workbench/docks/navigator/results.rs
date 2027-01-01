@@ -34,7 +34,7 @@ use super::results_actions::{
 use super::results_catalogue::{ListedArtifact, ListedSignals, ListingAsk, Quantity};
 use super::results_families::{
     ReadAnalysis, ReadRun, ResultFamily, RetainedFolds, families_sound, level_of, listed_families,
-    member_name, names, read_runs, retained_folds,
+    member_name, names, read_runs, retained_folds, unfold,
 };
 use super::results_rows::{
     ResultCompletenessClass, artifact_hierarchical_name, artifact_signal_kind, expression_header,
@@ -182,6 +182,17 @@ pub(in crate::workbench) fn results(
         held
     });
     let families_sound = families_sound(ui.ctx(), state, &folds);
+    // The point another page opened stands open in the list and in view, once
+    // the list is in front, unless the reader has gone on to another.
+    let opened_point = if active_browser_tab == ResultsBrowserTab::Signals {
+        let opened = state.results.opened_point.take();
+        opened.filter(|opened| Some(*opened) == active_analysis_key)
+    } else {
+        None
+    };
+    if let Some(opened) = opened_point {
+        unfold(ui.ctx(), state, &folds, opened);
+    }
     let read = read_runs(ui.ctx(), state, &folds, !query.is_empty(), producer_facet);
     let analysis_integrity = read_analyses(state, &read)
         .map(|(run, analysis, _)| {
@@ -688,6 +699,7 @@ pub(in crate::workbench) fn results(
             shown_document,
             runs,
             &signal_list,
+            opened_point.and_then(|opened| signal_list.head_of(runs, opened)),
             active_run,
             active_analysis,
             selected_trace.as_ref(),

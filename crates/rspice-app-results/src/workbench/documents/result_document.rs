@@ -2088,6 +2088,9 @@ pub struct ResultsState {
     /// frame began: a plot or the ruler reached by Tab, a lane or a marker
     /// strip clicked. Each takes the bare arrows itself. Transient.
     pub(crate) sheet_focus: bool,
+    /// The point another page opened Results on, until the data browser has
+    /// unfolded it and brought its row into view. Transient.
+    pub(crate) opened_point: Option<AnalysisPresentationKey>,
     /// The HDL or deck line the reader asked to open from a waveform strip's
     /// event markers, until the application takes it and opens that file at
     /// that line. One-shot and transient.

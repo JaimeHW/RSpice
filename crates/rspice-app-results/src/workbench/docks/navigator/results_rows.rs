@@ -794,6 +794,22 @@ impl<'a> SignalRows<'a> {
         self.spans[span].row(index - self.starts[span])
     }
 
+    /// The row that heads `analysis` on the list of `runs`.
+    pub(super) fn head_of(
+        &self,
+        runs: &[ResultRun],
+        analysis: AnalysisPresentationKey,
+    ) -> Option<usize> {
+        let heads = self.spans.iter().position(|span| {
+            matches!(
+                span,
+                RowSpan::One(ResultSignalVirtualRow::Analysis { run, analysis: at, .. })
+                    if runs[*run].analyses[*at].presentation_key == analysis
+            )
+        })?;
+        Some(self.starts[heads])
+    }
+
     /// Whether any quantity is on the list.
     pub(super) fn has_quantities(&self) -> bool {
         self.spans
@@ -1100,6 +1116,8 @@ pub(super) fn show_virtualized_result_signals(
     shown_document: Option<ResultDocumentId>,
     runs: &[ResultRun],
     list: &SignalRows<'_>,
+    // The row to bring into view, with the first of what stands under it.
+    bring_into_view: Option<usize>,
     active_run: Option<usize>,
     active_analysis: Option<usize>,
     selected_trace: Option<&rspice_results_ui::selection::SelectedResultTrace>,
@@ -1141,6 +1159,15 @@ pub(super) fn show_virtualized_result_signals(
             ui.spacing_mut().item_spacing.y = 0.0;
             let row_stride = row_height;
             ui.set_height(row_stride * rows as f32);
+            if let Some(row) = bring_into_view {
+                const WITH_IT: f32 = 6.0;
+                let head = ui.max_rect().top() + row as f32 * row_stride;
+                let rows = egui::Rect::from_x_y_ranges(
+                    ui.max_rect().x_range(),
+                    head..=head + WITH_IT * row_stride,
+                );
+                ui.scroll_to_rect(rows, None);
+            }
             let mut visible_start = (viewport.min.y / row_stride).floor().max(0.0) as usize;
             let visible_end = ((viewport.max.y / row_stride).ceil() as usize + 1).min(rows);
             if visible_end == rows {

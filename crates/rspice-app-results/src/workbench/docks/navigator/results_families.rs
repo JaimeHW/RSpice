@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use rspice_results_ui::waves::{FoldedAnalyses, folded_analyses};
 
-use super::results::{ResultAnalysis, analysis_label, analysis_names};
+use super::results::{
+    ResultAnalysis, analysis_label, analysis_names, set_result_browser_dataset_expanded,
+    set_result_browser_group_expanded,
+};
 use crate::product::DatasetId;
 use crate::state::{AnalysisResult, RunHistoryRevision, SimulationRun};
 use crate::workbench::documents::result_document::{
@@ -368,6 +371,32 @@ pub(super) fn set_family_expanded(
     expanded: bool,
 ) {
     ctx.data_mut(|data| data.insert_temp(family_id(dataset, family), expanded));
+}
+
+/// Open every row above `analysis`, and its own, so that what it holds is on
+/// the list.
+pub(super) fn unfold(
+    ctx: &egui::Context,
+    state: &ResultsParts<'_>,
+    folds: &RetainedFolds,
+    analysis: AnalysisPresentationKey,
+) {
+    let runs = &state.model.simulation.retained.runs;
+    for (run, folds) in runs.iter().zip(&folds.runs) {
+        let Some((at, _)) = analysis.resolve(run) else {
+            continue;
+        };
+        set_result_browser_dataset_expanded(ctx, run.dataset_id, true);
+        if let Some(family) = folds.family_of(at).map(|family| &folds.families[family]) {
+            set_family_expanded(ctx, run.dataset_id, family.key(), true);
+            let solved = family.members.iter().find(|solved| solved.contains(&at));
+            if let Some(&first) = solved.and_then(|solved| solved.first()) {
+                let first = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[first]);
+                set_member_expanded(ctx, first, true);
+            }
+        }
+        set_result_browser_group_expanded(ctx, analysis, true);
+    }
 }
 
 fn member_id(first: AnalysisPresentationKey) -> egui::Id {

@@ -111,8 +111,13 @@ impl ResultsState {
     }
 
     /// Hide the curves of every other member of the family the analysis of
-    /// `run` at `analysis` is drawn in, and show its own.
+    /// `run` at `analysis` is drawn in, and show its own, its row in the data
+    /// browser too.
     pub(crate) fn show_member_alone(&mut self, run: &SimulationRun, analysis: usize) {
+        self.opened_point = run
+            .analyses
+            .get(analysis)
+            .map(|opened| AnalysisPresentationKey::new(run.dataset_id, opened));
         let hidden = &mut self.session.hidden_family_traces;
         if rspice_results_ui::waves::show_member_alone(run, analysis, hidden) {
             self.models.invalidate();
