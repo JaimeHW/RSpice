@@ -764,11 +764,9 @@ fn header_actions(
             egui::pos2(x, band.center().y - side / 2.0),
             egui::vec2(side, side),
         );
-        let response = ui
-            .put(rect, |ui: &mut Ui| {
-                icon_button(ui, *icon, label, false, egui::vec2(side, side))
-            })
-            .on_hover_text(label);
+        let response = ui.put(rect, |ui: &mut Ui| {
+            icon_button(ui, *icon, label, false, egui::vec2(side, side))
+        });
         if response.clicked() {
             asked.command = Some(*command);
         }

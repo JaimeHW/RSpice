@@ -959,6 +959,7 @@ const STAR_POINTS: [(f32, f32); 10] = [
     (10.2, 9.2),
 ];
 
+/// A square button that draws `icon` and says `label` on hover.
 pub fn icon_button(
     ui: &mut Ui,
     icon: WorkbenchIcon,

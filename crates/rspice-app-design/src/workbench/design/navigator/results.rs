@@ -565,10 +565,7 @@ fn options_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, found: &Arc<FoundObj
         } else {
             (WorkbenchIcon::ChevronRight, "Replace")
         };
-        if icon_button(ui, icon, label, false, square)
-            .on_hover_text(label)
-            .clicked()
-        {
+        if icon_button(ui, icon, label, false, square).clicked() {
             form.replacing = !form.replacing;
         }
         for (on, icon, label) in [
@@ -588,10 +585,7 @@ fn options_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, found: &Arc<FoundObj
                 "Regular expression",
             ),
         ] {
-            if icon_button(ui, icon, label, *on, square)
-                .on_hover_text(label)
-                .clicked()
-            {
+            if icon_button(ui, icon, label, *on, square).clicked() {
                 *on = !*on;
             }
         }
@@ -605,7 +599,6 @@ fn options_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, found: &Arc<FoundObj
                     icon_button(ui, WorkbenchIcon::SelectBox, SELECT_ALL, false, square)
                 })
                 .inner
-                .on_hover_text(SELECT_ALL)
                 .on_disabled_hover_text(NO_HIT_ON_THIS_SHEET)
                 .clicked();
         });

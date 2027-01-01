@@ -550,7 +550,7 @@ fn bar_rows(
                 )
             };
             let label = messages.text(label);
-            let button = icon_button(ui, icon, &label, false, square).on_hover_text(&label);
+            let button = icon_button(ui, icon, &label, false, square);
             if pressed(ui, &button, &mut step) {
                 bar.replacing = !bar.replacing;
             }
@@ -623,7 +623,7 @@ fn bar_rows(
             ),
         ] {
             let label = messages.text(label);
-            let button = icon_button(ui, icon, &label, *on, square).on_hover_text(&label);
+            let button = icon_button(ui, icon, &label, *on, square);
             if pressed(ui, &button, &mut step) {
                 *on = !*on;
                 step = Some(Step::Typed);
@@ -636,8 +636,7 @@ fn bar_rows(
             &label,
             bar.scope.is_some(),
             square,
-        )
-        .on_hover_text(&label);
+        );
         if pressed(ui, &button, &mut step) {
             bar.scope = match bar.scope {
                 Some(_) => None,
@@ -707,7 +706,7 @@ fn bar_rows(
                 ),
             ] {
                 let label = messages.text(label);
-                let button = icon_button(ui, icon, &label, false, square).on_hover_text(&label);
+                let button = icon_button(ui, icon, &label, false, square);
                 if pressed(ui, &button, &mut step) {
                     step = Some(goes);
                 }
@@ -728,8 +727,7 @@ fn bar_rows(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = messages.text(MessageId::EditorFindClose);
-            let button =
-                icon_button(ui, WorkbenchIcon::Close, &label, false, square).on_hover_text(&label);
+            let button = icon_button(ui, WorkbenchIcon::Close, &label, false, square);
             if pressed(ui, &button, &mut step) {
                 step = Some(Step::Close);
             }
