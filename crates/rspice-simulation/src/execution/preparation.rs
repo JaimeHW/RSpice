@@ -1327,7 +1327,7 @@ fn prepare_manual_deck_reading<R, A>(
         inputs.execution_limits(),
         abort,
     )?);
-    let _data_files = manual_deck::has_pss_card(&expanded)
+    let _data_files = manual_deck::has_pss_card(&hierarchy.parsed)
         .then(|| data_files.hold(inputs.execution_limits()))
         .transpose()
         .map_err(|error| PreparationError::new(PreparationStage::SourceChecks, error))?;
@@ -1462,7 +1462,7 @@ fn queue_manual_deck(
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<QueuedAnalysis>, manual_deck::ManualDeckError> {
     read_parsed_anew(expanded, parsed, |parsed| {
-        manual_deck::build_manual_deck_queue_of_parsed(expanded, parsed, runtimes)
+        manual_deck::build_manual_deck_queue_of_parsed(parsed, runtimes)
     })
     .unwrap_or_else(|| {
         manual_deck::build_manual_deck_queue_with_abort(expanded, runtimes, limits, abort)

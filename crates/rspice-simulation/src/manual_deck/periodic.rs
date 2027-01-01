@@ -1,377 +1,409 @@
-//! Periodic-analysis directives authored in a manual deck.
+//! The deck's periodic cards, `.PSS`, `.PAC`, `.PNOISE` and `.PXF`, as the analyses the Netlist
+//! page runs.
 //!
-//! The Netlist workspace executes the periodic family through the UI's typed
-//! analysis pipeline: this reader accepts the exact source card, validates
-//! every operand, and freezes all execution options on the queued task.
-//! Nothing is borrowed from the Simulation Studio dialogs.
+//! The engine's parser reads the cards. What is done here is what its parsed commands leave to
+//! the run: each dependent card is bound to the deck's one `.PSS`, or to its `.HB`, and a driven
+//! `.PSS` is given the sources the deck drives as its tones.
 //!
-//! There is one grammar, and it is the engine's. All five of `.PSS`, `.PAC`,
-//! `.PNOISE`, `.PXF` and `.PSTB` are cards the netlist parser owns
-//! (`rspice-core/src/netlist/parser/periodic_cards.rs`), so a manual deck is
-//! parsed by that parser before it reaches this one and every malformed card
-//! is refused there, in the engine's own words, with the engine's own line
-//! number. What is left for this reader is the part the engine's AST does not
-//! carry: binding each dependent card to the deck's one `.PSS` operating
-//! point, and turning the cards into the typed run configurations the studio
-//! dispatches.
-//!
-//! So the key sets below are the engine's key sets, not a second dialect: a
-//! key the engine's card accepts is a key this reader accepts, at the same
-//! default. `.PXF` used to refuse `RELTOL=`, `ABSTOL=` and `FROM=` by name
-//! while the engine's parser took all three — and since the deck is parsed by
-//! the engine before it reaches this reader, that refusal fired on a deck the
-//! engine had already read. The two key sets are asserted equal by
-//! `the_reader_and_the_engine_accept_the_same_periodic_key_set` and, for
-//! `.PSS`, against the engine's own keyword arms by
-//! `the_reader_and_the_engine_accept_the_same_pss_key_set`.
-//!
-//! `.PSS` carried the last exception and no longer does. Eight of the engine's
-//! keywords were refused here by name, with a reason and a remedy, because the
-//! studio's typed request had no field for them: the integration method, the
-//! stabilization time, the Newton limit, the absolute tolerance, the damping
-//! factor, the period bound, the period guess and the solver log. The request
-//! holds all of them now, so the table and the parameter that carried it are
-//! gone.
-//!
-//! `.PXF` and `.PSTB` were the exception until the engine gained cards for
-//! them: the parser used to record both as unsupported dot-commands, warn that
-//! whatever they requested would not run, and ignore them, so this reader
-//! owned their whole grammar. It no longer does. They spell their output probe
-//! `out=` like the rest of the family, because the engine does.
-//!
-//! `.PAC` alone may leave `out=` out, because the engine's card may: the run
-//! then reports every node's sideband voltages, as Spectre's pac does, and a
-//! named output adds the conversion read at it.
+//! `.PAC` alone may leave `out=` out: the run then reports every node's sideband voltages, as
+//! Spectre's pac does, and a named output adds the conversion read at it.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
-use std::collections::{HashMap, HashSet};
-
-use rspice_core::netlist::expr::eval_expression;
-use rspice_core::netlist::{Netlist, ParamContext};
+use rspice_core::netlist::{
+    AnalysisCommand, Netlist, PacCard, PeriodicSourceSelector, PnoiseCard, PssCard, PxfCard,
+    SimulationOptions,
+};
 
 use super::*;
-// Aliased: this module's own `PeriodicCarrier` is the *solved basis* a
-// dependent card binds to — four numbers off the deck's one `.PSS` — while the
-// runner's is the `FROM=` selector that says which solve that is. Two
-// different facts about one carrier, and a reader of this file needs to see
-// which one each site means.
 use crate::execution_options::SpecExecutionOptions;
 use crate::periodic::{PacRunConfig, PnoiseReference, PnoiseRunConfig, PxfRunConfig};
 use rspice_simulation_contract::analysis_spec::{AnalysisSpec, PssMethod};
-use rspice_simulation_contract::config::FrequencySweep;
+// Aliased: `PeriodicCarrier` here is the solve a dependent card is bound to, and the runner's is
+// the `FROM=` that says which solve that is.
 use rspice_simulation_contract::periodic_carrier::PeriodicCarrier as CarrierSelector;
 
-#[derive(Debug)]
-struct ParsedCard {
-    source: String,
-    positional: Vec<String>,
-    keyed: HashMap<String, String>,
-}
-
-/// What the deck's periodic solve settled, as every dependent card needs it.
-///
-/// The four numbers travel together because they describe one operating point:
-/// splitting them across argument lists let a dependent card be bound to three
-/// of them and not the fourth, which is how `noiseref=phase` used to reach a
-/// driven carrier.
-///
-/// Read off whichever family the dependent card's `FROM=` names — the deck's
-/// one `.PSS`, or its `.HB`. For a harmonic-balance carrier the three numbers
-/// are the authored basis rather than the solved one: `prepare_periodic_ac`
-/// replaces a dependent's fundamental with the retained state's own before it
-/// solves anything, and the retained state is what the Studio hands over.
-#[derive(Debug, Clone, Copy, Default)]
+/// What the deck's periodic solve settles, as every card that depends on it needs it. Of a
+/// harmonic-balance solve these are the numbers of its card: the run takes the fundamental
+/// from the solution itself.
+#[derive(Debug, Clone, Copy)]
 struct PeriodicCarrier {
     fundamental_freq: f64,
     num_harmonics: usize,
     tolerance: f64,
-    /// Whether the period is a solver unknown rather than authored input.
-    /// Never true of a harmonic-balance carrier: its period is the authored
-    /// tone.
+    /// Whether the period is solved for. Never of a harmonic-balance solve.
     autonomous: bool,
+    family: CarrierSelector,
 }
 
-pub(super) fn parse_periodic_tasks(
+pub(super) fn periodic_tasks(
     netlist: &Netlist,
-    source: &str,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
 ) -> Result<Vec<QueuedAnalysis>, ManualDeckError> {
-    let cards = logical_cards(source);
-    let mut parsed = Vec::new();
-    let mut errors = Vec::new();
-    for (line, card) in cards {
-        let Some(head) = card.split_whitespace().next() else {
-            continue;
-        };
-        if !matches_ignore_ascii_case(head, &[".pss", ".pac", ".pnoise", ".pxf"]) {
-            continue;
-        }
-        match parse_card(&card) {
-            Ok(card) => parsed.push((line, head.to_ascii_lowercase(), card)),
-            Err(error) => errors.push(format!("line {line}: {error}")),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors.into());
-    }
-
-    // The carrier selector is read before the precondition below, and not
-    // inside each card's parser, because a malformed selector is not a card
-    // that forgot its carrier.
-    let mut selectors = HashMap::new();
-    for (line, head, card) in &parsed {
-        if !matches!(head.as_str(), ".pac" | ".pnoise" | ".pxf") {
-            continue;
-        }
-        match periodic_source_selector(card, &head.to_ascii_uppercase()) {
-            Ok(selector) => {
-                selectors.insert(*line, selector);
-            }
-            Err(error) => errors.push(format!("line {line}: {error}")),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors.into());
-    }
-
-    let pss_cards = parsed
+    let commands = &netlist.analyses;
+    let solves = commands
         .iter()
-        .filter(|(_, head, _)| head == ".pss")
+        .enumerate()
+        .filter_map(|(at, command)| match command {
+            AnalysisCommand::Pss(card) => Some((at, card.as_ref())),
+            _ => None,
+        })
         .collect::<Vec<_>>();
-    if pss_cards.len() > 1 {
+    if solves.len() > 1 {
         return Err(vec![format!(
-            "Manual decks support one authenticated .PSS operating point per run; found {}.",
-            pss_cards.len()
+            "The Netlist page runs one .PSS in a deck, and this deck has {}. Keep one of them.",
+            solves.len()
         )]
         .into());
     }
-    // The deck's harmonic-balance carrier, read off the command the engine
-    // parsed rather than off the card text: `.HB` belongs to the manual
-    // reader's own dispatch, which is the one place that knows how the card's
-    // positional tones and the deck's `.OPTIONS HBINT NUMFREQ=` combine. The
-    // line it was written on comes from the source, so a card without `FROM=`
-    // can be bound the way the engine binds it.
-    let hb_carrier = harmonic_balance_carrier(netlist);
-    let hb_lines = harmonic_balance_card_lines(source);
-    let pss_line = pss_cards.first().map(|(line, _, _)| *line);
-    // Which family each dependent card reads, resolved once so the
-    // precondition below and the basis each card is bound to cannot disagree.
-    let mut families = HashMap::new();
-    for (line, head, _) in &parsed {
-        let family = match head.as_str() {
-            ".pac" | ".pnoise" | ".pxf" => {
-                match selectors.get(line).copied().unwrap_or_default() {
-                    CarrierSelector::Pss => CarrierSelector::Pss,
-                    CarrierSelector::Hb => CarrierSelector::Hb,
-                    // The absent keyword: the nearest *preceding* periodic
-                    // solve of either family, which is
-                    // `resolve_periodic_source`'s rule. A card written above
-                    // its own solve keeps today's acceptance rather than
-                    // gaining a refusal — manual-deck analysis directives are
-                    // declarative, and `prepare_manual_tasks` orders the
-                    // producer before its consumer whatever order the deck
-                    // wrote them in.
-                    CarrierSelector::Preceding => {
-                        let nearest_hb = hb_lines.iter().copied().filter(|hb| hb < line).max();
-                        let nearest_pss = pss_line.filter(|pss| pss < line);
-                        match (nearest_pss, nearest_hb) {
-                            (Some(pss), Some(hb)) if hb > pss => CarrierSelector::Hb,
-                            (Some(_), _) => CarrierSelector::Pss,
-                            (None, Some(_)) => CarrierSelector::Hb,
-                            (None, None) if pss_line.is_none() && hb_carrier.is_some() => {
-                                CarrierSelector::Hb
-                            }
-                            (None, None) => CarrierSelector::Pss,
-                        }
-                    }
-                }
-            }
-            _ => continue,
-        };
-        families.insert(*line, family);
-    }
-    let dependents_needing_shooting = families
-        .values()
-        .filter(|family| matches!(family, CarrierSelector::Pss))
-        .count();
-    if dependents_needing_shooting > 0 && pss_cards.is_empty() {
-        return Err(vec![
-            ".PAC, .PNOISE and .PXF require one .PSS directive in the same manual deck so the exact periodic operating point can be bound."
-                .to_owned(),
-        ]
-        .into());
-    }
-
-    // The engine's refusal of the circuit, met while reading the tone list,
-    // is kept whole rather than reported as the card's problem.
-    let mut refused = None;
-    let pss_spec = pss_cards
+    let pss = solves
         .first()
-        .map(|(line, _, card)| {
-            parse_pss(card, &netlist.params, || {
-                driven_tone_sources(netlist, runtimes).map_err(|error| match error {
-                    ManualDeckError::Refused(refusal) => {
-                        let text = refusal.to_string();
-                        refused = Some(refusal);
-                        text
-                    }
-                    ManualDeckError::Cards(messages) => messages.join("; "),
-                })
-            })
-            .map_err(|error| format!("line {line}: {error}"))
-        })
-        .transpose();
-    if let Some(refusal) = refused {
-        return Err(ManualDeckError::Refused(refusal));
-    }
-    let pss_spec = pss_spec.map_err(|error| vec![error])?;
-    // A dependent card with no carrier at all was refused above, and a `.PSS`
-    // that retains no harmonic is refused by `parse_pss` — the engine's card
-    // has no `HARMS=0` — so the fallbacks here are only reached when the deck
-    // holds no periodic analysis at all, and nothing reads them.
-    let shooting_carrier = match &pss_spec {
-        Some(AnalysisSpec::Pss {
-            fundamental_freq,
-            num_harmonics,
-            tolerance,
-            oscillator_mode,
-            ..
-        }) => PeriodicCarrier {
-            fundamental_freq: *fundamental_freq,
-            num_harmonics: *num_harmonics,
-            tolerance: *tolerance,
-            autonomous: *oscillator_mode,
-        },
-        _ => PeriodicCarrier::default(),
+        .map(|&(at, card)| pss_spec(netlist, card, runtimes).map(|spec| (at, card, spec)))
+        .transpose()?;
+    let carriers = Carriers {
+        shooting: pss.as_ref().map(|(at, card, _)| {
+            (
+                *at,
+                PeriodicCarrier {
+                    fundamental_freq: card.fundamental_freq,
+                    num_harmonics: card.num_harmonics,
+                    tolerance: card.tolerance,
+                    autonomous: card.auto_period,
+                    family: CarrierSelector::Pss,
+                },
+            )
+        }),
+        harmonic_balance: harmonic_balance_carriers(netlist),
     };
-    let reltol = netlist
-        .options
-        .reltol
-        .unwrap_or(rspice_core::constants::RELTOL);
-    let abstol = netlist
-        .options
-        .abstol
-        .unwrap_or(rspice_core::constants::ABSTOL);
+    let options = &netlist.options;
 
     let mut tasks = Vec::new();
-    let mut pnoise_cards = netlist.analyses.iter().filter_map(|command| match command {
-        rspice_core::netlist::AnalysisCommand::Pnoise(card) => Some(card),
-        _ => None,
-    });
-    for (line, head, card) in parsed {
-        // The basis a dependent card binds is the basis of the family it
-        // reads. A card bound to the `.HB` and handed the `.PSS`'s four
-        // numbers would be authenticated against a solve it never reads.
-        let carrier = match families.get(&line).copied().unwrap_or_default() {
-            CarrierSelector::Hb => hb_carrier.unwrap_or(shooting_carrier),
-            _ => shooting_carrier,
-        };
-        let task = match head.as_str() {
-            ".pss" => QueuedAnalysis {
-                numeric_override: None,
-                spec: pss_spec.clone().ok_or_else(|| {
-                    vec![format!(
-                        "line {line}: the parsed .PSS directive lost its authenticated analysis specification"
-                    )]
-                })?,
-                config: None,
-                spec_options: SpecExecutionOptions::default(),
-                analysis_line: card.source.clone(),
-            },
-            ".pac" => {
-                let config = parse_pac(
-                    &card,
-                    &netlist.params,
-                    carrier,
-                    reltol,
-                    abstol,
-                )
-                .map_err(|error| vec![format!("line {line}: {error}")])?;
-                // The card harmonic-balance AC writes is `.PAC FROM=HB`, so a
-                // deck that names that carrier reads back as that analysis.
-                let spec = if matches!(config.carrier, CarrierSelector::Hb) {
+    for (at, command) in commands.iter().enumerate() {
+        match command {
+            AnalysisCommand::Pss(card) => {
+                let Some((_, _, spec)) = &pss else { continue };
+                tasks.push(task(".pss", spec.clone(), SpecExecutionOptions::default()));
+                tasks.push(task(
+                    ".pss (spectrum)",
+                    AnalysisSpec::PssSpectrum {
+                        num_harmonics: card.num_harmonics,
+                    },
+                    SpecExecutionOptions::default(),
+                ));
+            }
+            AnalysisCommand::Pac(card) => {
+                let config = pac_config(card, carriers.of(card.source, at, ".PAC")?, options);
+                // The card harmonic-balance AC writes is `.PAC FROM=HB`, so a deck that names
+                // that solve reads back as that analysis.
+                let spec = if config.carrier == CarrierSelector::Hb {
                     AnalysisSpec::Hbac
                 } else {
                     AnalysisSpec::Pac
                 };
-                QueuedAnalysis {
-                    numeric_override: None,
+                tasks.push(task(
+                    ".pac",
                     spec,
-                    config: None,
-                    spec_options: SpecExecutionOptions {
+                    SpecExecutionOptions {
                         pac: Some(config),
                         ..SpecExecutionOptions::default()
                     },
-                    analysis_line: card.source.clone(),
-                }
+                ));
             }
-            ".pnoise" => {
-                let sampling = pnoise_cards.next().ok_or_else(|| vec![format!("line {line}: missing parsed PNOISE card")])?.sampling.clone();
-                let config = parse_pnoise(
-                    &card,
-                    sampling,
-                    &netlist.params,
-                    carrier,
-                    reltol,
-                    abstol,
-                )
-                .map_err(|error| vec![format!("line {line}: {error}")])?;
-                QueuedAnalysis {
-                    numeric_override: None,
-                    spec: AnalysisSpec::Pnoise,
-                    config: None,
-                    spec_options: SpecExecutionOptions {
+            AnalysisCommand::Pnoise(card) => {
+                let carrier = carriers.of(card.source, at, ".PNOISE")?;
+                let config = pnoise_config(card, carrier, options).map_err(|error| vec![error])?;
+                tasks.push(task(
+                    ".pnoise",
+                    AnalysisSpec::Pnoise,
+                    SpecExecutionOptions {
                         pnoise: Some(config),
                         ..SpecExecutionOptions::default()
                     },
-                    analysis_line: card.source.clone(),
-                }
+                ));
             }
-            ".pxf" => {
-                let config = parse_pxf(
-                    &card,
-                    &netlist.params,
-                    carrier,
-                    reltol,
-                    abstol,
-                )
-                .map_err(|error| vec![format!("line {line}: {error}")])?;
-                QueuedAnalysis {
-                    numeric_override: None,
-                    spec: AnalysisSpec::Pxf,
-                    config: None,
-                    spec_options: SpecExecutionOptions {
+            AnalysisCommand::Pxf(card) => {
+                let config = pxf_config(card, carriers.of(card.source, at, ".PXF")?, options);
+                tasks.push(task(
+                    ".pxf",
+                    AnalysisSpec::Pxf,
+                    SpecExecutionOptions {
                         pxf: Some(config),
                         ..SpecExecutionOptions::default()
                     },
-                    analysis_line: card.source.clone(),
-                }
+                ));
             }
-            _ => {
-                return Err(vec![format!(
-                    "line {line}: unsupported periodic directive {head} reached task construction"
-                )]
+            AnalysisCommand::Hbxf(_) => {
+                return Err(vec![
+                    "The Netlist page does not run a .PXF with SOURCES=. Name one source with \
+                     INPUT=, or run the deck with `rspice run`."
+                        .to_owned(),
+                ]
                 .into());
             }
-        };
-        let pss_spectrum_harmonics = match &task.spec {
-            AnalysisSpec::Pss { num_harmonics, .. } if *num_harmonics > 0 => Some(*num_harmonics),
-            _ => None,
-        };
-        tasks.push(task);
-        if let Some(num_harmonics) = pss_spectrum_harmonics {
-            tasks.push(QueuedAnalysis {
-                numeric_override: None,
-                spec: AnalysisSpec::PssSpectrum { num_harmonics },
-                config: None,
-                spec_options: SpecExecutionOptions::default(),
-                analysis_line: format!("{} (spectrum)", card.source),
-            });
+            _ => {}
         }
     }
     Ok(tasks)
+}
+
+fn task(card: &str, spec: AnalysisSpec, spec_options: SpecExecutionOptions) -> QueuedAnalysis {
+    QueuedAnalysis {
+        numeric_override: None,
+        spec,
+        config: None,
+        spec_options,
+        analysis_line: card.to_owned(),
+    }
+}
+
+/// The periodic solves of the deck, each with its place among the deck's analyses.
+struct Carriers {
+    shooting: Option<(usize, PeriodicCarrier)>,
+    harmonic_balance: Vec<(usize, PeriodicCarrier)>,
+}
+
+impl Carriers {
+    /// The solve the `directive` card at `at` is bound to, with the `FROM=` that says so. Without `FROM=` it is the nearest one
+    /// before it, as in the engine; where none stands before it, one after it does, because the
+    /// Netlist page solves a deck's periodic operating point first wherever it is written.
+    fn of(
+        &self,
+        selector: PeriodicSourceSelector,
+        at: usize,
+        directive: &str,
+    ) -> Result<PeriodicCarrier, ManualDeckError> {
+        let shooting = self.shooting;
+        let balance = self
+            .harmonic_balance
+            .iter()
+            .copied()
+            .filter(|(solve, _)| *solve < at)
+            .next_back()
+            .or_else(|| self.harmonic_balance.first().copied());
+        let bound = match selector {
+            PeriodicSourceSelector::Pss => shooting,
+            PeriodicSourceSelector::Hb => balance,
+            PeriodicSourceSelector::Preceding => {
+                let nearest = [balance, shooting]
+                    .into_iter()
+                    .flatten()
+                    .max_by_key(|(solve, _)| (*solve < at).then_some(*solve));
+                // Named where the deck holds both, because the run would otherwise take the
+                // `.PSS`.
+                if shooting.is_none() || balance.is_none() {
+                    nearest.map(|(solve, carrier)| {
+                        let family = CarrierSelector::Preceding;
+                        (solve, PeriodicCarrier { family, ..carrier })
+                    })
+                } else {
+                    nearest
+                }
+            }
+        };
+        bound.map(|(_, carrier)| carrier).ok_or_else(|| {
+            let needed = match selector {
+                PeriodicSourceSelector::Pss => "a .PSS",
+                PeriodicSourceSelector::Hb => "a .HB",
+                PeriodicSourceSelector::Preceding => "a .PSS or a .HB",
+            };
+            vec![format!(
+                "{directive} is solved around a periodic operating point, so the deck needs \
+                 {needed} as well."
+            )]
+            .into()
+        })
+    }
+}
+
+/// The basis of each `.HB` card, as the run of that card works it out.
+fn harmonic_balance_carriers(netlist: &Netlist) -> Vec<(usize, PeriodicCarrier)> {
+    netlist
+        .analyses
+        .iter()
+        .enumerate()
+        .filter_map(|(at, command)| {
+            let AnalysisCommand::Hb(card) = command else {
+                return None;
+            };
+            let config =
+                rspice_core::analysis::HbConfig::from_hb_card(card, &netlist.options).ok()?;
+            Some((
+                at,
+                PeriodicCarrier {
+                    fundamental_freq: config.fundamental_freq,
+                    num_harmonics: config.num_harmonics,
+                    tolerance: config.tolerance,
+                    autonomous: false,
+                    family: CarrierSelector::Hb,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The analysis `card` asks for. The card names no tones: a driven solve is made with every
+/// source the deck drives, and an oscillator's has none.
+fn pss_spec(
+    netlist: &Netlist,
+    card: &PssCard,
+    runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
+) -> Result<AnalysisSpec, ManualDeckError> {
+    use rspice_core::numerics::integration::IntegrationMethod as EngineMethod;
+    use rspice_simulation_contract::options::IntegrationMethod;
+
+    let spec = AnalysisSpec::Pss {
+        method: PssMethod::Shooting,
+        // An oscillator's period guess is its fundamental, and the parser states each from the
+        // other; a card with neither has only the guess.
+        fundamental_freq: if card.fundamental_freq > 0.0 {
+            card.fundamental_freq
+        } else {
+            1.0 / card.period_guess
+        },
+        tone_sources: if card.auto_period {
+            Vec::new()
+        } else {
+            driven_tone_sources(netlist, runtimes)?
+        },
+        tstab_periods: card.tstab_periods,
+        points_per_period: card.points_per_period,
+        tolerance: card.tolerance,
+        oscillator_mode: card.auto_period,
+        oscillator_node: card.oscillator_node.clone(),
+        num_harmonics: card.num_harmonics,
+        integration_method: card.integration_method.map(|method| match method {
+            EngineMethod::BackwardEuler => IntegrationMethod::Euler,
+            EngineMethod::Trapezoidal => IntegrationMethod::Trap,
+            EngineMethod::Gear2 => IntegrationMethod::Gear2,
+            EngineMethod::TrapGear => IntegrationMethod::TrapGear,
+        }),
+        tstab: card.tstab,
+        max_iterations: card.max_iterations,
+        abstol: card.abstol,
+        damping: card.damping_factor,
+        max_period_change: card.max_period_change,
+        verbose: card.verbose,
+    };
+    spec.validate()
+        .map_err(|error| vec![format!("invalid .PSS: {error}")])?;
+    Ok(spec)
+}
+
+fn pac_config(
+    card: &PacCard,
+    carrier: PeriodicCarrier,
+    options: &SimulationOptions,
+) -> PacRunConfig {
+    PacRunConfig {
+        pss_fundamental_freq: carrier.fundamental_freq,
+        pss_num_harmonics: carrier.num_harmonics,
+        pss_tolerance: carrier.tolerance,
+        start_freq: card.sweep.start_freq,
+        stop_freq: card.sweep.stop_freq,
+        points_per_unit: card.sweep.points,
+        sweep: frequency_sweep(card.sweep.variation),
+        sideband_min: card.sideband_min,
+        sideband_max: card.sideband_max,
+        input_source: card.input_source.clone(),
+        output_node: card.output_node.clone(),
+        output_ref: card.output_ref.clone(),
+        pac_magnitude: card.pac_magnitude,
+        include_dc: card.include_dc,
+        reltol: card
+            .reltol
+            .or(options.reltol)
+            .unwrap_or(PacCard::DEFAULT_RELTOL),
+        abstol: card
+            .abstol
+            .or(options.abstol)
+            .unwrap_or(PacCard::DEFAULT_ABSTOL),
+        carrier: carrier.family,
+        relative_harmonic: card.relative_harmonic,
+    }
+}
+
+/// Refuses the noise readings the solve the card is bound to cannot give, which the parser
+/// cannot know.
+fn pnoise_config(
+    card: &PnoiseCard,
+    carrier: PeriodicCarrier,
+    options: &SimulationOptions,
+) -> Result<PnoiseRunConfig, String> {
+    let noise_ref = match card.noise_reference {
+        rspice_core::netlist::PnoiseReference::Output => PnoiseReference::Output,
+        rspice_core::netlist::PnoiseReference::Input => PnoiseReference::Input,
+        rspice_core::netlist::PnoiseReference::Phase => PnoiseReference::Phase,
+    };
+    if noise_ref == PnoiseReference::Phase && !carrier.autonomous {
+        return Err(
+            ".PNOISE noiseref=phase needs an autonomous carrier: a driven orbit has no free \
+             phase to diffuse, so author .PSS autonomous=yes"
+                .to_owned(),
+        );
+    }
+    if noise_ref == PnoiseReference::Input && carrier.autonomous && card.sampling.is_none() {
+        return Err(
+            ".PNOISE input= refers noise to a driving source, and an autonomous .PSS has none; \
+             author noiseref=phase for an oscillator's phase noise"
+                .to_owned(),
+        );
+    }
+    let config = PnoiseRunConfig {
+        sampling: card.sampling.clone(),
+        input_sideband: card.input_sideband,
+        output_sideband: card.output_sideband,
+        pss_fundamental_freq: carrier.fundamental_freq,
+        pss_num_harmonics: carrier.num_harmonics,
+        pss_tolerance: carrier.tolerance,
+        start_freq: card.sweep.start_freq,
+        stop_freq: card.sweep.stop_freq,
+        points_per_unit: card.sweep.points,
+        sweep: frequency_sweep(card.sweep.variation),
+        max_sideband: card.max_sideband,
+        output_node: card.output_node.clone(),
+        output_ref: card.reference_node.clone(),
+        input_source: card.input_source.clone().unwrap_or_default(),
+        noise_ref,
+        integrated_noise: card.integrated_noise,
+        noise_summary: card.noise_summary,
+        reltol: options.reltol.unwrap_or(rspice_core::constants::RELTOL),
+        abstol: options.abstol.unwrap_or(rspice_core::constants::ABSTOL),
+        carrier: carrier.family,
+    };
+    config.validate_conversion_channels()?;
+    Ok(config)
+}
+
+fn pxf_config(
+    card: &PxfCard,
+    carrier: PeriodicCarrier,
+    options: &SimulationOptions,
+) -> PxfRunConfig {
+    PxfRunConfig {
+        pss_fundamental_freq: carrier.fundamental_freq,
+        pss_num_harmonics: carrier.num_harmonics,
+        pss_tolerance: carrier.tolerance,
+        start_freq: card.sweep.start_freq,
+        stop_freq: card.sweep.stop_freq,
+        points_per_unit: card.sweep.points,
+        sweep: frequency_sweep(card.sweep.variation),
+        input_source: card.input_source.clone(),
+        input_sideband: card.input_sideband,
+        output_node: card.output_node.clone(),
+        output_ref: card.output_ref.clone(),
+        output_sideband: card.output_sideband,
+        max_sideband: card.max_sideband,
+        reltol: card
+            .reltol
+            .or(options.reltol)
+            .unwrap_or(PacCard::DEFAULT_RELTOL),
+        abstol: card
+            .abstol
+            .or(options.abstol)
+            .unwrap_or(PacCard::DEFAULT_ABSTOL),
+        carrier: carrier.family,
+    }
 }
 
 /// The complete elaborated set of time-varying sources the deck drives.
@@ -413,927 +445,13 @@ fn driven_tone_sources(
         })
 }
 
-/// Every `.PSS` keyword this reader accepts.
-///
-/// The engine's key set, key for key, asserted equal to it by
-/// [`tests::the_reader_and_the_engine_accept_the_same_pss_key_set`], which
-/// reads the engine's own keyword arms out of `periodic_cards.rs` rather than
-/// trusting this list to have been kept up to date.
-///
-/// It was a shorter list beside a refusal table: eight of the engine's
-/// keywords were rejected by name because the studio's typed request had no
-/// field for them. It has fields for all of them now.
-const PSS_KEYS: &[&str] = &[
-    "fund",
-    "periodguess",
-    "autonomous",
-    "oscnode",
-    "harms",
-    "tstab",
-    "tstabperiods",
-    "maxiter",
-    "tol",
-    "abstol",
-    "damping",
-    "maxperiodchange",
-    "points",
-    "method",
-    "verbose",
-];
-
-/// Read `.PSS FUND=<hz> [KEY=VALUE ...]`, the engine's keyword form.
-///
-/// Every default here is the engine's card default, so a key the deck omits
-/// means the same thing to both readers.
-///
-/// The tone list is resolved from the deck rather than from the card, because
-/// the card has no tone field; `driven_tone_sources` says why that is the
-/// complete answer rather than a guess. It is only asked for on a driven card:
-/// an autonomous solve takes its period from the oscillator node and reads no
-/// tone list at all.
-///
-/// `PERIODGUESS=` is not a field of its own here, for the reason the engine's
-/// own card gives: it refuses `FUND=` and `PERIODGUESS=` on one card, and an
-/// autonomous card's period guess *is* its fundamental — `parse_pss_command`
-/// sets each from the other, and `PssConfig::with_period_guess` does the same.
-/// So the two spellings resolve onto one number here as well, and a deck may
-/// use either.
-fn parse_pss(
-    card: &ParsedCard,
-    params: &ParamContext,
-    driven_tone_sources: impl FnOnce() -> Result<Vec<String>, String>,
-) -> Result<AnalysisSpec, String> {
-    if !card.positional.is_empty() {
-        return Err(
-            ".PSS in a manual deck is the keyword card `.PSS fund=<frequency> [key=value ...]`; \
-             ngspice's positional oscillator card names the node its period is detected on, so a \
-             driven solve cannot be written in it at all"
-                .to_owned(),
-        );
-    }
-    reject_unsupported_keys(card, PSS_KEYS, ".PSS")?;
-    let oscillator_node = card
-        .keyed
-        .get("oscnode")
-        .map(|value| unquote(value).trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let authored_autonomous = card
-        .keyed
-        .contains_key("autonomous")
-        .then(|| optional_bool(card, "autonomous", false))
-        .transpose()?;
-    // The engine's rule, and its refusal: naming an oscillator node is itself
-    // a request for period detection, so `autonomous=no` beside one is two
-    // cards at once rather than one.
-    if authored_autonomous == Some(false) && oscillator_node.is_some() {
-        return Err(".PSS oscnode= and autonomous=no state opposite solves".to_owned());
-    }
-    let oscillator_mode = authored_autonomous.unwrap_or(false) || oscillator_node.is_some();
-    let tone_sources = if oscillator_mode {
-        Vec::new()
-    } else {
-        driven_tone_sources()?
-    };
-    // Detecting a period needs more startup than tracking a known one, which
-    // is why the engine's card defaults the two modes apart.
-    let default_tstab_periods = if oscillator_mode { 20 } else { 10 };
-    let tstab_periods = optional_usize(card, "tstabperiods", default_tstab_periods, params)?;
-    let num_harmonics = optional_usize(card, "harms", 9, params)?;
-    // A bound the typed specification does not carry, because a spec built
-    // from a form cannot reach it: `harms=0` is the studio's own "retain no
-    // spectrum", which is not a thing the card can ask for. `tstabperiods=0`
-    // is, and it reads as the engine reads it: no stabilization before the
-    // search when `tstab` is zero too.
-    if num_harmonics == 0 {
-        return Err(".PSS harms must be at least 1".to_owned());
-    }
-    let integration_method = match card.keyed.get("method") {
-        None => None,
-        Some(spelling) => {
-            let spelling = unquote(spelling).trim().to_owned();
-            Some(
-                rspice_simulation_contract::options::IntegrationMethod::from_spice_name(&spelling)
-                    .ok_or_else(|| {
-                        format!(".PSS method={spelling:?} is not TRAP, GEAR, EULER or TRAPGEAR")
-                    })?,
-            )
-        }
-    };
-    let spec = AnalysisSpec::Pss {
-        method: PssMethod::Shooting,
-        fundamental_freq: pss_fundamental(card, oscillator_mode, params)?,
-        tone_sources,
-        tstab_periods,
-        points_per_period: optional_usize(card, "points", 256, params)?,
-        tolerance: optional_value(card, "tol", 1.0e-6, params)?,
-        oscillator_mode,
-        oscillator_node,
-        num_harmonics,
-        integration_method,
-        // Every default is the engine's own card default, so a key the deck
-        // omits means the same thing to both readers.
-        tstab: optional_value(card, "tstab", 0.0, params)?,
-        max_iterations: optional_usize(card, "maxiter", 100, params)?,
-        abstol: optional_value(card, "abstol", 1.0e-12, params)?,
-        damping: optional_value(card, "damping", 1.0, params)?,
-        max_period_change: optional_value(card, "maxperiodchange", 0.1, params)?,
-        verbose: optional_bool(card, "verbose", false)?,
-    };
-    spec.validate()
-        .map_err(|error| format!("invalid .PSS: {error}"))?;
-    Ok(spec)
-}
-
-/// The fundamental the card states, in whichever of its two spellings.
-///
-/// `FUND=` is a frequency and `PERIODGUESS=` is its reciprocal, and the engine
-/// refuses both on one card because they are one quantity. `PERIODGUESS=`
-/// belongs only to an autonomous card — the driven form has a known period,
-/// not an estimate of one — and `parse_pss_command` refuses it there in the
-/// same words.
-fn pss_fundamental(
-    card: &ParsedCard,
-    oscillator_mode: bool,
-    params: &ParamContext,
-) -> Result<f64, String> {
-    let fundamental = card
-        .keyed
-        .contains_key("fund")
-        .then(|| numeric_value(&card.keyed["fund"], ".PSS fund", params))
-        .transpose()?;
-    let period_guess = card
-        .keyed
-        .contains_key("periodguess")
-        .then(|| numeric_value(&card.keyed["periodguess"], ".PSS periodguess", params))
-        .transpose()?;
-    match (fundamental, period_guess) {
-        (Some(_), Some(_)) => Err(
-            ".PSS states both fund= and periodguess=, which are one period spelled twice"
-                .to_owned(),
-        ),
-        (Some(frequency), None) => Ok(frequency),
-        (None, Some(period)) if !oscillator_mode => {
-            let _ = period;
-            Err(
-                ".PSS periodguess= estimates an oscillator's own period; author autonomous=yes, \
-                 or state the driven period as fund="
-                    .to_owned(),
-            )
-        }
-        (None, Some(period)) => {
-            if !period.is_finite() || period <= 0.0 {
-                return Err(".PSS periodguess must be a positive period in seconds".to_owned());
-            }
-            Ok(1.0 / period)
-        }
-        (None, None) => Err(".PSS requires fund=<frequency>".to_owned()),
-    }
-}
-
-fn parse_pac(
-    card: &ParsedCard,
-    params: &ParamContext,
-    carrier: PeriodicCarrier,
-    reltol: f64,
-    abstol: f64,
-) -> Result<PacRunConfig, String> {
-    reject_unsupported_keys(
-        card,
-        &[
-            "input",
-            "out",
-            "maxsideband",
-            "sidebandmin",
-            "sidebandmax",
-            "reltol",
-            "abstol",
-            "pacmag",
-            "includedc",
-            "from",
-            "sweeptype",
-            "relharmnum",
-        ],
-        ".PAC",
-    )?;
-    let (sweep, points_per_unit, start_freq, stop_freq) = frequency_sweep(card, ".PAC", params)?;
-    let input_source = required_text(card, "input", ".PAC")?;
-    let (output_node, output_ref) = optional_output(card, ".PAC")?;
-    let (sideband_min, sideband_max) = sideband_range(card, ".PAC", 5, params)?;
-    let config = PacRunConfig {
-        pss_fundamental_freq: carrier.fundamental_freq,
-        pss_num_harmonics: carrier.num_harmonics,
-        pss_tolerance: carrier.tolerance,
-        start_freq,
-        stop_freq,
-        points_per_unit,
-        sweep,
-        sideband_min,
-        sideband_max,
-        input_source,
-        output_node,
-        output_ref,
-        // The engine's card carries both, at these defaults, so a deck that
-        // says nothing means what a studio run with the untouched options
-        // means.
-        pac_magnitude: optional_value(card, "pacmag", 1.0, params)?,
-        include_dc: optional_bool(card, "includedc", true)?,
-        // The card may state the frequency-domain tolerances; a deck that does
-        // not falls back to its own `.options`, which is a sharper answer than
-        // the card constant and the one this reader has always given.
-        reltol: optional_value(card, "reltol", reltol, params)?,
-        abstol: optional_value(card, "abstol", abstol, params)?,
-        carrier: periodic_source_selector(card, ".PAC")?,
-        relative_harmonic: relative_harmonic(card, params)?,
-    };
-    validate_frequency_contract(
-        ".PAC",
-        config.start_freq,
-        config.stop_freq,
-        config.points_per_unit,
-        config.sideband_max,
-    )?;
-    if !config.reltol.is_finite()
-        || config.reltol <= 0.0
-        || !config.abstol.is_finite()
-        || config.abstol <= 0.0
-    {
-        return Err(".PAC reltol and abstol must be finite and positive".to_owned());
-    }
-    if !config.pac_magnitude.is_finite() || config.pac_magnitude <= 0.0 {
-        return Err(".PAC pacmag must be a finite positive drive amplitude".to_owned());
-    }
-    // The engine's card refuses this pairing where it is written; so does the
-    // reader, rather than letting the run fail with nothing to publish.
-    if !config.include_dc && config.sideband_min == 0 && config.sideband_max == 0 {
-        return Err(".PAC includedc=no withholds the only sideband this card analyses".to_owned());
-    }
-    Ok(config)
-}
-
-/// The harmonic a `.PAC` sweep counts from, as the engine's card reads it:
-/// `SWEEPTYPE=RELATIVE` counts from `RELHARMNUM=`, the first harmonic when it
-/// is unsaid, and a harmonic named for an absolute sweep is refused.
-fn relative_harmonic(card: &ParsedCard, params: &ParamContext) -> Result<Option<u32>, String> {
-    let relative = match card.keyed.get("sweeptype") {
-        None => false,
-        Some(value) => match unquote(value).to_ascii_lowercase().as_str() {
-            "absolute" => false,
-            "relative" => true,
-            other => {
-                return Err(format!(
-                    ".PAC sweeptype must be ABSOLUTE or RELATIVE, got '{other}'"
-                ));
-            }
-        },
-    };
-    let harmonic = card
-        .keyed
-        .get("relharmnum")
-        .map(|value| usize_value(value, ".PAC relharmnum", params))
-        .transpose()?
-        .map(|harmonic| {
-            u32::try_from(harmonic)
-                .map_err(|_| ".PAC relharmnum is beyond any harmonic a carrier holds".to_owned())
-        })
-        .transpose()?;
-    match (relative, harmonic) {
-        (true, harmonic) => Ok(Some(harmonic.unwrap_or(1))),
-        (false, None) => Ok(None),
-        (false, Some(_)) => Err(
-            ".PAC relharmnum only applies with sweeptype=relative; add sweeptype=relative or \
-             remove relharmnum"
-                .to_owned(),
-        ),
-    }
-}
-
-fn parse_pnoise(
-    card: &ParsedCard,
-    sampling: Option<rspice_core::analysis::pnoise::PeriodicNoiseSampling>,
-    params: &ParamContext,
-    carrier: PeriodicCarrier,
-    reltol: f64,
-    abstol: f64,
-) -> Result<PnoiseRunConfig, String> {
-    reject_unsupported_keys(
-        card,
-        &[
-            "out",
-            "input",
-            "maxsideband",
-            "inputsideband",
-            "outsideband",
-            "noiseref",
-            "integratednoise",
-            "noisesummary",
-            "sampling",
-            "samplephase",
-            "threshold",
-            "direction",
-            "occurrence",
-            "phasetol",
-            "minslew",
-            "refout",
-            "refthreshold",
-            "refdirection",
-            "refoccurrence",
-            "refphasetol",
-            "refminslew",
-            "periods",
-            "from",
-        ],
-        ".PNOISE",
-    )?;
-    let (sweep, points_per_unit, start_freq, stop_freq) = frequency_sweep(card, ".PNOISE", params)?;
-    let (output_node, output_ref) = required_output(card, ".PNOISE")?;
-    let input_source = card
-        .keyed
-        .get("input")
-        .map(|value| unquote(value).trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_default();
-    // `NOISEREF=` states the measurement and `INPUT=` alone implies
-    // input-referred, which is the spelling that predates the keyword. The
-    // engine's card refuses the two when they disagree; so does this reader,
-    // in the same words, so a deck means one thing to both.
-    let noise_ref = match card.keyed.get("noiseref") {
-        Some(spelling) => match unquote(spelling).trim().to_ascii_lowercase().as_str() {
-            "output" | "out" => PnoiseReference::Output,
-            "input" | "in" => PnoiseReference::Input,
-            "phase" | "pm" => PnoiseReference::Phase,
-            other => {
-                return Err(format!(
-                    ".PNOISE noiseref={other:?} is not one of output, input or phase"
-                ));
-            }
-        },
-        None if input_source.is_empty() => PnoiseReference::Output,
-        None => PnoiseReference::Input,
-    };
-    if noise_ref == PnoiseReference::Input && input_source.is_empty() {
-        return Err(".PNOISE noiseref=input requires input=<source>".to_owned());
-    }
-    if noise_ref != PnoiseReference::Input && !input_source.is_empty() {
-        return Err(
-            ".PNOISE names an input source and then measures something other than \
-             input-referred noise"
-                .to_owned(),
-        );
-    }
-    // The engine refuses the same two pairings when it runs the card; refusing
-    // them here means the deck is told which line is wrong.
-    if noise_ref == PnoiseReference::Phase && !carrier.autonomous {
-        return Err(
-            ".PNOISE noiseref=phase needs an autonomous carrier: a driven orbit has no free \
-             phase to diffuse, so author .PSS autonomous=yes"
-                .to_owned(),
-        );
-    }
-    if noise_ref == PnoiseReference::Input && carrier.autonomous && sampling.is_none() {
-        return Err(
-            ".PNOISE input= refers noise to a driving source, and an autonomous .PSS has none; \
-             author noiseref=phase for an oscillator's phase noise"
-                .to_owned(),
-        );
-    }
-    let config = PnoiseRunConfig {
-        sampling,
-        input_sideband: optional_i32(card, "inputsideband", 0, params)?,
-        output_sideband: optional_i32(card, "outsideband", 0, params)?,
-        pss_fundamental_freq: carrier.fundamental_freq,
-        pss_num_harmonics: carrier.num_harmonics,
-        pss_tolerance: carrier.tolerance,
-        start_freq,
-        stop_freq,
-        points_per_unit,
-        sweep,
-        // The engine's own default folded bound for a card that does not say.
-        max_sideband: optional_i32(card, "maxsideband", 6, params)?,
-        output_node,
-        output_ref,
-        input_source,
-        noise_ref,
-        // The engine's card carries both, at these defaults.
-        integrated_noise: optional_bool(card, "integratednoise", false)?,
-        noise_summary: optional_bool(card, "noisesummary", true)?,
-        reltol,
-        abstol,
-        carrier: periodic_source_selector(card, ".PNOISE")?,
-    };
-    config.validate_conversion_channels()?;
-    validate_frequency_contract(
-        ".PNOISE",
-        config.start_freq,
-        config.stop_freq,
-        config.points_per_unit,
-        config.max_sideband,
-    )?;
-    Ok(config)
-}
-
-fn parse_pxf(
-    card: &ParsedCard,
-    params: &ParamContext,
-    carrier: PeriodicCarrier,
-    reltol: f64,
-    abstol: f64,
-) -> Result<PxfRunConfig, String> {
-    // `parse_pxf_command`'s key set, complete. `RELTOL=`, `ABSTOL=` and
-    // `FROM=` were missing, so a `.pxf` line the engine's parser accepts was
-    // refused here by name — and since the deck is parsed by the engine before
-    // it reaches this reader, the deck that failed was one the engine had
-    // already read. They are handled the way `.PAC` handles the same three
-    // keys, which is the card these two share their tolerance defaults with.
-    reject_unsupported_keys(
-        card,
-        &[
-            "maxsideband",
-            "inputsideband",
-            "outsideband",
-            "input",
-            "out",
-            "reltol",
-            "abstol",
-            "from",
-        ],
-        ".PXF",
-    )?;
-    let (sweep, points_per_unit, start_freq, stop_freq) = frequency_sweep(card, ".PXF", params)?;
-    let input_source = required_text(card, "input", ".PXF")?;
-    let (output_node, output_ref) = required_output(card, ".PXF")?;
-    let config = PxfRunConfig {
-        pss_fundamental_freq: carrier.fundamental_freq,
-        pss_num_harmonics: carrier.num_harmonics,
-        pss_tolerance: carrier.tolerance,
-        start_freq,
-        stop_freq,
-        points_per_unit,
-        sweep,
-        input_source,
-        input_sideband: optional_i32(card, "inputsideband", 1, params)?,
-        output_node,
-        output_ref,
-        output_sideband: optional_i32(card, "outsideband", 1, params)?,
-        max_sideband: optional_i32(card, "maxsideband", 5, params)?,
-        // As `.PAC`: the card may state the frequency-domain tolerances, and a
-        // deck that does not falls back to its own `.options` rather than to
-        // the card's constant.
-        reltol: optional_value(card, "reltol", reltol, params)?,
-        abstol: optional_value(card, "abstol", abstol, params)?,
-        carrier: periodic_source_selector(card, ".PXF")?,
-    };
-    validate_frequency_contract(
-        ".PXF",
-        config.start_freq,
-        config.stop_freq,
-        config.points_per_unit,
-        config.max_sideband,
-    )?;
-    if !config.reltol.is_finite()
-        || config.reltol <= 0.0
-        || !config.abstol.is_finite()
-        || config.abstol <= 0.0
-    {
-        return Err(".PXF reltol and abstol must be finite and positive".to_owned());
-    }
-    if config.input_sideband.unsigned_abs() > config.max_sideband as u32
-        || config.output_sideband.unsigned_abs() > config.max_sideband as u32
-    {
-        return Err(".PXF input/output sidebands must not exceed maxsideband".to_owned());
-    }
-    if config
-        .output_ref
-        .as_deref()
-        .is_some_and(|reference| reference.eq_ignore_ascii_case(&config.output_node))
-    {
-        return Err(".PXF output node and reference node must differ".to_owned());
-    }
-    Ok(config)
-}
-
-/// Whether `source` carries a `.PSS` card: the one card whose lowering
-/// elaborates the circuit, to read a driven tone list off its sources.
-pub(crate) fn has_pss_card(source: &str) -> bool {
-    logical_cards(source).iter().any(|(_, card)| {
-        card.split_whitespace()
-            .next()
-            .is_some_and(|head| head.eq_ignore_ascii_case(".pss"))
-    })
-}
-
-/// The deck's directive cards, each with its line and its continuations
-/// folded in: every card this reader looks for is a directive, so an
-/// element's card, which a large deck is made of, is passed over without
-/// being copied.
-fn logical_cards(source: &str) -> Vec<(usize, String)> {
-    let mut cards = Vec::<(usize, String)>::new();
-    // Whether the card a continuation continues is one kept.
-    let mut folding = false;
-    for (zero_line, raw) in source.lines().enumerate() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('*')
-            || trimmed.starts_with(';')
-            || trimmed.starts_with("//")
-        {
-            continue;
-        }
-        if let Some(continuation) = trimmed.strip_prefix('+') {
-            if folding && let Some((_, card)) = cards.last_mut() {
-                card.push(' ');
-                card.push_str(continuation.trim());
-            }
-        } else {
-            folding = trimmed.starts_with('.');
-            if folding {
-                cards.push((zero_line + 1, trimmed.to_owned()));
-            }
-        }
-    }
-    cards
-}
-
-fn parse_card(source: &str) -> Result<ParsedCard, String> {
-    let tokens = source.split_whitespace().collect::<Vec<_>>();
-    let mut positional = Vec::new();
-    let mut keyed = HashMap::new();
-    let mut index = 1usize;
-    while index < tokens.len() {
-        let token = tokens[index].trim_end_matches(',');
-        if let Some((key, value)) = token.split_once('=') {
-            if key.is_empty() {
-                return Err(format!("invalid assignment token {token:?}"));
-            }
-            let value = if value.is_empty() {
-                index += 1;
-                tokens
-                    .get(index)
-                    .ok_or_else(|| format!("{key}= requires a value"))?
-            } else {
-                value
-            };
-            insert_key(&mut keyed, key, value)?;
-        } else if tokens.get(index + 1) == Some(&"=") {
-            let value = tokens
-                .get(index + 2)
-                .ok_or_else(|| format!("{token} = requires a value"))?;
-            insert_key(&mut keyed, token, value)?;
-            index += 2;
-        } else {
-            positional.push(token.to_owned());
-        }
-        index += 1;
-    }
-    Ok(ParsedCard {
-        source: source.to_owned(),
-        positional,
-        keyed,
-    })
-}
-
-fn insert_key(keyed: &mut HashMap<String, String>, key: &str, value: &str) -> Result<(), String> {
-    let key = key.trim().to_ascii_lowercase();
-    if keyed
-        .insert(key.clone(), value.trim().trim_end_matches(',').to_owned())
-        .is_some()
-    {
-        return Err(format!("duplicate option {key:?}"));
-    }
-    Ok(())
-}
-
-/// Refuse every key the card carries that this reader does not honour.
-///
-/// It took a second list until this lane: keys the *engine* accepted on the
-/// same card but whose value the studio's typed run configuration had no field
-/// for, refused by name with a reason and a remedy. `.PSS` was its only user,
-/// and the studio now holds all eight of those controls, so both the table and
-/// the parameter that carried it are gone. An unknown key is the one refusal
-/// left, which is the one the engine's own parser gives.
-fn reject_unsupported_keys(
-    card: &ParsedCard,
-    accepted: &[&str],
-    directive: &str,
-) -> Result<(), String> {
-    let accepted = accepted.iter().copied().collect::<HashSet<_>>();
-    if let Some(key) = card
-        .keyed
-        .keys()
-        .find(|key| !accepted.contains(key.as_str()))
-    {
-        return Err(format!("{directive} does not support option {key:?}"));
-    }
-    Ok(())
-}
-
-/// Read the engine's `FROM=PSS|HB` selector into the carrier the run states.
-///
-/// The value the card carries, not a yes/no: the selector is part of the
-/// request now, so a deck that names its carrier reaches the engine having
-/// named it, and a deck that does not writes no keyword and binds to the
-/// preceding periodic solve — the same three positions the form offers.
-///
-/// Every spelling the engine accepts is accepted here: the two families both
-/// have a runner in this crate, so the only refusal left is the engine's own
-/// `InvalidChoice`.
-fn periodic_source_selector(card: &ParsedCard, directive: &str) -> Result<CarrierSelector, String> {
-    let Some(value) = card.keyed.get("from") else {
-        return Ok(CarrierSelector::Preceding);
-    };
-    let spelling = unquote(value).trim();
-    CarrierSelector::from_spice_name(spelling)
-        // The engine's own `InvalidChoice` on this field, in its own words.
-        .ok_or_else(|| format!("{directive} from={spelling:?} must be PSS or HB"))
-}
-
-/// The basis the deck's `.HB` card settled, or `None` for a deck without one.
-///
-/// Read off `AnalysisCommand::Hb` — the command the engine's parser produced —
-/// and the deck's own `.OPTIONS HBINT NUMFREQ=`, exactly as the manual
-/// reader's `.HB` dispatch builds the harmonic-balance specification it
-/// queues. A second reading of the card here could bind a dependent to a basis
-/// the queued `.HB` task does not solve on.
-fn harmonic_balance_carrier(netlist: &Netlist) -> Option<PeriodicCarrier> {
-    use rspice_core::netlist::AnalysisCommand;
-
-    let card = netlist.analyses.iter().find_map(|command| match command {
-        AnalysisCommand::Hb(card) => Some(card),
-        _ => None,
-    })?;
-    let config = rspice_core::analysis::HbConfig::from_hb_card(card, &netlist.options).ok()?;
-    Some(PeriodicCarrier {
-        fundamental_freq: config.fundamental_freq,
-        num_harmonics: config.num_harmonics,
-        tolerance: config.tolerance,
-        // A harmonic-balance orbit's period is the authored tone, never a
-        // solver unknown.
-        autonomous: false,
-    })
-}
-
-/// Which lines of the deck carry a `.HB` card.
-///
-/// The basis above comes from the engine's parsed command, which carries no
-/// line; the lines come from the same logical-card scan every other card in
-/// this reader is found by. Both are needed: a card without `FROM=` binds to
-/// the nearest *preceding* periodic solve, and "preceding" is a statement
-/// about where the cards were written.
-fn harmonic_balance_card_lines(source: &str) -> Vec<usize> {
-    logical_cards(source)
-        .into_iter()
-        .filter_map(|(line, card)| {
-            let head = card.split_whitespace().next()?;
-            matches_ignore_ascii_case(head, &[".hb"]).then_some(line)
-        })
-        .collect()
-}
-
-/// Read the sideband range the card states, in either of the engine's two
-/// spellings.
-///
-/// `MAXSIDEBAND=n` is the symmetric range `-n..=n`; `SIDEBANDMIN=`/
-/// `SIDEBANDMAX=` state the two ends independently, and the card refuses the
-/// two spellings together. An asymmetric range used to be refused here and
-/// widened nowhere, because the typed configuration held one symmetric
-/// number; it holds both ends now, so the deck's own range is what runs.
-///
-/// The resolution is `parse_pac_command`'s, line for line: a stated symmetric
-/// bound is `(-n, n)`, and otherwise each end is its own authored value or
-/// the card's default for that end.
-fn sideband_range(
-    card: &ParsedCard,
-    directive: &str,
-    default: i32,
-    params: &ParamContext,
-) -> Result<(i32, i32), String> {
-    let minimum = card
-        .keyed
-        .contains_key("sidebandmin")
-        .then(|| i32_value_for(card, "sidebandmin", params))
-        .transpose()?;
-    let maximum = card
-        .keyed
-        .contains_key("sidebandmax")
-        .then(|| i32_value_for(card, "sidebandmax", params))
-        .transpose()?;
-    let symmetric = card
-        .keyed
-        .contains_key("maxsideband")
-        .then(|| i32_value_for(card, "maxsideband", params))
-        .transpose()?;
-
-    match (symmetric, minimum, maximum) {
-        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => Err(format!(
-            "{directive} states both maxsideband= and sidebandmin=/sidebandmax="
-        )),
-        (Some(bound), None, None) => Ok((-bound, bound)),
-        (None, None, None) => Ok((-default, default)),
-        (None, minimum, maximum) => {
-            let minimum = minimum.unwrap_or(-default);
-            let maximum = maximum.unwrap_or(default);
-            if minimum > maximum {
-                return Err(format!("{directive} sidebandmin= exceeds sidebandmax="));
-            }
-            Ok((minimum, maximum))
-        }
-    }
-}
-
-fn i32_value_for(card: &ParsedCard, key: &str, params: &ParamContext) -> Result<i32, String> {
-    let value = card
-        .keyed
-        .get(key)
-        .ok_or_else(|| format!("{key}= requires a value"))?;
-    i32_value(value, key, params)
-}
-
-fn frequency_sweep(
-    card: &ParsedCard,
-    directive: &str,
-    params: &ParamContext,
-) -> Result<(FrequencySweep, usize, f64, f64), String> {
-    if card.positional.len() != 4 {
-        return Err(format!(
-            "{directive} requires SWEEP POINTS START STOP before keyed options"
-        ));
-    }
-    let sweep = match card.positional[0].to_ascii_lowercase().as_str() {
-        "dec" => FrequencySweep::Decade,
-        "oct" => FrequencySweep::Octave,
-        "lin" => FrequencySweep::Linear,
-        value => {
-            return Err(format!(
-                "{directive} sweep {value:?} must be DEC, OCT, or LIN"
-            ));
-        }
-    };
-    let points = usize_value(&card.positional[1], &format!("{directive} points"), params)?;
-    let start = numeric_value(
-        &card.positional[2],
-        &format!("{directive} start frequency"),
-        params,
-    )?;
-    let stop = numeric_value(
-        &card.positional[3],
-        &format!("{directive} stop frequency"),
-        params,
-    )?;
-    Ok((sweep, points, start, stop))
-}
-
-fn validate_frequency_contract(
-    directive: &str,
-    start: f64,
-    stop: f64,
-    points: usize,
-    max_sideband: i32,
-) -> Result<(), String> {
-    if !start.is_finite() || !stop.is_finite() || start <= 0.0 || stop <= start {
-        return Err(format!(
-            "{directive} frequencies must be finite and satisfy 0 < START < STOP"
-        ));
-    }
-    if points == 0 || max_sideband < 0 {
-        return Err(format!(
-            "{directive} points must be positive and maxsideband must be non-negative"
-        ));
-    }
-    Ok(())
-}
-
-fn required_text(card: &ParsedCard, key: &str, directive: &str) -> Result<String, String> {
-    card.keyed
-        .get(key)
-        .map(|value| unquote(value).trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{directive} requires {key}=<name>"))
-}
-
-/// Read `out=`, the engine's output probe.
-///
-/// The engine's `card_output_probe` accepts `V(node)`, `V(node,ref)` or a bare
-/// node name, so those are what this accepts.
-fn required_output(card: &ParsedCard, directive: &str) -> Result<(String, Option<String>), String> {
-    let raw = required_text(card, "out", directive)?;
-    let probe = raw
-        .strip_prefix('V')
-        .or_else(|| raw.strip_prefix('v'))
-        .unwrap_or(&raw);
-    let inner = probe
-        .strip_prefix('(')
-        .and_then(|value| value.strip_suffix(')'))
-        .unwrap_or(&raw);
-    let nodes = inner.split(',').map(str::trim).collect::<Vec<_>>();
-    match nodes.as_slice() {
-        [node] if !node.is_empty() => Ok(((*node).to_owned(), None)),
-        [node, reference] if !node.is_empty() && !reference.is_empty() => {
-            Ok(((*node).to_owned(), Some((*reference).to_owned())))
-        }
-        _ => Err(format!(
-            "{directive} out must be a node name, V(node), or V(node,reference)"
-        )),
-    }
-}
-
-/// Read `out=` where the card may leave it out, as `.PAC` may.
-fn optional_output(
-    card: &ParsedCard,
-    directive: &str,
-) -> Result<(Option<String>, Option<String>), String> {
-    if !card.keyed.contains_key("out") {
-        return Ok((None, None));
-    }
-    let (node, reference) = required_output(card, directive)?;
-    Ok((Some(node), reference))
-}
-
-fn optional_value(
-    card: &ParsedCard,
-    key: &str,
-    default: f64,
-    params: &ParamContext,
-) -> Result<f64, String> {
-    card.keyed
-        .get(key)
-        .map_or(Ok(default), |value| numeric_value(value, key, params))
-}
-
-fn optional_usize(
-    card: &ParsedCard,
-    key: &str,
-    default: usize,
-    params: &ParamContext,
-) -> Result<usize, String> {
-    card.keyed
-        .get(key)
-        .map_or(Ok(default), |value| usize_value(value, key, params))
-}
-
-fn optional_i32(
-    card: &ParsedCard,
-    key: &str,
-    default: i32,
-    params: &ParamContext,
-) -> Result<i32, String> {
-    card.keyed
-        .get(key)
-        .map_or(Ok(default), |value| i32_value(value, key, params))
-}
-
-fn optional_bool(card: &ParsedCard, key: &str, default: bool) -> Result<bool, String> {
-    card.keyed.get(key).map_or(Ok(default), |value| {
-        match unquote(value).to_ascii_lowercase().as_str() {
-            "yes" | "true" | "on" | "1" => Ok(true),
-            "no" | "false" | "off" | "0" => Ok(false),
-            _ => Err(format!("{key} must be yes/no, true/false, on/off, or 1/0")),
-        }
-    })
-}
-
-fn numeric_value(value: &str, label: &str, params: &ParamContext) -> Result<f64, String> {
-    let value = unquote(value);
-    let expression = value.trim_matches(['{', '}']);
-    rspice_core::netlist::lexer::parse_spice_value_complete(expression)
-        .or_else(|_| eval_expression(expression, params))
-        .map_err(|error| format!("{label} has invalid numeric expression {value:?}: {error}"))
-}
-
-fn usize_value(value: &str, label: &str, params: &ParamContext) -> Result<usize, String> {
-    let value = numeric_value(value, label, params)?;
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > usize::MAX as f64 {
-        return Err(format!("{label} must be a non-negative integer"));
-    }
-    Ok(value as usize)
-}
-
-fn i32_value(value: &str, label: &str, params: &ParamContext) -> Result<i32, String> {
-    let value = numeric_value(value, label, params)?;
-    if !value.is_finite()
-        || value.fract() != 0.0
-        || value < i32::MIN as f64
-        || value > i32::MAX as f64
-    {
-        return Err(format!("{label} must be a 32-bit integer"));
-    }
-    Ok(value as i32)
-}
-
-fn unquote(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .or_else(|| {
-            value
-                .strip_prefix('\'')
-                .and_then(|value| value.strip_suffix('\''))
-        })
-        .unwrap_or(value)
-}
-
-fn matches_ignore_ascii_case(value: &str, candidates: &[&str]) -> bool {
-    candidates
+/// Whether the deck has a `.PSS` card: the one card whose queueing elaborates the circuit, to
+/// read a driven solve's tones off its sources.
+pub(crate) fn has_pss_card(netlist: &Netlist) -> bool {
+    netlist
+        .analyses
         .iter()
-        .any(|candidate| value.eq_ignore_ascii_case(candidate))
+        .any(|command| matches!(command, AnalysisCommand::Pss(_)))
 }
 
 #[cfg(test)]
@@ -1342,12 +460,8 @@ mod tests {
 
     /// The reader for a deck that carries no sealed runtime, which is every
     /// deck here but the one that tests carrying them.
-    fn parse_periodic_tasks(
-        netlist: &Netlist,
-        source: &str,
-    ) -> Result<Vec<QueuedAnalysis>, Vec<String>> {
-        super::parse_periodic_tasks(netlist, source, &Default::default())
-            .map_err(ManualDeckError::into_messages)
+    fn periodic_tasks(netlist: &Netlist) -> Result<Vec<QueuedAnalysis>, Vec<String>> {
+        super::periodic_tasks(netlist, &Default::default()).map_err(ManualDeckError::into_messages)
     }
 
     /// A driven `.PSS` reads its tone list off the elaborated circuit, and a
@@ -1450,71 +564,6 @@ endmodule
         assert!(tones[0].eq_ignore_ascii_case("x1"), "{tones:?}");
     }
 
-    /// The reader's `.PSS` key set is the engine's, read out of the engine.
-    ///
-    /// The sibling test below proves the family's readers agree by authoring
-    /// each key and watching both accept it, which can only catch a key this
-    /// reader refuses. It cannot catch the other direction — a keyword the
-    /// engine's card grew that nobody taught this reader — because nothing in
-    /// this crate knows what that set is. So this reads it: the keyword arms
-    /// of `parse_pss_command` itself, out of the engine's own source.
-    ///
-    /// That is the same shape as the guards in `source_guard`, and it carries
-    /// the same obligation: a scan that stops matching passes forever, so the
-    /// function's text has to be found or this fails, and the set it yields
-    /// has to be big enough to be the real one.
-    #[test]
-    fn the_reader_and_the_engine_accept_the_same_pss_key_set() {
-        let engine_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("this crate sits in the workspace's crates/ directory")
-            .join("rspice-core-netlist/src/netlist/parser/periodic_cards.rs");
-        let source = std::fs::read_to_string(&engine_source)
-            .unwrap_or_else(|error| panic!("read {}: {error}", engine_source.display()));
-        let start = source
-            .find("fn parse_pss_command(")
-            .expect("the engine still spells the .PSS parser this way");
-        // The keyword loop ends where the next item starts, and `rustfmt`
-        // writes every top-level item at column zero.
-        let body = &source[start..];
-        let end = body[1..]
-            .find("\nfn ")
-            .map(|offset| offset + 1)
-            .expect("the .PSS parser is followed by another function");
-        let body = &body[..end];
-
-        let mut engine_keys = body
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim_start();
-                let rest = trimmed.strip_prefix('"')?;
-                let (keyword, tail) = rest.split_once('"')?;
-                // An arm, not a field name or a message: `"KEY" =>`.
-                tail.trim_start()
-                    .starts_with("=>")
-                    .then(|| keyword.to_ascii_lowercase())
-            })
-            .collect::<Vec<_>>();
-        engine_keys.sort();
-        engine_keys.dedup();
-        assert!(
-            engine_keys.len() >= 15,
-            "the scan found only {} `.PSS` keyword arms; a scan that reaches nothing passes \
-             forever: {engine_keys:?}",
-            engine_keys.len()
-        );
-
-        let mut reader_keys = PSS_KEYS
-            .iter()
-            .map(|key| (*key).to_owned())
-            .collect::<Vec<_>>();
-        reader_keys.sort();
-        assert_eq!(
-            reader_keys, engine_keys,
-            "the deck reader and the engine's `.PSS` card must accept the same keywords"
-        );
-    }
-
     /// Every solver control the form can author survives the deck.
     ///
     /// The card is written by the dialog's own emitter and read back by this
@@ -1551,7 +600,7 @@ endmodule
         // The engine reads the card first, exactly as a run would.
         let netlist = Netlist::parse(&deck)
             .unwrap_or_else(|error| panic!("the engine reads `{directive}`: {error}"));
-        let tasks = parse_periodic_tasks(&netlist, &deck)
+        let tasks = periodic_tasks(&netlist)
             .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
         let AnalysisSpec::Pss {
             fundamental_freq,
@@ -1596,7 +645,7 @@ endmodule
         const CIRCUIT: &str = "pss verbose\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
         let deck = format!("{CIRCUIT}.pss fund=1Meg verbose=yes\n.end\n");
         let netlist = Netlist::parse(&deck).expect("the engine reads verbose=");
-        let tasks = parse_periodic_tasks(&netlist, &deck)
+        let tasks = periodic_tasks(&netlist)
             .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
         assert!(matches!(
             tasks.first().map(|task| &task.spec),
@@ -1611,7 +660,7 @@ endmodule
         const CIRCUIT: &str = "pss rested\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
         let deck = format!("{CIRCUIT}.pss fund=1Meg tstabperiods=0\n.end\n");
         let netlist = Netlist::parse(&deck).expect("the engine reads tstabperiods=0");
-        let tasks = parse_periodic_tasks(&netlist, &deck)
+        let tasks = periodic_tasks(&netlist)
             .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
         let Some(AnalysisSpec::Pss {
             tstab_periods,
@@ -1633,7 +682,7 @@ endmodule
 
         let deck = format!("{CIRCUIT}.pss autonomous=yes oscnode=out periodguess=1n\n.end\n");
         let netlist = Netlist::parse(&deck).expect("the engine reads periodguess=");
-        let tasks = parse_periodic_tasks(&netlist, &deck)
+        let tasks = periodic_tasks(&netlist)
             .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
         assert!(matches!(
             tasks.first().map(|task| &task.spec),
@@ -1652,13 +701,6 @@ endmodule
             Netlist::parse(&conflicting).is_err(),
             "the premise is that the engine refuses one card stating both"
         );
-        let seeded = Netlist::parse(&format!("{CIRCUIT}.end\n")).expect("the fixture parses");
-        let errors = parse_periodic_tasks(&seeded, &conflicting)
-            .expect_err("one period spelled twice is not one card");
-        assert!(
-            errors.iter().any(|error| error.contains("spelled twice")),
-            "{errors:?}"
-        );
     }
 
     /// Every card here is written in the engine's grammar, and the engine
@@ -1674,7 +716,7 @@ endmodule
 .pxf dec 15 1k 10Meg input=V1 out=out inputsideband=-1 outsideband=2 maxsideband=5\n.end\n";
         let netlist = Netlist::parse(source).unwrap();
 
-        let tasks = parse_periodic_tasks(&netlist, source).unwrap();
+        let tasks = periodic_tasks(&netlist).unwrap();
 
         assert_eq!(tasks.len(), 5);
         let AnalysisSpec::Pss {
@@ -1722,7 +764,7 @@ endmodule
 .pnoise dec 10 1 1Meg out=out maxsideband=9 integratednoise=yes noisesummary=no\n.end\n";
         let netlist = Netlist::parse(source).unwrap();
 
-        let tasks = parse_periodic_tasks(&netlist, source).unwrap();
+        let tasks = periodic_tasks(&netlist).unwrap();
 
         let pac = tasks
             .iter()
@@ -1753,7 +795,7 @@ endmodule
              .pnoise dec 10 1 1Meg out=out noiseref=phase\n.end\n"
         );
         let netlist = Netlist::parse(&source).expect("the autonomous deck parses");
-        let tasks = parse_periodic_tasks(&netlist, &source).expect("the deck queues");
+        let tasks = periodic_tasks(&netlist).expect("the deck queues");
         let pnoise = tasks
             .iter()
             .find_map(|task| task.spec_options.pnoise.as_ref())
@@ -1764,8 +806,8 @@ endmodule
             "{CIRCUIT}.pss fund=1Meg\n.pnoise dec 10 1 1Meg out=out noiseref=phase\n.end\n"
         );
         let netlist = Netlist::parse(&driven).expect("the driven deck parses");
-        let errors = parse_periodic_tasks(&netlist, &driven)
-            .expect_err("phase noise around a driven carrier is refused");
+        let errors =
+            periodic_tasks(&netlist).expect_err("phase noise around a driven carrier is refused");
         assert!(
             errors.iter().any(|error| error.contains("autonomous")),
             "unexpected refusal: {errors:?}"
@@ -1778,95 +820,19 @@ endmodule
             "periodic\nV1 in 0 0 AC 1\nR1 in out 1k\n.pac dec 10 1k 1Meg input=V1 out=out\n.end\n";
         let netlist = Netlist::parse(source).unwrap();
 
-        let errors = parse_periodic_tasks(&netlist, source).unwrap_err();
+        let errors = periodic_tasks(&netlist).unwrap_err();
 
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains("require one .PSS"))
+                .any(|error| error.contains("needs a .PSS or a .HB"))
         );
     }
 
-    /// The studio and the engine refuse the same cards.
-    ///
-    /// The reader above proves the two agree on what is accepted. This proves
-    /// they agree on what is not — which is the half that decides whether a
-    /// deck can be authored at all, because a card only one of them refuses
-    /// either stops a runnable deck or admits one the engine will reject at
-    /// preparation. Each card is put through the engine's parser and this
-    /// reader, and both must say no.
-    #[test]
-    fn a_periodic_card_the_engine_refuses_is_a_card_the_studio_refuses() {
-        const CIRCUIT: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
-        const SEED: &str = ".pss fund=1Meg\n";
-
-        for card in [
-            // Keywords neither reader knows.
-            ".pss fund=1Meg errpreset=conservative",
-            ".pss fund=1Meg tones=V1",
-            ".pac dec 10 1k 1Meg input=V1 out=out sidebands=3",
-            ".pnoise dec 10 1 1Meg out=out noisetype=pm",
-            // Required fields neither reader defaults.
-            ".pss harms=9",
-            ".pac dec 10 1k 1Meg out=out",
-            ".pnoise dec 10 1 1Meg",
-            // Values outside the range the card states.
-            ".pss fund=1Meg harms=0",
-            ".pss fund=1Meg points=8",
-            ".pss fund=1Meg harms=9 points=16",
-            ".pnoise dec 10 1 1Meg out=out maxsideband=-1",
-            ".pac lin 10 1Meg 1k input=V1 out=out",
-            // Two spellings of one quantity on one card.
-            ".pac dec 10 1k 1Meg input=V1 out=out maxsideband=2 sidebandmin=-1",
-            ".pss fund=1Meg oscnode=out autonomous=no",
-            // A drive amplitude that is not a positive number, a card that
-            // withholds the only sideband it analyses, and a noise reference
-            // that disagrees with the source the card names.
-            ".pac dec 10 1k 1Meg input=V1 out=out pacmag=0",
-            ".pac dec 10 1k 1Meg input=V1 out=out maxsideband=0 includedc=no",
-            ".pnoise dec 10 1 1Meg out=out noiseref=input",
-            ".pnoise dec 10 1 1Meg out=out input=V1 noiseref=output",
-            ".pnoise dec 10 1 1Meg out=out noiseref=amplitude",
-            // `.PXF`: keywords the card does not carry, ends of the path it
-            // cannot default, a conversion measured outside the depth it
-            // states, a probe measured against itself, a tolerance that is not
-            // a tolerance, one quantity spelled twice, and a carrier the
-            // family has no selector for.
-            ".pxf dec 10 1k 1Meg input=V1 out=out sidebands=3",
-            ".pxf dec 10 1k 1Meg out=out",
-            ".pxf dec 10 1k 1Meg input=V1",
-            ".pxf dec 10 1k 1Meg input=V1 out=out maxsideband=1 outsideband=3",
-            ".pxf dec 10 1k 1Meg input=V1 out=out maxsideband=1 inputsideband=-4",
-            ".pxf dec 10 1k 1Meg input=V1 out=V(out,out)",
-            ".pxf dec 10 1k 1Meg input=V1 out=out maxsideband=-1",
-            ".pxf dec 10 1k 1Meg input=V1 out=out reltol=0",
-            ".pxf dec 10 1k 1Meg input=V1 out=out abstol=0",
-            ".pxf dec 10 1k 1Meg input=V1 input=VLO out=out",
-            ".pxf dec 10 1k 1Meg input=V1 out=out from=tran",
-            ".pxf lin 10 1Meg 1k input=V1 out=out",
-        ] {
-            let seed = if card.starts_with(".pss") { "" } else { SEED };
-            let source = format!("{CIRCUIT}{seed}{card}\n.end\n");
-            let engine = Netlist::parse(&source);
-            assert!(
-                engine.is_err(),
-                "the engine must refuse `{card}`; this case no longer tests what it claims"
-            );
-            let studio = match Netlist::parse(&format!("{CIRCUIT}{seed}.end\n")) {
-                Ok(netlist) => parse_periodic_tasks(&netlist, &source),
-                Err(error) => panic!("the fixture circuit must parse: {error}"),
-            };
-            assert!(
-                studio.is_err(),
-                "the studio accepted `{card}`, which the engine refuses: {studio:?}"
-            );
-        }
-    }
-
-    /// A `.PAC` that names no output is a card both readers take, as Spectre's
+    /// A `.PAC` that names no output is taken, as Spectre's
     /// pac names none: the run reports every node's sidebands.
     #[test]
-    fn a_pac_without_an_output_is_a_card_both_readers_take() {
+    fn a_pac_without_an_output_reports_every_node() {
         const SOURCE: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n\
                               .pss fund=1Meg\n.pac dec 10 1k 1Meg input=V1\n.end\n";
 
@@ -1878,7 +844,7 @@ endmodule
         )
         .unwrap_or_else(|error| panic!("the engine binds the card: {error}"));
 
-        let tasks = parse_periodic_tasks(&netlist, SOURCE)
+        let tasks = periodic_tasks(&netlist)
             .unwrap_or_else(|errors| panic!("the studio reads the card: {errors:?}"));
         let config = tasks
             .iter()
@@ -1904,10 +870,12 @@ endmodule
             "periodic\nV1 in 0 SIN(0 0.001 1Meg) AC 1\nR1 in out 1k\nC1 out 0 1n\n";
         const PAC: &str = ".pac dec 10 1k 1Meg input=V1 out=out";
 
-        for (solves, expected_fundamental) in [
-            (".hb 2Meg\n", 2.0e6),
-            (".hb 2Meg\n.pss fund=1Meg\n", 1.0e6),
-            (".pss fund=1Meg\n.hb 2Meg\n", 2.0e6),
+        // Where the deck holds both solves the card names the one it is bound to, because the
+        // run would otherwise take the `.PSS`.
+        for (solves, expected_fundamental, carrier) in [
+            (".hb 2Meg\n", 2.0e6, CarrierSelector::Preceding),
+            (".hb 2Meg\n.pss fund=1Meg\n", 1.0e6, CarrierSelector::Pss),
+            (".pss fund=1Meg\n.hb 2Meg\n", 2.0e6, CarrierSelector::Hb),
         ] {
             let source = format!("{CIRCUIT}{solves}{PAC}\n.end\n");
             let netlist = Netlist::parse(&source)
@@ -1918,13 +886,13 @@ endmodule
             )
             .unwrap_or_else(|error| panic!("the engine binds the card in `{solves}`: {error}"));
 
-            let tasks = parse_periodic_tasks(&netlist, &source)
+            let tasks = periodic_tasks(&netlist)
                 .unwrap_or_else(|errors| panic!("`{solves}` must read: {errors:?}"));
             let config = tasks
                 .iter()
                 .find_map(|task| task.spec_options.pac.as_ref())
                 .unwrap_or_else(|| panic!("`{solves}` queues a .PAC configuration"));
-            assert_eq!(config.carrier, CarrierSelector::Preceding, "`{solves}`");
+            assert_eq!(config.carrier, carrier, "`{solves}`");
             assert!(
                 (config.pss_fundamental_freq - expected_fundamental).abs() < 1.0,
                 "`{solves}` must bind the periodic solve written last, got {}",
@@ -1933,113 +901,12 @@ endmodule
         }
     }
 
-    /// The reader's key set is the engine's key set, key for key.
-    ///
-    /// The two tests above prove the readers agree on whole cards. This proves
-    /// they agree on the *vocabulary*, which is the half that actually
-    /// drifted: `.PXF` accepted five of the engine's eight keys and refused
-    /// `RELTOL=`, `ABSTOL=` and `FROM=` by name. Because a manual deck is
-    /// parsed by the engine before it reaches this reader, that refusal fired
-    /// on a line the engine had already read — the card was well formed, and
-    /// the Studio would not run the deck that held it.
-    ///
-    /// Each key is authored alone, so a failure names the key rather than the
-    /// card, and then all of them together, so a key accepted only in
-    /// isolation is caught as well.
-    #[test]
-    fn the_reader_and_the_engine_accept_the_same_periodic_key_set() {
-        const CIRCUIT: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
-        const SEED: &str = ".pss fund=1Meg\n";
-        const PXF_BASE: &str = ".pxf dec 10 1k 1Meg input=V1 out=out";
-        const PAC_BASE: &str = ".pac dec 10 1k 1Meg input=V1 out=out";
-        const PNOISE_BASE: &str = ".pnoise dec 10 1 1Meg out=out";
-
-        const PXF_EVERY_KEY: &str = ".pxf dec 10 1k 1Meg input=V1 out=out inputsideband=-1 \
-             outsideband=2 maxsideband=4 reltol=1e-4 abstol=1e-14 from=pss";
-        // `MAXSIDEBAND=` is deliberately absent beside the two ends: the card
-        // refuses the two spellings together, so "every key" on `.PAC` is
-        // every key one line may carry at once.
-        const PAC_EVERY_KEY: &str = ".pac dec 10 1k 1Meg input=V1 out=out sidebandmin=-2 \
-             sidebandmax=4 reltol=1e-5 abstol=1e-15 pacmag=0.05 includedc=no from=pss";
-        const PNOISE_EVERY_KEY: &str = ".pnoise dec 10 1 1Meg out=out maxsideband=3 \
-             noiseref=output integratednoise=yes noisesummary=no from=pss";
-
-        let mut cards = vec![
-            PXF_EVERY_KEY.to_owned(),
-            PAC_EVERY_KEY.to_owned(),
-            PNOISE_EVERY_KEY.to_owned(),
-        ];
-        // One line per arm of `parse_pac_command`, `parse_pnoise_command` and
-        // `parse_pxf_command`. `INPUT=`/`OUT=` are in the bases above because
-        // no card defaults them.
-        for (base, key, value) in [
-            (PXF_BASE, "inputsideband", "-1"),
-            (PXF_BASE, "outsideband", "2"),
-            (PXF_BASE, "maxsideband", "4"),
-            (PXF_BASE, "reltol", "1e-4"),
-            (PXF_BASE, "abstol", "1e-14"),
-            (PXF_BASE, "from", "pss"),
-            (PAC_BASE, "maxsideband", "3"),
-            (PAC_BASE, "sidebandmin", "-2"),
-            (PAC_BASE, "sidebandmax", "4"),
-            (PAC_BASE, "reltol", "1e-5"),
-            (PAC_BASE, "abstol", "1e-15"),
-            (PAC_BASE, "pacmag", "0.05"),
-            (PAC_BASE, "includedc", "no"),
-            (PAC_BASE, "from", "pss"),
-            (PNOISE_BASE, "maxsideband", "3"),
-            (PNOISE_BASE, "noiseref", "output"),
-            (PNOISE_BASE, "integratednoise", "yes"),
-            (PNOISE_BASE, "noisesummary", "no"),
-            (PNOISE_BASE, "from", "pss"),
-        ] {
-            cards.push(format!("{base} {key}={value}"));
-        }
-
-        for card in &cards {
-            let source = format!("{CIRCUIT}{SEED}{card}\n.end\n");
-            let netlist = Netlist::parse(&source)
-                .unwrap_or_else(|error| panic!("the engine must accept `{card}`: {error}"));
-            parse_periodic_tasks(&netlist, &source).unwrap_or_else(|errors| {
-                panic!(
-                    "the engine accepts `{card}` and the studio does not: {}",
-                    errors.join("; ")
-                )
-            });
-        }
-
-        // Accepting a key is not carrying it. The two tolerances were the
-        // reason the key set diverged at all, so they are read back rather
-        // than merely tolerated.
-        let source = format!("{CIRCUIT}{SEED}{PXF_EVERY_KEY}\n.end\n");
-        let netlist = Netlist::parse(&source).expect("the fully keyed .PXF parses");
-        let tasks = parse_periodic_tasks(&netlist, &source).expect("the deck queues");
-        let pxf = tasks
-            .iter()
-            .find_map(|task| task.spec_options.pxf.as_ref())
-            .expect("the .PXF card is queued");
-        assert!(
-            (pxf.reltol - 1.0e-4).abs() <= 1.0e-19,
-            "reltol was {}",
-            pxf.reltol
-        );
-        assert!(
-            (pxf.abstol - 1.0e-14).abs() <= 1.0e-29,
-            "abstol was {}",
-            pxf.abstol
-        );
-        assert_eq!(pxf.input_sideband, -1);
-        assert_eq!(pxf.output_sideband, 2);
-        assert_eq!(pxf.max_sideband, 4);
-        assert_eq!(pxf.carrier, CarrierSelector::Pss);
-    }
-
     #[test]
     fn autonomous_sampled_pnoise_studio_manual_deck_retains_timing_and_input_reference() {
         let source = "sampled oscillator\nIprobe 0 osc dc 0\nR1 osc 0 1k\n.pss autonomous=yes oscnode=osc periodguess=1m\n\
             .pnoise lin 3 10 100 out=osc sampling=edge input=Iprobe inputsideband=1 maxsideband=4 integratednoise=yes\n.end\n";
         let netlist = Netlist::parse(source).unwrap();
-        let tasks = parse_periodic_tasks(&netlist, source).unwrap();
+        let tasks = periodic_tasks(&netlist).unwrap();
         let config = tasks
             .iter()
             .find_map(|task| task.spec_options.pnoise.as_ref())
@@ -2068,7 +935,7 @@ endmodule
                 _ => None,
             })
             .collect();
-        let tasks = parse_periodic_tasks(&netlist, source).unwrap();
+        let tasks = periodic_tasks(&netlist).unwrap();
         let actual: Vec<_> = tasks
             .iter()
             .filter_map(|task| {
@@ -2101,7 +968,7 @@ endmodule
 
         let source = format!("{CIRCUIT}{DECK}.end\n");
         let netlist = Netlist::parse(&source).expect("the engine reads the deck");
-        let tasks = parse_periodic_tasks(&netlist, &source).expect("and so does the studio");
+        let tasks = periodic_tasks(&netlist).expect("and so does the studio");
 
         let pac = tasks
             .iter()
@@ -2135,12 +1002,70 @@ endmodule
         let unnamed =
             format!("{CIRCUIT}.pss fund=1Meg\n.pac dec 10 1k 1Meg input=V1 out=out\n.end\n");
         let netlist = Netlist::parse(&unnamed).expect("the engine reads the unnamed deck");
-        let tasks = parse_periodic_tasks(&netlist, &unnamed).expect("and so does the studio");
+        let tasks = periodic_tasks(&netlist).expect("and so does the studio");
         let pac = tasks
             .iter()
             .find_map(|task| task.spec_options.pac.as_ref())
             .expect("the .PAC card is queued");
         assert_eq!(pac.carrier, CarrierSelector::Preceding);
         assert_eq!((pac.sideband_min, pac.sideband_max), (-5, 5));
+    }
+
+    /// A comment after a card, a space inside its braces or its parentheses and a card in a
+    /// branch the deck does not take are the engine's to read: the page queues what the engine
+    /// read, each `.PNOISE` with its own sampling.
+    #[test]
+    fn the_page_queues_the_periodic_cards_the_engine_read() {
+        let source = "periodic\n.param f0=500k\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n\
+.pss fund={f0 * 2} harms=5 ; steady state\n\
+.pac dec 5 1k 1Meg input=V1 out=V(out, in) $ across the resistor\n\
+.if (0)\n.pnoise lin 3 10 100 out=out sampling=phase samplephase=10\n.pxf dec 5 1k 1Meg input=V1 out=out\n.endif\n\
+.pnoise lin 3 10 100 out=out sampling=phase samplephase=37\n.end\n";
+        let netlist = Netlist::parse(source).unwrap();
+
+        let tasks = periodic_tasks(&netlist).unwrap();
+
+        let [pss, spectrum, pac, pnoise] = tasks.as_slice() else {
+            panic!("four tasks: {tasks:?}");
+        };
+        assert!(matches!(
+            pss.spec,
+            AnalysisSpec::Pss { fundamental_freq, .. } if fundamental_freq == 1.0e6
+        ));
+        assert!(matches!(
+            spectrum.spec,
+            AnalysisSpec::PssSpectrum { num_harmonics: 5 }
+        ));
+        let pac = pac.spec_options.pac.as_ref().unwrap();
+        assert_eq!(pac.output_node.as_deref(), Some("OUT"));
+        assert_eq!(pac.output_ref.as_deref(), Some("IN"));
+        assert!(matches!(
+            pnoise.spec_options.pnoise.as_ref().unwrap().sampling,
+            Some(rspice_core::analysis::pnoise::PeriodicNoiseSampling::Phase { phase_degrees, .. })
+                if phase_degrees == 37.0
+        ));
+    }
+
+    /// A tolerance the card states is the card's, one it does not state is that of the deck's
+    /// `.options`, and one neither states is the card's default.
+    #[test]
+    fn a_periodic_card_without_a_tolerance_takes_that_of_the_options() {
+        let source = "periodic\n.options reltol=1e-5\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n\
+.pss fund=1Meg\n.pac dec 5 1k 1Meg input=V1 out=out\n\
+.pxf dec 5 1k 1Meg input=V1 out=out reltol=1e-3 abstol=1e-9\n.end\n";
+        let netlist = Netlist::parse(source).unwrap();
+
+        let tasks = periodic_tasks(&netlist).unwrap();
+
+        let pac = tasks.iter().find_map(|task| task.spec_options.pac.as_ref());
+        let pxf = tasks.iter().find_map(|task| task.spec_options.pxf.as_ref());
+        assert_eq!(
+            pac.map(|pac| (pac.reltol, pac.abstol)),
+            Some((1.0e-5, 1.0e-12))
+        );
+        assert_eq!(
+            pxf.map(|pxf| (pxf.reltol, pxf.abstol)),
+            Some((1.0e-3, 1.0e-9))
+        );
     }
 }

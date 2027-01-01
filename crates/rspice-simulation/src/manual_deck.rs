@@ -99,18 +99,16 @@ pub fn build_manual_deck_queue_with_abort(
     };
     let parsed = Netlist::parse_with_options_and_abort(&source, options, abort)
         .map_err(|err| vec![format!("Netlist parse error: {err}")])?;
-    build_manual_deck_queue_of_parsed(&source, &parsed, runtimes)
+    build_manual_deck_queue_of_parsed(&parsed, runtimes)
 }
 
-/// [`build_manual_deck_queue_with_runtimes`] for a deck already parsed:
-/// `parsed` is the parse of `deck`, read here rather than parsed again. A
+/// [`build_manual_deck_queue_with_runtimes`] for a deck already parsed: a
 /// run's preparation queues its deck from the one parse it makes of it.
 pub fn build_manual_deck_queue_of_parsed(
-    deck: &str,
     parsed: &Netlist,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
 ) -> Result<Vec<QueuedAnalysis>, ManualDeckError> {
-    let periodic_tasks = periodic::parse_periodic_tasks(parsed, deck, runtimes)?;
+    let periodic_tasks = periodic::periodic_tasks(parsed, runtimes)?;
     queue_manual_deck_analyses(parsed, periodic_tasks).map_err(ManualDeckError::Cards)
 }
 
@@ -164,9 +162,8 @@ fn queue_manual_deck_analyses(
             ));
             continue;
         }
-        // The netlist parser owns `.PSS`, `.PAC` and `.PNOISE`, so they arrive
-        // here as parsed cards as well as in the periodic reader's queue. Only
-        // that reader can queue them: it is what binds each dependent card to
+        // `.PSS`, `.PAC`, `.PNOISE` and `.PXF` are queued by [`periodic`]
+        // alone: it is what binds each dependent card to
         // the deck's one PSS operating point and freezes its execution
         // options, and queueing them here too would run every periodic
         // analysis twice. `.ENVELOPE` is left to its refusal below — it has no

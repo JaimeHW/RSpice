@@ -140,8 +140,8 @@ impl PxfRunConfig {
                 .map(str::to_owned),
             output_sideband: self.output_sideband,
             max_sideband: self.max_sideband,
-            reltol: self.reltol,
-            abstol: self.abstol,
+            reltol: Some(self.reltol),
+            abstol: Some(self.abstol),
             // The selector the request states, in the engine's own vocabulary.
             // It records which family this run linearizes around; the entry
             // that runs below is chosen from the state actually handed over,

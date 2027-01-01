@@ -659,11 +659,11 @@ fn the_periodic_transfer_controls_reach_the_engines_own_card() {
     assert_eq!(pxf_card.output_ref.as_deref(), Some("MID"));
     assert_eq!(pxf_card.output_sideband, -2);
     assert_eq!(pxf_card.max_sideband, 3);
-    // The two keys the form deliberately does not write, at the card's own
-    // defaults. If the form ever grows controls for them, this is where the
-    // omission stops being silent.
-    assert_eq!(pxf_card.reltol, 1.0e-3);
-    assert_eq!(pxf_card.abstol, 1.0e-12);
+    // The two keys the form deliberately does not write, so the run solves
+    // to the deck's `.options`. If the form ever grows controls for them,
+    // this is where the omission stops being silent.
+    assert_eq!(pxf_card.reltol, None);
+    assert_eq!(pxf_card.abstol, None);
     assert_eq!(pxf_card.source, PeriodicSourceSelector::Preceding);
 
     // The same deck through the Studio's own reader, which is the route a
@@ -678,7 +678,7 @@ fn the_periodic_transfer_controls_reach_the_engines_own_card() {
     assert_eq!(pxf_run.output_sideband, -2);
     assert_eq!(pxf_run.max_sideband, 3);
     assert_eq!(pxf_run.points_per_unit, 7);
-    assert_eq!(pxf_run.output_ref.as_deref(), Some("mid"));
+    assert_eq!(pxf_run.output_ref.as_deref(), Some("MID"));
 }
 
 /// A periodic small-signal card names the carrier it linearizes around, and
