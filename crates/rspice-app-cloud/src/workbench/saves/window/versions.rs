@@ -492,14 +492,17 @@ fn draw_table<'a>(
     let top_down = egui::Layout::top_down(egui::Align::Min);
     let response = (ui.allocate_ui_with_layout(size, top_down, |ui| {
         ui.set_min_size(size);
-        DataTable::new("rspice.versions", &columns, keys.len())
+        let mut list = DataTable::new("rspice.versions", &columns, keys.len())
             .state(table)
             .keys(keys)
             .standard_rows()
             .edge_inset(DIALOG_BODY_INSET)
-            .ends_on_rule()
-            .max_height(height)
-            .show(ui, |index| cells(facts, row(index)))
+            .max_height(height);
+        // Beside a taller preview, nothing that draws a rule follows.
+        if height >= room {
+            list = list.ends_on_rule();
+        }
+        list.show(ui, |index| cells(facts, row(index)))
     }))
     .inner;
     response.delete

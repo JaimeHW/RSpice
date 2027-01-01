@@ -444,16 +444,19 @@ fn draw_table(
     let response = (ui.allocate_ui_with_layout(size, top_down, |ui| {
         // The window keeps its height while the search hides rows.
         ui.set_min_size(size);
-        DataTable::new("rspice.open-from-cloud", &columns, cells.len())
+        let mut list = DataTable::new("rspice.open-from-cloud", &columns, cells.len())
             .state(table)
             .keys(keys)
             .standard_rows()
             .edge_inset(DIALOG_BODY_INSET)
-            .ends_on_rule()
             .max_height(height)
             .editing(editor)
-            .edits_as_read()
-            .show(ui, |row| cells[row].clone())
+            .edits_as_read();
+        // Beside a taller preview, nothing that draws a rule follows.
+        if height >= room {
+            list = list.ends_on_rule();
+        }
+        list.show(ui, |row| cells[row].clone())
     }))
     .inner;
     if !is_any_found {
