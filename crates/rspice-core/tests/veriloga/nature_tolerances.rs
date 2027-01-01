@@ -211,3 +211,44 @@ fn mixed_tiny_current_root_honors_leaf_discipline() {
         }
     }
 }
+
+/// Xyce chooses its steps without reading the tolerances a model declares, so
+/// in its policy a resistor written in Verilog-A takes a built-in one's steps.
+#[test]
+fn xyce_steps_ignore_the_tolerances_a_model_declares() {
+    let fixture = Fixture::new("xyce_steps");
+    let source = fixture.write(
+        "res.va",
+        r#"
+discipline stated;
+  potential Voltage;
+  flow Current;
+  potential.abstol = 1e-6;
+  flow.abstol = 1e-12;
+enddiscipline
+module vares(p,n); inout p,n; stated p,n; analog I(p,n)<+V(p,n)/1e3; endmodule
+"#,
+    );
+    let source = source.to_string_lossy().replace('\\', "/");
+    let times = |first: &str| {
+        let net = Netlist::parse(&format!(
+            "* ladder\nV1 in 0 SIN(0 10 1k)\n{first}\nC1 a 0 0.47u\nR2 a b 3.3k\nC2 b 0 10n\n\
+             R3 b c 5.6k\nC3 c 0 1n\n.va \"{source}\" vares\n.tran 2n 2m\n.end\n"
+        ))
+        .unwrap();
+        let engine = Engine::new(SimulationConfig {
+            numerical_policy: Some(NumericalPolicy::XYCE),
+            ..Default::default()
+        });
+        engine.run_tran(&net, 2e-3, 1e-4).unwrap().time
+    };
+    let (built_in, declared) = (times("R1 in a 1k"), times("X1 in a vares"));
+    assert!(built_in.len() > 50, "{} points", built_in.len());
+    assert_eq!(declared.len(), built_in.len());
+    for (declared, built_in) in declared.iter().zip(&built_in) {
+        assert!(
+            (declared - built_in).abs() <= 1e-9 * 2e-3,
+            "{declared:e} against {built_in:e}"
+        );
+    }
+}

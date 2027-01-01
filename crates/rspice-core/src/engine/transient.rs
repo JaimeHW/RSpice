@@ -6852,7 +6852,10 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
-        if !circuit.nature_tolerances.is_empty() {
+        // Xyce accepts a step on its weighted average over the whole system and
+        // reads no tolerance a model declares. Testing each declared node by
+        // its own error would take other steps than Xyce's.
+        if numerical.timestep != TimestepPolicy::Xyce && !circuit.nature_tolerances.is_empty() {
             let mut limits: Vec<_> = circuit
                 .nature_tolerances
                 .iter()
