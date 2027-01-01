@@ -325,12 +325,7 @@ fn known_after(model: &Model, run: &crate::state::SimulationRun) -> Option<(usiz
     if setup.mode != RunMode::MonteCarlo || !setup.monte_carlo.stop_when_known {
         return None;
     }
-    let ran = run
-        .analyses
-        .iter()
-        .filter_map(|analysis| Some(analysis.provenance()?.pvt_point()?.trial()?.number))
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
+    let ran = super::run_trials::run_trials(&model.simulation.retained.runs, run).ran;
     let trials = setup.monte_carlo.trials;
     (ran > 0 && ran < trials as usize).then_some((ran, trials))
 }

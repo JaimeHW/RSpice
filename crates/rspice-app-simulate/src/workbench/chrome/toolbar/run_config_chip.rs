@@ -521,22 +521,18 @@ fn resumes_at(model: &Model, setup: &MonteCarloSetup) -> Option<u64> {
     if !setup.retain_trials {
         return None;
     }
-    let run = model.simulation.retained.runs.iter().find(|run| {
+    let runs = &model.simulation.retained.runs;
+    let run = runs.iter().find(|run| {
         run.facts
             .as_ref()
             .and_then(|facts| facts.monte_carlo.as_ref())
             .is_some_and(|kept| setup.draws(kept))
     })?;
-    let kept = run
-        .analyses
-        .iter()
-        .filter(|analysis| analysis.error_message.is_none())
-        .filter_map(|analysis| Some(analysis.provenance()?.pvt_point()?.trial()?.number))
-        .collect::<std::collections::BTreeSet<_>>();
     let first = u64::from(setup.first_trial);
-    (first..first + u64::from(setup.trials))
-        .find(|trial| !kept.contains(trial))
-        .filter(|at| *at > first)
+    let at = crate::workbench::simulate::run_trials::run_trials(runs, run).first_unsolved(first);
+    (first + 1..first + u64::from(setup.trials))
+        .contains(&at)
+        .then_some(at)
 }
 
 /// The chip's second line while nothing goes, whether it says why Run will

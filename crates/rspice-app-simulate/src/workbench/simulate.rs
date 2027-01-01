@@ -6,6 +6,7 @@ pub mod commands;
 mod docks;
 pub mod enabled_tests;
 pub mod run_host;
+pub(in crate::workbench) mod run_trials;
 #[cfg(test)]
 pub(crate) mod test_host;
 pub mod toolbar;
