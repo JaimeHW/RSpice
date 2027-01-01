@@ -200,7 +200,10 @@ mod tests {
             .expect("runtime");
         runtime.block_on(async {
             let tls = Arc::new(rustls::ClientConfig::with_platform_verifier().expect("trust"));
-            let proxies = Matcher::builder().https(proxy).build();
+            let proxies = Matcher::builder()
+                .https(proxy)
+                .build_strict()
+                .expect("proxy address");
             let mut way = reach("https://api.rspice.app", &proxies, &tls)
                 .await
                 .expect("tunnel");
