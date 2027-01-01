@@ -22,8 +22,9 @@ use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Button, MenuRow, Problem, SegmentedWidth, menu_button, paint_problem_mark, segmented,
-    segmented_natural_width, select, select_named_with_details, select_value_width, select_width,
+    Button, MenuRow, MenuRowReason, Problem, SegmentedWidth, menu_button, paint_problem_mark,
+    segmented, segmented_natural_width, select, select_named_with_details, select_value_width,
+    select_width,
 };
 use crate::workbench::design_system::elide_text;
 
@@ -875,8 +876,7 @@ pub(super) fn action_menu(
 ) -> Option<usize> {
     let height = OVERFLOW_ROW_H;
     let mut taken = None;
-    // Over the page it opens from, so a greyed row says why under the
-    // pointer.
+    // Over the page it opens from.
     crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
@@ -916,7 +916,7 @@ fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 }
 
 /// One folded action in the More menu: a check when it is latched on, its
-/// label, faint and with its reason on hover when it cannot be taken.
+/// label, faint and with its reason beside the menu when it cannot be taken.
 fn overflow_row(ui: &mut Ui, action: &ToolbarAction<'_>, height: f32) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
@@ -968,7 +968,7 @@ fn overflow_row(ui: &mut Ui, action: &ToolbarAction<'_>, height: f32) -> egui::R
     );
     theme::paint_focus_ring(ui, &response, rect);
     match action.disabled_reason {
-        Some(reason) => response.on_disabled_hover_text(reason),
+        Some(reason) => response.menu_row_reason(reason),
         None => response,
     }
 }
