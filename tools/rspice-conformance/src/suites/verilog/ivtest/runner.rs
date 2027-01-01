@@ -882,6 +882,19 @@ mod tests {
         assert!(ce.compile_only);
         assert!(!ce.specify);
         assert_eq!(ce.delay_select, None);
+
+        // The later of the two flags wins, as on Icarus's command line.
+        let (off, on) = ("-gno-icarus-misc", "-gicarus-misc");
+        for (args, no_icarus_misc) in [
+            (&[][..], false),
+            (&[off][..], true),
+            (&[off, on][..], false),
+            (&[on, off][..], true),
+        ] {
+            let test = candidate("normal", args, Check::PassedLine { strict: false });
+            let spec = CaseSpec::for_candidate(root, &test, Schedule::Source);
+            assert_eq!(spec.no_icarus_misc, no_icarus_misc, "{args:?}");
+        }
     }
 
     #[test]
@@ -1063,6 +1076,7 @@ mod tests {
             source: PathBuf::from("absent.v"),
             top_module: None,
             plusargs: Vec::new(),
+            no_icarus_misc: false,
             ams: false,
             systemverilog: false,
             specify: false,
