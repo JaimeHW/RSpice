@@ -1331,11 +1331,12 @@ fn ten_trial_rows(sheet: &Sheet) -> (usize, usize) {
     (at("gain"), at("idd"))
 }
 
-/// The yield after each trial in drawn order, with its Clopper-Pearson
-/// interval: (0.025)^(1/k) under k passing trials of k, and
-/// scipy's `beta.ppf` bounds for 2 of 3 and 8 of 10.
+/// The yield after each trial in drawn order, with the Wilson score
+/// interval: k / (k + z²) under k passing trials of k, and its closed form
+/// for 2 of 3. At 95 % it ends on the interval the specification's row
+/// states, and both are written by one rounding.
 #[test]
-fn the_yield_trend_counts_trials_in_drawn_order_with_clopper_pearson() {
+fn the_yield_trend_ends_on_the_interval_the_row_states() {
     let harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
     let sheet = sheet(&harness);
     let (gain, _) = ten_trial_rows(sheet);
@@ -1344,15 +1345,23 @@ fn the_yield_trend_counts_trials_in_drawn_order_with_clopper_pearson() {
     let trend = explore::yield_trend(&shown, 95.0);
     assert_eq!(trend.len(), 10);
     let band = |at: usize| trend[at].band.expect("an interval");
-    assert!(near(trend[0].value, 100.0) && near(band(0).0, 2.5));
-    assert!(near(band(1).0, 100.0 * 0.025_f64.sqrt()));
+    let z_squared = 3.841_458_820_694_125_4;
+    assert!(near(trend[0].value, 100.0) && near(band(0).0, 100.0 / (1.0 + z_squared)));
+    assert!(near(band(1).0, 200.0 / (2.0 + z_squared)));
     assert!(near(trend[2].value, 200.0 / 3.0), "trial 3 fails");
-    assert!(near(band(2).0, 9.429_932_405_024_609));
-    assert!(near(band(2).1, 99.159_624_134_038_74));
+    assert!(near(band(2).0, 20.765_960_080_204_77));
+    assert!(near(band(2).1, 93.850_805_527_960_38));
     assert_eq!(trend[9].trials, 10);
     assert!(near(trend[9].value, 80.0));
-    assert!(near(band(9).0, 44.390_453_769_235_85));
-    assert!(near(band(9).1, 97.478_927_367_316_66));
+    let stated = sheet.rows[gain]
+        .statistics
+        .as_ref()
+        .and_then(|statistics| statistics.yield_count)
+        .and_then(|count| count.interval);
+    assert_eq!(trend[9].band, stated);
+
+    assert_eq!(super::interval_ends((95.683, 99.489)), ["95.7", "99.5"]);
+    assert_eq!(super::interval_ends((80.14, 97.42)), ["80", "97"]);
 }
 
 /// The yield is known from the first trial after which it has stayed known

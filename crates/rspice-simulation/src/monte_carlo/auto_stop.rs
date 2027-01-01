@@ -20,9 +20,10 @@
 //! than its confidence allows. The trials must be independent, as random
 //! sampling draws them.
 //!
-//! [`clopper_pearson`] is the interval shown beside a yield: exact for the
-//! trials a run holds. It lies clear of the target wherever the yield is
-//! known, and may do so earlier.
+//! The interval shown beside a yield is the Wilson score interval of the
+//! trials a run holds ([`rspice_results::population::wilson_interval_at`]).
+//! It lies clear of the target wherever the yield is known, and may do so
+//! earlier.
 //!
 //! The rule reads the trials in their own order, from the first, and only
 //! a run of finished trials with no gap: trials that finish early on
@@ -36,28 +37,6 @@ use std::collections::BTreeMap;
 pub enum YieldKnown {
     Above,
     Below,
-}
-
-/// The Clopper-Pearson interval on a pass fraction: `passing` of `total`
-/// trials, at a two-sided `confidence_pct`. `None` with no trials.
-#[must_use]
-pub fn clopper_pearson(passing: u64, total: u64, confidence_pct: f64) -> Option<(f64, f64)> {
-    if total == 0 || passing > total || !(0.0..100.0).contains(&confidence_pct) {
-        return None;
-    }
-    let alpha = 1.0 - confidence_pct / 100.0;
-    let (x, n) = (passing as f64, total as f64);
-    let lower = if passing == 0 {
-        0.0
-    } else {
-        inverse_beta(alpha / 2.0, x, n - x + 1.0)
-    };
-    let upper = if passing == total {
-        1.0
-    } else {
-        inverse_beta(1.0 - alpha / 2.0, x + 1.0, n - x)
-    };
-    Some((lower, upper))
 }
 
 /// Whether the yield `passing` of `total` is known against `target` (a
@@ -213,24 +192,6 @@ pub fn stopping_trial(
     None
 }
 
-/// The `p` quantile of the Beta(`a`, `b`) distribution, by bisection on the
-/// regularized incomplete beta function.
-fn inverse_beta(p: f64, a: f64, b: f64) -> f64 {
-    let (mut low, mut high) = (0.0_f64, 1.0_f64);
-    for _ in 0..200 {
-        let middle = 0.5 * (low + high);
-        if regularized_beta(middle, a, b) < p {
-            low = middle;
-        } else {
-            high = middle;
-        }
-        if high - low < 1e-15 {
-            break;
-        }
-    }
-    0.5 * (low + high)
-}
-
 /// I_x(a, b) by its continued fraction (Numerical Recipes 6.4), using the
 /// symmetry I_x(a, b) = 1 - I_{1-x}(b, a) where the fraction converges
 /// slowly.
@@ -322,25 +283,6 @@ fn ln_gamma(x: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn monte_carlo_clopper_pearson_matches_its_closed_forms() {
-        // All pass or none: (alpha/2)^(1/n) closes the open end.
-        let (lower, upper) = clopper_pearson(10, 10, 95.0).unwrap();
-        assert!((lower - 0.025_f64.powf(0.1)).abs() < 1e-9, "{lower}");
-        assert_eq!(upper, 1.0);
-        let (lower, upper) = clopper_pearson(0, 10, 95.0).unwrap();
-        assert_eq!(lower, 0.0);
-        assert!(
-            (upper - (1.0 - 0.025_f64.powf(0.1))).abs() < 1e-9,
-            "{upper}"
-        );
-        // 5 of 10 at 95 %: the textbook (0.1871, 0.8129).
-        let (lower, upper) = clopper_pearson(5, 10, 95.0).unwrap();
-        assert!((lower - 0.187_086).abs() < 1e-5, "{lower}");
-        assert!((upper - 0.812_914).abs() < 1e-5, "{upper}");
-        assert!(clopper_pearson(0, 0, 95.0).is_none());
-    }
-
     /// The chance that a run whose yield stands exactly on `target` states
     /// a side within `trials` trials: above, and below. Every run is counted
     /// by its binomial probability, none is drawn.
@@ -430,9 +372,10 @@ mod tests {
             .collect();
         for confidence in [90.0, 95.0, 99.0] {
             let stop = stopping_trial(&verdicts, 0.8, confidence).expect("the yield is known");
-            let passing = (0..stop).filter(|trial| pass(*trial)).count() as u64;
-            let (lower, _) = clopper_pearson(passing, stop as u64, confidence).unwrap();
-            assert!(lower > 0.8, "stopped at {stop} with {lower}");
+            let passing = (0..stop).filter(|trial| pass(*trial)).count();
+            let (lower, _) =
+                rspice_results::population::wilson_interval_at(passing, stop, confidence).unwrap();
+            assert!(lower > 80.0, "stopped at {stop} with {lower}");
             for earlier in 1..stop {
                 let passing = (0..earlier).filter(|trial| pass(*trial)).count() as u64;
                 assert_eq!(

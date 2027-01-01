@@ -102,24 +102,17 @@ fn identical_cell(said: &str) -> Cell {
 /// A Wilson interval as its column states it: `80–97 %`, whole percent
 /// across a wide one.
 fn interval_cell(count: Option<YieldCount>) -> Cell {
-    let Some((low, high)) = count.and_then(|count| count.interval) else {
+    let Some(interval) = count.and_then(|count| count.interval) else {
         return Cell::empty();
     };
-    let whole = high - low >= 5.0;
-    let figure = |value: f64| {
-        if whole {
-            format!("{value:.0}")
-        } else {
-            format!("{value:.1}")
-        }
-    };
+    let [low, high] = interval_ends(interval);
     Cell::runs(vec![
-        TextRun::Value(figure(low)),
+        TextRun::Value(low),
         TextRun::Muted("\u{2013}".to_owned()),
-        TextRun::Value(figure(high)),
+        TextRun::Value(high),
         TextRun::Muted(" %".to_owned()),
     ])
-    .sort_by(SortKey::Number(low))
+    .sort_by(SortKey::Number(interval.0))
 }
 
 /// A count of trials, in the failing tone when there are any.

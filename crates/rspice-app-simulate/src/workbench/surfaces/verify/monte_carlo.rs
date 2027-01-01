@@ -173,24 +173,23 @@ pub(crate) fn yields_below_gate<'s>(
         .collect()
 }
 
-/// A percentage to the places a reader needs: tenths, or whole percent
-/// across a wide interval.
-fn percent(value: f64, whole: bool) -> String {
-    if whole {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.1}")
-    }
+/// The two ends of a yield's interval, in percent, as every line of the page
+/// states them: to the tenth, or to whole percent across a wide interval.
+fn interval_ends((low, high): (f64, f64)) -> [String; 2] {
+    let whole = high - low >= 5.0;
+    [low, high].map(|end| {
+        if whole {
+            format!("{end:.0}")
+        } else {
+            format!("{end:.1}")
+        }
+    })
 }
 
 /// A Wilson interval as the summary and a hint state it.
-pub(super) fn interval_text((low, high): (f64, f64)) -> String {
-    let whole = high - low >= 5.0;
-    format!(
-        "95 % CI {}\u{2013}{} %",
-        percent(low, whole),
-        percent(high, whole)
-    )
+pub(super) fn interval_text(interval: (f64, f64)) -> String {
+    let [low, high] = interval_ends(interval);
+    format!("95 % CI {low}\u{2013}{high} %")
 }
 
 /// The yield the gate asks of every specification, as the summary names
@@ -266,15 +265,11 @@ pub(super) fn monte_carlo_summary(
                 count.push(words(")"));
                 count
             };
-            let interval = joint.interval.map_or_else(Vec::new, |(low, high)| {
-                let whole = high - low >= 5.0;
+            let interval = joint.interval.map_or_else(Vec::new, |interval| {
+                let [low, high] = interval_ends(interval);
                 vec![
                     words(" \u{00b7} 95 % CI "),
-                    figure(format!(
-                        "{}\u{2013}{} %",
-                        percent(low, whole),
-                        percent(high, whole)
-                    )),
+                    figure(format!("{low}\u{2013}{high} %")),
                 ]
             });
             (

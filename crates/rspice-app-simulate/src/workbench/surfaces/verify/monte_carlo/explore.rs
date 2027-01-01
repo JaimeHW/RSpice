@@ -3,9 +3,10 @@
 //! specifications move with it, the trials a histogram bar holds, and where
 //! a chosen trial stands among them.
 
+use rspice_results::population::wilson_interval_at;
 use rspice_results::population_statistics::{chi_square_quantile, correlation, student_t_quantile};
 use rspice_results::verification::Sheet;
-use rspice_simulation::monte_carlo::auto_stop::{YieldKnown, clopper_pearson, yield_known};
+use rspice_simulation::monte_carlo::auto_stop::{YieldKnown, yield_known};
 
 use super::Population;
 use super::model::{Campaign, Digest, TrialKey};
@@ -67,18 +68,18 @@ fn passing_counts(shown: &Population<'_>) -> Vec<u64> {
 }
 
 /// The yield, in percent, after `trials` trials of which `passing` pass,
-/// with its Clopper-Pearson interval at `confidence_pct`.
+/// with its interval at `confidence_pct`: the one every yield of the page
+/// carries, so the trend ends on the figures beside it.
 fn yield_point(trials: usize, passing: u64, confidence_pct: f64) -> TrendPoint {
     TrendPoint {
         trials,
         value: 100.0 * passing as f64 / trials as f64,
-        band: clopper_pearson(passing, trials as u64, confidence_pct)
-            .map(|(low, high)| (100.0 * low, 100.0 * high)),
+        band: wilson_interval_at(passing as usize, trials, confidence_pct),
     }
 }
 
 /// The yield, in percent, as the trials add up in the order they were
-/// drawn, with its Clopper-Pearson interval at `confidence_pct`.
+/// drawn, with its interval at `confidence_pct`.
 pub(crate) fn yield_trend(shown: &Population<'_>, confidence_pct: f64) -> Vec<TrendPoint> {
     let passing = passing_counts(shown);
     let drawn = trend_counts(passing.len() - 1);

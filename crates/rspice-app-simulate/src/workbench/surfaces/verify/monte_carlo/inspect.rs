@@ -920,7 +920,12 @@ fn against_trial_count(
             };
             match last.band {
                 Some((low, high)) => {
-                    let (low, high) = range_words(low, high, shown_unit);
+                    let (low, high) = if trend == MonteCarloTrend::Yield {
+                        let [low, high] = interval_ends((low, high));
+                        (low, format!("{high}\u{a0}%"))
+                    } else {
+                        range_words(low, high, shown_unit)
+                    };
                     format!(
                         "After {} trials the {what} lies between {low} and {high} at {level} \
                          confidence.",

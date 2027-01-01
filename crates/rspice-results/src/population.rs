@@ -646,22 +646,28 @@ pub fn box_statistics(sorted: &[f64], whiskers: Whiskers) -> Option<BoxStatistic
     })
 }
 
-/// The Wilson score interval for a proportion, at 95 %.
+/// The Wilson score interval for a proportion, at 95 %, in percent.
+pub fn wilson_interval(passing: usize, total: usize) -> Option<(f64, f64)> {
+    wilson_interval_at(passing, total, 95.0)
+}
+
+/// The Wilson score interval for a proportion, at a two-sided
+/// `confidence_pct`, in percent.
 ///
 /// Not the normal approximation: a yield of 100 % over a thousand trials has
 /// a zero-width normal interval, which reads as certainty the sample cannot
 /// support. Wilson keeps a bound there, which is the whole reason a yield
 /// figure carries an interval at all.
-pub fn wilson_interval(passing: usize, total: usize) -> Option<(f64, f64)> {
-    if total == 0 {
+pub fn wilson_interval_at(passing: usize, total: usize, confidence_pct: f64) -> Option<(f64, f64)> {
+    if total == 0 || passing > total {
         return None;
     }
-    const Z: f64 = 1.959_963_984_540_054;
+    let z = crate::population_statistics::normal_quantile(0.5 + confidence_pct / 200.0)?;
     let n = total as f64;
     let p = passing as f64 / n;
-    let denominator = 1.0 + Z * Z / n;
-    let centre = (p + Z * Z / (2.0 * n)) / denominator;
-    let spread = Z * ((p * (1.0 - p) / n) + Z * Z / (4.0 * n * n)).sqrt() / denominator;
+    let denominator = 1.0 + z * z / n;
+    let centre = (p + z * z / (2.0 * n)) / denominator;
+    let spread = z * ((p * (1.0 - p) / n) + z * z / (4.0 * n * n)).sqrt() / denominator;
     // With no trial passing the centre and the spread are one figure, and
     // with every trial passing they add to 1: the interval ends exactly
     // there, which their rounding would miss.
