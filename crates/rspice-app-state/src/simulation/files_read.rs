@@ -13,7 +13,7 @@ use rspice_model_library::ModelSourceAuthority;
 use rspice_project::library_folder::{FolderRead, read_library_folder};
 use rspice_project::{LeftOut, LibraryReference, ProjectFile};
 use rspice_simulation::netlist_preparation::{
-    FileKind, IncludeSearchChain, files_in_calls, files_read,
+    FileKind, IncludeSearchChain, LookedFor, files_in_calls, files_read, rename_files,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
@@ -61,7 +61,7 @@ pub fn files_beside(project: &ProjectFile, project_file: &Path, folders: &OwnFol
         held.netlists |= named.iter().any(|(file, _)| is_elsewhere(file));
         files.extend(named.into_iter().map(|(file, _)| file));
         match names {
-            Names::ModelFile { library, files } => {
+            Names::ModelFile { library, files, .. } => {
                 if files.iter().any(|file| is_elsewhere(file)) {
                     held.model_files.push(library);
                 }
@@ -179,13 +179,20 @@ impl<'a> Reads<'a> {
         let mut all = Vec::new();
         if let Some(context) = &project.execution_context {
             for library in &context.model_libraries {
-                if library.source_authority == ModelSourceAuthority::External {
-                    let pins = library.source_closure.iter().map(|pin| &pin.path);
-                    all.push(Names::ModelFile {
-                        library: library.name.clone(),
-                        files: library.root_path.iter().chain(pins).cloned().collect(),
-                    });
-                }
+                let pins = library.source_closure.iter().map(|pin| &pin.path);
+                let files = library.root_path.iter().chain(pins).cloned();
+                let texts = library.source_contents.iter();
+                all.push(Names::ModelFile {
+                    library: library.name.clone(),
+                    files: match library.source_authority {
+                        ModelSourceAuthority::External => files.collect(),
+                        _ => Vec::new(),
+                    },
+                    texts: texts
+                        .filter(|content| content.bytes.read().is_ok())
+                        .map(|content| (content.path.clone(), content.bytes.text().clone()))
+                        .collect(),
+                });
             }
             let setup = &context.simulation_plan;
             let plans = (setup.analysis_plan.iter())
@@ -258,7 +265,17 @@ impl<'a> Reads<'a> {
     pub fn files(&self, names: &Names) -> Vec<(PathBuf, FileKind)> {
         let data = |file: PathBuf| (file, FileKind::Data);
         match names {
-            Names::ModelFile { files, .. } => files.iter().cloned().map(data).collect(),
+            Names::ModelFile { files, texts, .. } => {
+                let mut read = files.clone();
+                for (file, text) in texts {
+                    let file = (!files.is_empty()).then_some(file.as_path());
+                    rename_files(text, FileKind::Netlist, |name, looked_for| {
+                        read.extend(self.data_of_model_file(file, name, looked_for));
+                        None
+                    });
+                }
+                read.into_iter().map(data).collect()
+            }
             Names::Bias { file, .. } | Names::Stimulus { file, .. } => {
                 self.beside(file).into_iter().map(data).collect()
             }
@@ -309,6 +326,22 @@ impl<'a> Reads<'a> {
                 None => vec![data(folder.clone())],
             },
         }
+    }
+
+    /// The data that a text of a model file names as `name`, if it is there. A
+    /// run looks for it in the folder of the project only. What is not there
+    /// but beside the linked file `file` is meant all the same.
+    pub fn data_of_model_file(
+        &self,
+        file: Option<&Path>,
+        name: &str,
+        looked_for: LookedFor,
+    ) -> Option<PathBuf> {
+        if looked_for == LookedFor::AsInclude {
+            return None;
+        }
+        let beside_it = (file.and_then(Path::parent)).map(|folder| folder.join(name.trim()));
+        (self.beside(name).into_iter().chain(beside_it)).find(|file| file.is_file())
     }
 
     /// The file that a sheet or a form names as `name`.

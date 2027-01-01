@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rspice_design::deck::{TextEncoding, plain_path};
 use rspice_design::parameters::set_parameter_value;
@@ -12,7 +13,7 @@ use rspice_design::schematic::owned::FileText;
 use rspice_project::ProjectFile;
 use rspice_simulation::netlist_preparation::{FileKind, LookedFor, rename_files};
 
-use super::files_named::{ChangedFile, CopiedFiles, Names, WrittenFiles};
+use super::files_named::{ChangedFile, ChangedText, CopiedFiles, Names, WrittenFiles};
 use super::files_read::{OwnFolders, Reads, file_in_params, path_in_folder};
 use crate::state::workspace::same_text;
 
@@ -39,22 +40,22 @@ pub fn copy_files(
     let mut copied = CopiedFiles::default();
     let before = reads.names(project, folders);
     for names in &before {
-        let itself = match names {
-            Names::ModelFile { library, .. } => Some((&mut copied.model_files, library)),
-            Names::Library { name, .. } => Some((&mut copied.libraries, name)),
-            _ => None,
+        let mut itself = match names {
+            Names::ModelFile { files, .. } => files.clone(),
+            Names::Library { .. } => {
+                let files = reads.files(names).into_iter();
+                files.map(|(file, _)| file).collect()
+            }
+            _ => Vec::new(),
         };
-        let Some((kept, name)) = itself else {
-            copies.look_at(names);
-            continue;
-        };
-        let files = reads.files(names).into_iter().map(|(file, _)| file);
-        let elsewhere: Vec<_> = files.filter(|file| copies.is_elsewhere(file)).collect();
-        if !elsewhere.is_empty() {
-            kept.push(name.clone());
-            copied
-                .names
-                .extend(elsewhere.iter().map(|file| name_of(file)));
+        itself.retain(|file| copies.is_elsewhere(file));
+        copied.names.extend(itself.iter().map(|file| name_of(file)));
+        match names {
+            Names::Library { name, .. } if !itself.is_empty() => {
+                copied.libraries.push(name.clone());
+            }
+            Names::Library { .. } => {}
+            _ => copies.look_at(names),
         }
     }
     let elsewhere = copies.files.iter().filter(|file| file.elsewhere);
@@ -67,6 +68,19 @@ pub fn copy_files(
     copied.names.sort();
     copied.names.dedup();
     copies.find_names()?;
+    for names in &before {
+        if let Names::ModelFile {
+            library,
+            files,
+            texts,
+        } = names
+        {
+            let texts = copies.changed_texts(library, files, texts)?;
+            if !texts.is_empty() || files.iter().any(|file| copies.is_elsewhere(file)) {
+                copied.model_files.push((library.clone(), texts));
+            }
+        }
+    }
     let after = before
         .iter()
         .map(|names| copies.changed(names))
@@ -158,7 +172,12 @@ impl Copies<'_> {
     /// Take up the files that `names` names.
     fn look_at(&mut self, names: &Names) {
         let mut deck = self.project();
-        for (path, kind) in self.reads.files(names) {
+        let model_file: &[PathBuf] = match names {
+            Names::ModelFile { files, .. } => files,
+            _ => &[],
+        };
+        // The model file itself comes before its data, and is not copied.
+        for (path, kind) in (self.reads.files(names).into_iter()).skip(model_file.len()) {
             let Some(place) = path.canonicalize().ok().filter(|place| place.is_file()) else {
                 continue;
             };
@@ -166,13 +185,18 @@ impl Copies<'_> {
                 Some(index) => *index,
                 None => {
                     let way = self.way_to(&path);
+                    // A model file keeps the name that it has for its data.
+                    let named = (model_file.iter())
+                        .filter_map(|file| path_in_folder(file.parent()?, &path))
+                        .filter(|name| (self.may_be_named)(name))
+                        .min_by_key(String::len);
                     self.by_place.insert(place, self.files.len());
                     self.files.push(File {
                         kind: FileKind::Data,
                         text: None,
                         deck: deck.clone(),
                         elsewhere: way.is_none(),
-                        name: way.unwrap_or_else(|| self.first_name(&path)),
+                        name: (way.or(named)).unwrap_or_else(|| self.first_name(&path)),
                         there: false,
                         path,
                     });
@@ -432,6 +456,44 @@ impl Copies<'_> {
         })
     }
 
+    /// The texts of a model file that name copies in another way than now.
+    fn changed_texts(
+        &self,
+        library: &str,
+        files: &[PathBuf],
+        texts: &[(PathBuf, Arc<str>)],
+    ) -> Result<Vec<ChangedText>, String> {
+        let mut changed = Vec::new();
+        let mut held = None;
+        for (path, text) in texts {
+            let linked = (!files.is_empty()).then_some(path.as_path());
+            let after = rename_files(text, FileKind::Netlist, |name, looked_for| {
+                let data = self.reads.data_of_model_file(linked, name, looked_for)?;
+                let index = self.at(&data).filter(|at| self.files[*at].elsewhere)?;
+                if linked.is_none() {
+                    held = Some(index);
+                }
+                Some(self.files[index].name.clone())
+            });
+            if after != **text {
+                changed.push(ChangedText {
+                    path: path.clone(),
+                    before: text.clone(),
+                    after,
+                });
+            }
+        }
+        match held {
+            // What the project holds already has a history of its own.
+            Some(index) => {
+                let why = "which names it in another folder";
+                let why = format!("the project holds the model file “{library}”, {why}");
+                Err(self.cannot(index, &why))
+            }
+            None => Ok(changed),
+        }
+    }
+
     fn changed_source(&self, source: &ProjectSourceBundle) -> Result<Option<Names>, String> {
         let project = self.project();
         let texts = std::iter::once((source.root().file_name(), source.root().content()))
@@ -502,6 +564,7 @@ impl Copies<'_> {
                 written.changed.push(change);
             } else if !file.there {
                 let to = self.reads.folder.join(&file.name);
+                std::fs::create_dir_all(to.parent().unwrap_or(&to)).map_err(cannot)?;
                 let mut copy = (std::fs::OpenOptions::new().write(true).create_new(true))
                     .open(&to)
                     .map_err(cannot)?;

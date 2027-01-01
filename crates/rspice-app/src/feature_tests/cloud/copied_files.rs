@@ -2,7 +2,7 @@
 //! once the person wants it, and nothing of them does before.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -256,22 +256,7 @@ fn everything_from_other_folders_goes_along_as_copies() {
     computer.save();
     assert_eq!(read_by(&computer.file()).files, copies.files);
 
-    std::fs::remove_dir_all(computer.root.join("away")).expect("the originals go");
-    std::fs::remove_dir_all(computer.root.join("project")).expect("the project goes");
-    let other = computer.root.join("other");
-    let mut app = RSpiceApp::test_instance();
-    sign_in(&mut app, &computer.cloud, &other);
-    let project = computer.id();
-    computer.replay = session(app);
-    read_projects(&mut computer.replay);
-    computer.ask(Ask::Open {
-        project,
-        folder: Some(other.clone()),
-    });
-    computer.until("it is open", |computer| {
-        canonical_native_path(&computer.replay.app.state.platform).is_some()
-    });
-    let file = canonical_native_path(&computer.replay.app.state.platform).expect("a file");
+    let file = open_elsewhere(&mut computer);
     let there = read_by(&file);
     assert_eq!(there.held, Default::default());
     let folder = file.parent().expect("a folder");
@@ -289,6 +274,156 @@ fn everything_from_other_folders_goes_along_as_copies() {
     assert!(cards.join("\n").to_lowercase().contains(".model two"));
     assert!(model.library_manager.get_library(LIBRARY).is_some());
     run(&mut computer.replay);
+}
+
+/// The model file `drive.lib` drives two nodes from the data that `first` and
+/// `second` name, which are on the sheet with a load each.
+fn link_drive(computer: &mut Computer, file: &Path, first: &str, second: &str) {
+    let text = format!(
+        ".subckt drive a b\nV1 a 0 PWL file={first}\nV2 b 0 PWL FILE \"{second}\"\n.ends\n"
+    );
+    std::fs::write(file, text).expect("it is written");
+    let app = computer.app();
+    app.symbol_library = rspice_app_design::schematic::symbols::SymbolLibrary::load_embedded().ok();
+    let state = &mut app.state;
+    (state.model.model_library_manager)
+        .load_library_file(file, None)
+        .expect("the model file reads");
+    state.model.schematic.with_undo("Change", |schematic| {
+        let cards = "XDRIVE one two drive\nRONE one 0 1k\nRTWO two 0 1k";
+        let kind = DesignNoteKind::SpiceDirective;
+        let note = DesignNote::new(900, Point::new(0, 600), kind, cards).expect("a note");
+        schematic.document_mut_for_test().design_notes.push(note);
+    });
+    state.sync_active_schematic_to_workspace();
+    computer.save();
+}
+
+/// What the newest run has at the two nodes.
+fn driven(computer: &Computer) -> [Option<f64>; 2] {
+    let newest = &computer.replay.app.state.model.simulation.retained.runs[0];
+    ["V(one)", "V(two)"].map(|name| {
+        let mut waves = newest.analyses.iter().flat_map(|of| &of.waveforms);
+        let wave = waves.find(|wave| wave.name.eq_ignore_ascii_case(name));
+        wave.and_then(|wave| wave.y.samples(..).last())
+    })
+}
+
+/// The project as another computer opens it that has nothing else of it.
+fn open_elsewhere(computer: &mut Computer) -> PathBuf {
+    std::fs::remove_dir_all(computer.root.join("away")).expect("the originals go");
+    std::fs::remove_dir_all(computer.root.join("project")).expect("the project goes");
+    let other = computer.root.join("other");
+    let mut app = RSpiceApp::test_instance();
+    sign_in(&mut app, &computer.cloud, &other);
+    let project = computer.id();
+    computer.replay = session(app);
+    read_projects(&mut computer.replay);
+    computer.ask(Ask::Open {
+        project,
+        folder: Some(other),
+    });
+    computer.until("it is open", |computer| {
+        canonical_native_path(&computer.replay.app.state.platform).is_some()
+    });
+    canonical_native_path(&computer.replay.app.state.platform).expect("a file")
+}
+
+/// The data that a linked model file names goes along with it, and a name
+/// that two files would have stands for the same data as before.
+#[test]
+fn a_copied_model_file_takes_its_data_along() {
+    let mut computer = Computer::new();
+    write(&computer.root, "data/step.csv", "0 3\n1u 3\n");
+    write(&computer.root, "more/step.csv", "0 4\n1u 4\n");
+    let file = computer.root.join("away/drive.lib");
+    link_drive(
+        &mut computer,
+        &file,
+        "data/step.csv",
+        "../away/more/step.csv",
+    );
+    let before = read_by(&computer.file());
+
+    computer.ask(save_to_cloud(Some(OtherFiles::Copy)));
+    computer.until("it is in the cloud", |computer| {
+        computer.cloud_of_file().is_some() && computer.is_done(1)
+    });
+    assert_eq!(computer.in_cloud().without, Vec::<String>::new());
+    let copies = read_by(&computer.file());
+    step(&mut computer, ids::UNDO);
+    computer.ask(Ask::EachSave(EachSave::StaysHere));
+    computer.save();
+    assert_eq!(read_by(&computer.file()).held, before.held);
+    step(&mut computer, ids::REDO);
+    computer.save();
+    assert_eq!(read_by(&computer.file()).files, copies.files);
+    run(&mut computer.replay);
+    let here = driven(&computer);
+    assert_eq!(here, [Some(3.0), Some(4.0)]);
+
+    let file = open_elsewhere(&mut computer);
+    let names = names_in(file.parent().expect("a folder"), &read_by(&file));
+    assert_eq!(names, ["diode.lib", "step.csv"]);
+    run(&mut computer.replay);
+    assert_eq!(driven(&computer), here);
+}
+
+/// The data of a model file in the project's folder goes along, whether the
+/// file is linked or the project holds it itself.
+#[test]
+fn data_in_the_folder_of_the_project_goes_along_with_its_model_file() {
+    let mut computer = Computer::new();
+    let folder = computer.root.join("project");
+    for name in ["one.csv", "two.csv"] {
+        std::fs::write(folder.join(name), "0 1\n1u 1\n").expect("it is written");
+    }
+    link_drive(
+        &mut computer,
+        &folder.join("drive.lib"),
+        "one.csv",
+        "two.csv",
+    );
+    let names = names_in(&folder, &read_by(&computer.file()));
+    assert_eq!(names, ["diode.lib", "drive.lib", "one.csv", "two.csv"]);
+
+    (computer.app().state.model)
+        .copy_model_file_into_project("drive")
+        .expect("the project takes it");
+    computer.save();
+    let names = names_in(&folder, &read_by(&computer.file()));
+    assert_eq!(names, ["diode.lib", "one.csv", "two.csv"]);
+}
+
+/// A model file that the project holds keeps its text, so data that it names in
+/// another folder is not copied, and the window says so.
+#[test]
+fn data_of_a_model_file_in_the_project_is_not_left_behind_unsaid() {
+    let mut computer = Computer::new();
+    write(&computer.root, "step.csv", "0 3\n1u 3\n");
+    let file = computer.root.join("away/drive.lib");
+    let name = "../away/step.csv";
+    link_drive(&mut computer, &file, name, name);
+    (computer.app().state.model)
+        .copy_model_file_into_project("drive")
+        .expect("the project takes it");
+    computer.save();
+    computer.ask(save_to_cloud(Some(OtherFiles::Copy)));
+    computer.until("the window says why", |computer| failed(computer).is_some());
+    assert_eq!(
+        failed(&computer).as_deref(),
+        Some(
+            "“step.csv” could not be copied: the project holds the model file “drive”, which \
+             names it in another folder."
+        )
+    );
+    assert!(!computer.root.join("project/step.csv").exists());
+}
+
+/// Why the window says that the project did not go.
+fn failed(computer: &Computer) -> Option<String> {
+    let asked = computer.replay.app.cloud.saves.facts.asked.as_ref();
+    asked.and_then(|asked| asked.failed.clone())
 }
 
 /// A project whose files were not looked at yet goes to the cloud without
@@ -367,12 +502,8 @@ fn a_project_stays_as_it_is_when_a_copy_fails() {
 
     let held = Held::new(&away.join("held.cir"));
     computer.ask(save_to_cloud(Some(OtherFiles::Copy)));
-    let why = |computer: &Computer| {
-        let asked = computer.replay.app.cloud.saves.facts.asked.as_ref();
-        asked.and_then(|asked| asked.failed.clone())
-    };
-    computer.until("the window says why", |computer| why(computer).is_some());
-    let said = why(&computer).unwrap_or_default();
+    computer.until("the window says why", |computer| failed(computer).is_some());
+    let said = failed(&computer).unwrap_or_default();
     assert!(
         said.starts_with("“held.cir” could not be copied: "),
         "{said}"

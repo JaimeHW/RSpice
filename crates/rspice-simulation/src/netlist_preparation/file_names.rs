@@ -173,16 +173,28 @@ fn argument(code: &str, from: usize) -> Option<(Range<usize>, bool)> {
 /// The data files that the parameters in `code` name, `at` being where it
 /// stands in its text.
 fn in_parameters(code: &str, at: usize, found: &mut Vec<Named>) {
-    for assignment in tokens(code).windows(3) {
-        let [Token::Word(parameter, _), Token::Equals, value] = assignment else {
-            continue;
+    let tokens = tokens(code);
+    for first in 0..tokens.len() {
+        let value = match &tokens[first..] {
+            [Token::Word(parameter, _), Token::Equals, value, ..]
+                if names_a_data_file(parameter) =>
+            {
+                value
+            }
+            // A source can go without the equals sign.
+            [Token::Word(word, _), value, ..]
+                if word.eq_ignore_ascii_case("file") || word.eq_ignore_ascii_case("wavefile") =>
+            {
+                value
+            }
+            _ => continue,
         };
         let (name, span, quoted) = match value {
             Token::Word(name, span) => (*name, span, false),
             Token::Quoted(name, span) => (*name, span, true),
             Token::Equals | Token::Punctuation => continue,
         };
-        if names_a_data_file(parameter) && !name.starts_with('{') {
+        if !name.starts_with('{') {
             found.push(Named {
                 name: name.to_owned(),
                 span: at + span.start..at + span.end,
@@ -301,6 +313,7 @@ mod tests {
             A1 a b net\r\n\
             + FILE = filter.s2p w=1u\r\n\
             V1 a 0 PWL file=\"in put.csv\"\r\n\
+            V2 b 0 PWL FILE \"ramp.csv\"\r\n\
             .param file=3\r\n\
             .end\r\n";
         let (renamed, named) = moved(text, FileKind::Netlist);
@@ -313,6 +326,7 @@ mod tests {
             A1 a b net\r\n\
             + FILE = here/filter.s2p w=1u\r\n\
             V1 a 0 PWL file=\"here/in put.csv\"\r\n\
+            V2 b 0 PWL FILE \"here/ramp.csv\"\r\n\
             .param file=3\r\n\
             .end\r\n";
         assert_eq!(renamed, expected);
@@ -332,6 +346,7 @@ mod tests {
                 ("start.ic", BesideDeck),
                 ("filter.s2p", BesideLibrary),
                 ("in put.csv", BesideLibrary),
+                ("ramp.csv", BesideLibrary),
             ]
         );
         // A name that needs quotes gets them.

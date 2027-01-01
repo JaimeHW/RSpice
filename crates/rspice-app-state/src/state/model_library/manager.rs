@@ -6,6 +6,7 @@
 //! than silently assumed identical.
 
 use crate::diagnostics::display_source_path;
+use crate::simulation::files_named::ChangedText;
 mod catalog_identity;
 mod project_models;
 mod sealing;
@@ -330,7 +331,16 @@ impl ModelLibraryManager {
     /// A run reads the copy wherever the files go later. The library keeps
     /// its name and its place in the order; on an error it is left linked.
     pub fn copy_library_into_project(&mut self, name: &str) -> Result<(), String> {
-        let library = self
+        self.copy_changed_library_into_project(name, &[])
+    }
+
+    /// The same, with `texts` in place of what its files say there.
+    pub(crate) fn copy_changed_library_into_project(
+        &mut self,
+        name: &str,
+        texts: &[ChangedText],
+    ) -> Result<(), String> {
+        let mut library = self
             .get_library(name)
             .cloned()
             .ok_or_else(|| format!("The project has no model file '{name}'."))?;
@@ -338,6 +348,12 @@ impl ModelLibraryManager {
             return Err(format!(
                 "The model file '{name}' is already copied into the project."
             ));
+        }
+        for text in texts {
+            let content = (library.source_contents.iter_mut())
+                .find(|content| content.path == text.path && *content.bytes.text() == text.before)
+                .ok_or_else(|| format!("The model file '{name}' changed while it was copied."))?;
+            content.bytes = text.after.clone().into_bytes().into();
         }
         self.catalog.add_library(copy_of(&library)?);
         Ok(())

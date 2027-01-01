@@ -2,6 +2,7 @@
 //! the project gets copies of files from other folders.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rspice_design::deck::DeckId;
 use rspice_design::project_sources::ProjectSourceBundle;
@@ -13,10 +14,13 @@ use rspice_vocabulary::product::{AnalysisInstanceId, SimulationPlanId};
 /// One thing of a project that names files.
 #[derive(Debug, Clone)]
 pub enum Names {
-    /// A linked model file, with all it includes.
+    /// A model file, with all it includes.
     ModelFile {
         library: String,
+        /// Where they are, when the file is linked.
         files: Vec<PathBuf>,
+        /// What they say, which can name data.
+        texts: Vec<(PathBuf, Arc<str>)>,
     },
     /// The bias point that an analysis of a test starts from.
     Bias {
@@ -53,12 +57,22 @@ pub enum Names {
 pub struct CopiedFiles {
     /// What was in another folder, by name.
     pub names: Vec<String>,
-    /// Linked model files and libraries that the project is to hold itself.
-    pub(crate) model_files: Vec<String>,
+    /// Linked model files that the project is to hold itself, each with the
+    /// texts that name copies.
+    pub(crate) model_files: Vec<(String, Vec<ChangedText>)>,
+    /// Libraries that it is to hold itself.
     pub(crate) libraries: Vec<String>,
     /// What names a file, as it was and as it is to be.
     pub(crate) changes: Vec<(Names, Names)>,
     pub(crate) written: WrittenFiles,
+}
+
+/// A text of a model file as it was and as it is to be.
+#[derive(Debug, Clone)]
+pub(crate) struct ChangedText {
+    pub path: PathBuf,
+    pub before: Arc<str>,
+    pub after: String,
 }
 
 /// What was written for copies. It is taken back unless it is kept.

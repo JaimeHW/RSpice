@@ -94,8 +94,8 @@ impl Model {
         }
         if !copied.model_files.is_empty() {
             let mut candidate = self.model_library_manager.clone();
-            for library in &copied.model_files {
-                candidate.copy_library_into_project(library)?;
+            for (library, texts) in &copied.model_files {
+                candidate.copy_changed_library_into_project(library, texts)?;
             }
             publish_model_library_set_candidate(self, candidate, String::new())?;
         }
