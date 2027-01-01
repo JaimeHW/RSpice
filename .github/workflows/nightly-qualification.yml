@@ -188,6 +188,13 @@ jobs:
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test gf180mcu_devices -- --nocapture
+      # Without rspice-app, whose windowing crates load Wayland at run time,
+      # the file dialogs link the system library.
+      - name: Install the Wayland client library for the application runs
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwayland-dev
       - name: Reopen SystemVerilog projects and verify PWM timing and all SAR trials
         if: ${{ !cancelled() }}
         run: >-
