@@ -191,8 +191,8 @@ pub use prbs::{
     standard_taps as prbs_standard_taps,
 };
 pub use source_defaults::{
-    DefaultRule, OmittedField, SourceRules, SourceSimulator, number_reading, omitted_field_note,
-    omitted_fields,
+    DefaultRule, OmittedField, SourceRules, SourceSimulator, engineering, number_reading,
+    omitted_field_note, omitted_fields,
 };
 pub use source_map::*;
 pub use spectre_statistics::*;

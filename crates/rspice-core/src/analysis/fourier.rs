@@ -28,7 +28,7 @@
 use super::measure_signals::impulse_observation::{self, ImpulseContribution};
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
-use crate::netlist::AnalysisCommand;
+use crate::netlist::{AnalysisCommand, engineering};
 use crate::numerics::compensated_add;
 use std::f64::consts::PI;
 
@@ -573,11 +573,13 @@ impl FourierAnalysis {
             .fold(0.0, Value::max);
         if largest_interval > maximum_interval * (1.0 + 16.0 * Value::EPSILON) {
             log::warn!(
-                "[four.coarse] .FOUR {} Hz: a {largest_interval:e} s sample interval is longer than \
-                 an eighth of harmonic {}'s period, so its harmonics read the interpolation \
-                 between samples",
-                self.config.fundamental_freq,
-                self.config.num_harmonics
+                "[four.coarse] .FOUR {}: the transient's samples are up to {} apart, longer than an \
+                 eighth of harmonic {}'s period, so its harmonics read the interpolation between \
+                 samples; a Step time of {} or less samples it finely enough",
+                engineering(self.config.fundamental_freq, "Hz"),
+                engineering(largest_interval, "s"),
+                self.config.num_harmonics,
+                engineering(maximum_interval, "s")
             );
         }
 

@@ -650,7 +650,7 @@ fn disagreement(
 }
 
 /// `value` with an SI prefix, as a note states it: `100us`, `10kHz`.
-fn engineering(value: Value, unit: &str) -> String {
+pub fn engineering(value: Value, unit: &str) -> String {
     const PREFIXES: [(Value, &str); 9] = [
         (1e9, "G"),
         (1e6, "M"),
