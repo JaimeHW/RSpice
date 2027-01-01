@@ -46,6 +46,41 @@ fn a_deck_with_no_statistics_and_no_named_parameter_is_refused() {
     }
 }
 
+/// Every statistical function the engine draws from is the deck's own
+/// variation, `mc()` and one with a space before its bracket among them,
+/// beside a parameter the card names too.
+#[test]
+fn every_statistical_function_the_engine_knows_is_a_decks_variation() {
+    for spread in [
+        "mc(1k,0.05)",
+        "gauss (1k,0.05,1)",
+        "agauss(1k,50,1)",
+        "unif(1k,0.05)",
+        "aunif(1k,50)",
+        "limit(1k,50)",
+    ] {
+        for (card, varies) in [(".mc 3 seed 9", false), (".mc 3 seed 9 params vcc", true)] {
+            let deck = format!(
+                "mc\n.param r={{{spread}}} vcc=5\nV1 a 0 {{vcc}}\nR1 a 0 {{r}}\n{card}\n.tran 1n 10n\n.end\n"
+            );
+            let members = monte_carlo_members(&parsed(&deck))
+                .unwrap_or_else(|refusal| panic!("{spread} with {card}: {refusal}"));
+            assert_eq!(members.len(), 3, "{spread} with {card}");
+            assert!(
+                members.iter().all(|member| matches!(
+                    member.member,
+                    FamilyMember::MonteCarloTrial {
+                        redraws_functions: true,
+                        varies_parameters,
+                        ..
+                    } if varies_parameters == varies
+                )),
+                "{spread} with {card}: {members:?}"
+            );
+        }
+    }
+}
+
 /// The spread a model card states is the deck's own variation, and a member
 /// solved alone draws what it draws in the study.
 #[test]
