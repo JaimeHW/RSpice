@@ -337,3 +337,68 @@ endmodule
     assert!((result[0].current_correlation[0][0].re - 2.0).abs() < 1.0e-10);
     let _ = std::fs::remove_file(model_path);
 }
+
+// A reused random process is one source. Its direct and delayed paths
+// cancel at 100 kHz and reinforce at 150 kHz. A distinct process with the
+// same label leaves a known floor at the null. Check the two quadratures
+// of the deterministic transfer independently of the density calculation.
+#[test]
+fn coherent_delay_notches_keep_the_independent_floor_and_complex_gain() {
+    use rspice_core::NoAbort;
+
+    let model = write_model(
+        r#"
+        module echo(a,y);
+            inout a,y; electrical a,y;
+            real x;
+            analog begin
+                x=white_noise(1e-12,"thermal");
+                V(y)<+2*V(a)-absdelay(V(a),10e-6)
+                     +x-absdelay(x,10e-6)+white_noise(1e-24,"thermal");
+            end
+        endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* coherent echo\nVa a 0 DC 0.25 AC 1\nX1 a y echo\nRy y 0 1k\n.va \"{}\" echo\n.end\n",
+        deck_path(&model)
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let frequencies = [
+        1., 12345., 99999.998, 100000., 100000.002, 150000., 199999., 227331.,
+    ];
+    let circuit = engine.build_circuit(&deck).unwrap();
+    let y = circuit.get_node_by_name("y").unwrap();
+    let tf = engine
+        .run_transfer_function_with_abort(&deck, "y", None, false, "Va", &NoAbort)
+        .unwrap();
+    assert!((tf.gain - 1.).abs() < 1e-12);
+    let ac = engine.run_ac(&deck, &frequencies).unwrap();
+    let noise = engine.run_noise(&deck, y, &frequencies, 300.15).unwrap();
+    let _ = std::fs::remove_file(model);
+    assert_eq!(ac.len(), frequencies.len());
+    assert_eq!(noise.len(), frequencies.len());
+    for ((f, point), density) in frequencies.into_iter().zip(ac).zip(noise) {
+        let index = point
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("y"))
+            .unwrap();
+        let response = point.voltages[index];
+        let phase = std::f64::consts::TAU * f / 100000.;
+        assert!(
+            (response.re - (2. - phase.cos())).abs() < 2e-12,
+            "real at {f} Hz: {response:?}"
+        );
+        assert!(
+            (response.im - phase.sin()).abs() < 2e-12,
+            "imaginary at {f} Hz: {response:?}"
+        );
+        let target = 1e-24 + 4e-12 * (phase / 2.).sin().powi(2);
+        let actual = density.output_noise_density;
+        assert!(
+            (actual - target).abs() <= 1e-31 + 2e-9 * target,
+            "at {f} Hz: {actual:e} vs {target:e} V²/Hz"
+        );
+    }
+}
