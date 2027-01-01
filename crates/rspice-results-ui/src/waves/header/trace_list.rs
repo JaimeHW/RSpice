@@ -13,7 +13,9 @@ use std::borrow::Cow;
 use egui::Ui;
 use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::icons::Icon;
-use rspice_ui_kit::widgets::{Button, CHECK_BOX_SIDE, CheckState, paint_check_box};
+use rspice_ui_kit::widgets::{
+    Button, CHECK_BOX_SIDE, CheckState, MenuRowReason as _, paint_check_box,
+};
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
@@ -230,6 +232,12 @@ pub(super) fn show_list(
             .wrap(),
         );
     }
+    // Why Show all and Hide all have nothing to do, on the bar and in a
+    // row's menu alike.
+    let hidden = rows.iter().filter(|row| !row.visible).count();
+    let nothing_hidden =
+        (hidden == 0 && host.count_set_aside() == 0).then_some("Every curve is shown.");
+    let nothing_shown = (hidden == rows.len()).then_some("Every curve is hidden.");
     // The bar: the filter, then Show all and Hide all at its right end.
     ui.horizontal(|ui| {
         let buttons = Button::new("Show all").compact().measured_width(ui)
@@ -244,11 +252,9 @@ pub(super) fn show_list(
             &mut filter,
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let hidden = rows.iter().filter(|row| !row.visible).count();
-            let any_hidden = hidden > 0 || host.count_set_aside() > 0;
             if Button::new("Hide all")
                 .compact()
-                .enabled(hidden < rows.len())
+                .unavailable(nothing_shown)
                 .show(ui)
                 .clicked()
             {
@@ -256,7 +262,7 @@ pub(super) fn show_list(
             }
             if Button::new("Show all")
                 .compact()
-                .enabled(any_hidden)
+                .unavailable(nothing_hidden)
                 .show(ui)
                 .clicked()
             {
@@ -267,7 +273,8 @@ pub(super) fn show_list(
     ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
 
     // The keys: arrows move the reader's place, Space toggles the line
-    // there, unless the filter is being typed into.
+    // there, unless the filter is being typed into or a row's menu is open,
+    // whose rows the keys walk.
     let place_id = input.id.with("place");
     let mut place: Option<usize> = ui
         .data_mut(|data| data.get_temp::<usize>(place_id))
@@ -277,13 +284,17 @@ pub(super) fn show_list(
             .focused()
             .is_some_and(|focused| focused == filter_id.with("field"))
     });
-    let (down, up, space) = ui.input_mut(|keys| {
-        (
-            keys.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            keys.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            !typing && keys.consume_key(egui::Modifiers::NONE, egui::Key::Space),
-        )
-    });
+    let (down, up, space) = if crate::context_menu::any_row_menu_open(ui) {
+        (false, false, false)
+    } else {
+        ui.input_mut(|keys| {
+            (
+                keys.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                keys.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                !typing && keys.consume_key(egui::Modifiers::NONE, egui::Key::Space),
+            )
+        })
+    };
     let moved = down || up;
     if !lines.is_empty() {
         if down {
@@ -368,7 +379,7 @@ pub(super) fn show_list(
                     (Line::Curve { row, .. }, false) => Ask::Toggle(row),
                 });
             }
-            crate::context_menu::context_menu(&response, |ui| {
+            crate::context_menu::context_menu_in_list(ui, &response, |ui| {
                 let (only, members) = match line {
                     Line::Family(family) => {
                         ("Show only this family", families[family].members.clone())
@@ -380,13 +391,19 @@ pub(super) fn show_list(
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Show all").clicked() {
-                    ask = Some(Ask::All(true));
-                    ui.close();
-                }
-                if ui.button("Hide all").clicked() {
-                    ask = Some(Ask::All(false));
-                    ui.close();
+                for (label, nothing_to_do, shown) in [
+                    ("Show all", nothing_hidden, true),
+                    ("Hide all", nothing_shown, false),
+                ] {
+                    let row = ui.add_enabled(nothing_to_do.is_none(), egui::Button::new(label));
+                    let row = match nothing_to_do {
+                        Some(reason) => row.menu_row_reason(reason),
+                        None => row,
+                    };
+                    if row.clicked() {
+                        ask = Some(Ask::All(shown));
+                        ui.close();
+                    }
                 }
             });
         }
