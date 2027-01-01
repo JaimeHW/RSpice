@@ -387,8 +387,13 @@ fn head(
     front: Option<&InCloud>,
     project: &Project,
 ) -> Option<EachSave> {
+    // Without the field for each Save the form is one line of words, which
+    // has no air of its own over it.
+    let under = if front.is_some() { 0.0 } else { 8.0 };
+    let mut margin = egui::Margin::same(DIALOG_BODY_INSET as i8);
+    margin.bottom = (DIALOG_BODY_INSET - under) as i8;
     egui::Frame::NONE
-        .inner_margin(egui::Margin::same(DIALOG_BODY_INSET as i8))
+        .inner_margin(margin)
         .show(ui, |ui| {
             let mut chosen = None;
             let mut rows = FormRows::in_ui(ui);

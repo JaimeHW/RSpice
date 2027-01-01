@@ -11,8 +11,8 @@ use crate::time_compat::Instant;
 use crate::ui::theme;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{
-    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
-    fitted_standard_width,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, SortKey,
+    TableState, fitted_standard_width,
 };
 use crate::ui::widgets::{
     DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, dialog_band,
@@ -20,7 +20,7 @@ use crate::ui::widgets::{
 };
 use crate::workbench::publish::words;
 use crate::workbench::window_parts::{
-    QUIET, WIDE, keep_within, note, second_sentence, sentence, small,
+    QUIET, WIDE, faint, keep_within, note, second_sentence, sentence, small,
 };
 
 const TITLE: &str = "Open from cloud";
@@ -219,7 +219,7 @@ fn show_list(
     let choice = dialog.show(ctx, |ui| {
         find_field(ui, &mut window.table.filter, facts.download.is_none());
         ui.add_enabled_ui(facts.download.is_none(), |ui| {
-            draw_table(ui, window, &keys, &cells, &mut done);
+            draw_table(ui, window, &keys, &cells, found.is_some(), &mut done);
         });
         let table_end = ui.min_rect().bottom();
         if let Some(loading) = &facts.download {
@@ -396,13 +396,15 @@ fn draw_table(
     window: &mut OpenFromCloud,
     keys: &[RowKey],
     cells: &[Vec<Cell>],
+    is_any_found: bool,
     done: &mut Done,
 ) {
+    let top = ui.cursor().top();
     let fitted = |ui: &Ui, head: &str, index: usize| {
         fitted_standard_width(ui, head, cells.iter().map(|row| &row[index]))
     };
     let columns = [
-        Column::reading("Name", 160.0),
+        Column::reading("Name", 110.0),
         Column::words("Last saved", fitted(ui, "Last saved", 1)),
         Column::words("Computer", fitted(ui, "Computer", 2).min(WIDEST_COMPUTER)),
         Column::number("Size", fitted(ui, "Size", 3) + DIALOG_BODY_INSET - CELL_PAD),
@@ -436,9 +438,22 @@ fn draw_table(
             .ends_on_rule()
             .max_height(size.y)
             .editing(editor)
+            .edits_as_read()
             .show(ui, |row| cells[row].clone())
     }))
     .inner;
+    if !is_any_found {
+        let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
+        let first = egui::Rect::from_min_size(
+            egui::pos2(ui.min_rect().left() + DIALOG_BODY_INSET, top + lines.head),
+            egui::vec2(size.x - 2.0 * DIALOG_BODY_INSET, lines.row),
+        );
+        let find = table.filter.trim();
+        let said = faint(ui, &format!("No project matches “{find}”."));
+        let middle = egui::Layout::left_to_right(egui::Align::Center);
+        let place = egui::UiBuilder::new().max_rect(first).layout(middle);
+        ui.new_child(place).add(said.truncate());
+    }
     if let Some(renaming) = &mut window.renaming {
         keep_within(&mut renaming.name, MAX_PROJECT_NAME);
     }

@@ -234,7 +234,7 @@ fn table_height(ui: &Ui, rows: usize, below: f32) -> f32 {
     /// The most rows where nothing says how tall the window may be.
     const MOST_ROWS: f32 = 16.0;
     /// The fewest, so that a list never closes altogether.
-    const FEWEST_ROWS: f32 = 2.0;
+    const FEWEST_ROWS: f32 = 1.0;
     let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
     let fit = Dialog::body_ceiling(ui).map_or(MOST_ROWS, |end| {
         ((end - below - ui.cursor().top() - lines.head) / lines.row).floor()
