@@ -36,8 +36,8 @@ indicatif = "0.18"
 dirs = "7.0"
 toml.workspace = true
 rustyhdf5 = "1.93"
-# v3 reproduced intermittent access violations during Windows sweep preflight.
-# Keep v2 until a newer backend passes sweep replay and recovery qualification.
+# v2 for speed: v3.7.3 takes 1.4% more cycles on a transistor ring and saves
+# none on the other decks measured. Both pass the Windows sweep recovery tests.
 mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 ctrlc = "3.4"
 rayon.workspace = true

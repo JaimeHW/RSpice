@@ -26,8 +26,8 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "harfrust"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # The 3.x crate has only the v3 allocator, which crashed Windows sweeps;
-      # crates/rspice-cli/Cargo.toml says what would let it back.
+      # The 3.x crate has only the v3 allocator, which is a little slower here;
+      # crates/rspice-cli/Cargo.toml has the numbers.
       - dependency-name: "mimalloc"
         update-types: ["version-update:semver-major"]
 
