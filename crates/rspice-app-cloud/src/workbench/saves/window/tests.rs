@@ -498,12 +498,11 @@ fn versions_act_on_the_selected_version() {
     let in_cloud = || facts_in_cloud(Sending::Quiet);
     let mut bench = versions_window(in_cloud());
     // The newest version is there already, and goes only with the project.
+    bench.press(&row_of(3));
+    bench.key(Key::Delete);
     assert!(!bench.is_enabled("Go back to this version"));
-    bench.press("Delete…");
-    bench.settle();
-    assert!(bench.node("The newest version stays").is_some());
-    bench.key(Key::Escape);
-    assert_eq!(bench.asked(), []);
+    assert!(!bench.is_enabled("Delete…"));
+    assert!(bench.node("Delete").is_none() && bench.asked().is_empty());
 
     bench.press(&row_of(1));
     bench.press("Go back to this version");

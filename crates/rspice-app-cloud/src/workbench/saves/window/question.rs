@@ -145,15 +145,15 @@ fn show_saved_elsewhere(
     let facts = desk.facts;
     let can = !desk.is_busy();
     let title = format!("{} saved this project too", cloud.computer);
-    let mut computer = cloud.computer.clone();
-    if computer.chars().count() > SHORT_NAME {
-        computer = computer.chars().take(SHORT_NAME).collect::<String>() + "…";
-    }
+    let take = match cloud.computer.chars().count() {
+        ..=SHORT_NAME => format!("Take the one from {}", cloud.computer),
+        _ => "Take the other one".to_owned(),
+    };
     let dialog = match &facts.download {
         Some(loading) => download::buttons(loading, title, false),
         None => Dialog::new(title, "Keep mine")
             .leading_enabled("Versions…", can, shows_versions)
-            .secondary(format!("Take the one from {computer}"))
+            .secondary(take)
             .secondary_enabled(can)
             .primary_enabled(can)
             .primary_on_enter(false),

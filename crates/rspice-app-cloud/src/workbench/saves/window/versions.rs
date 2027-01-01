@@ -26,6 +26,8 @@ const EACH_SAVE: [EachSave; 3] = [
 ];
 /// The key of the row of a Save that is not in the cloud. No version has it.
 const UNSENT: RowKey = RowKey::Number(0);
+/// Why the newest version has no Delete.
+const NEWEST_STAYS: &str = "The newest version can only be deleted together with the project.";
 /// The widest that the name of a computer may make its column.
 const WIDEST_COMPUTER: f32 = 170.0;
 
@@ -40,8 +42,6 @@ pub(super) struct VersionList {
     asked_at: Option<Instant>,
     table: TableState,
     deleting: Option<Deleting>,
-    /// The newest version is to be deleted, which cannot be done.
-    keeps_newest: bool,
     /// The person goes back to a version, which is the newest one then.
     goes_back: bool,
     /// A copy was asked for, and the window closes once it is open.
@@ -122,7 +122,6 @@ pub(super) fn show(ctx: &Context, desk: &mut Desk<'_>, windows: &mut Windows) {
                 follow_changes(desk, window);
                 stays = show_list(ctx, desk, window, &title, front, versions);
                 show_deleting(ctx, desk, window);
-                show_newest_stays(ctx, window);
             }
             Known::Failed(why) if VersionList::is_read(desk, of) => {
                 let again;
@@ -294,6 +293,7 @@ fn show_list(
                     version.is_some() && !desk.is_busy(),
                     &mut deletes,
                 )
+                .leading_unavailable(is_newest.then_some(NEWEST_STAYS))
                 .primary_on_enter(false);
             if let Some((label, _, can)) = ghost {
                 dialog = dialog.ghost(label).ghost_enabled(can);
@@ -310,7 +310,7 @@ fn show_list(
         .width_from_content(WIDE)
         .flush_body()
         .overlay_scrollbar()
-        .interaction_enabled(window.deleting.is_none() && !window.keeps_newest);
+        .interaction_enabled(window.deleting.is_none());
     let mut each_save = None;
     let mut deletes_by_key = false;
     let choice = dialog.show(ctx, |ui| {
@@ -365,13 +365,13 @@ fn show_list(
         _ => {}
     }
     if (deletes || deletes_by_key)
+        && !is_newest
         && let Some(version) = version
     {
         if desk.failed().is_some() {
             desk.ask(Ask::Forget);
         }
-        window.keeps_newest = is_newest;
-        window.deleting = (!is_newest).then(|| Deleting {
+        window.deleting = Some(Deleting {
             version: version.clone(),
             is_sent: false,
         });
@@ -568,25 +568,4 @@ fn show_deleting(ctx: &Context, desk: &mut Desk<'_>, window: &mut VersionList) {
             }
         }
     }
-}
-
-/// Say why the newest version stays.
-fn show_newest_stays(ctx: &Context, window: &mut VersionList) {
-    if !window.keeps_newest {
-        return;
-    }
-    let says = match window.is_listed {
-        true => {
-            "The newest version can only be deleted together with the project. To do that, go \
-             back to the list of projects."
-        }
-        false => {
-            "The newest version can only be deleted together with the project. To do that, \
-             choose “Open from cloud” in the File menu."
-        }
-    };
-    let choice = small("The newest version stays", "Close", says).show(ctx, |ui| {
-        sentence(ui, says);
-    });
-    window.keeps_newest = choice == DialogChoice::None;
 }
