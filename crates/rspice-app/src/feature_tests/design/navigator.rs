@@ -1126,6 +1126,69 @@ fn a_saved_signal_read_inside_a_block_is_shown_there() {
     );
 }
 
+/// A device a run names by its path through a block, `x1.m1`, is shown in
+/// that block from wherever the reader stands, and one inside the model a
+/// part uses is shown by the part.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_device_of_a_run_is_shown_in_the_block_that_places_it() {
+    use rspice_app_state::state::{Component, Point};
+    use rspice_app_workbench::workbench::app::reveal::placed_instance_in;
+
+    let transistor = |id: u64, name: &str| {
+        Component::new(id, ComponentType::Nmos, Point::new(200, 200)).with_name_value(name, "NMOS")
+    };
+    let mut app = RSpiceApp::test_instance();
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.push(placed(9101, "X1", "work", "blk"));
+    document.components.push(transistor(9102, "M1"));
+    app.state.sync_active_schematic_to_workspace();
+    let mut block = SchematicState::default();
+    block
+        .document_mut_for_test()
+        .components
+        .push(transistor(93, "M1"));
+    add_master(&mut app.state.model, "work", "blk", block);
+    app.state.workbench.activate(Workspace::Simulate);
+
+    for (device, path, part, inside) in [
+        ("x1.m1", "/X1", 93, None),
+        ("m1", "/", 9102, None),
+        ("x1.m1.mcore", "/X1", 93, Some("M1")),
+        ("X1.M1", "/X1", 93, None),
+    ] {
+        let drawn = app
+            .state
+            .model
+            .drawn_device(device)
+            .expect("the design draws it");
+        assert_eq!(drawn.inside.as_deref(), inside, "{device}");
+        placed_instance_in(
+            &app.state.model,
+            &mut app.state.workbench,
+            Some(&drawn.occurrence),
+            drawn.component_id,
+        );
+        app.after_contribution();
+        let model = &app.state.model;
+        assert_eq!(
+            model.workspace.content.occurrence_path(),
+            InstancePath::parse(path).unwrap(),
+            "{device}"
+        );
+        assert!(
+            model.schematic.session.editor.selection.has_component(part),
+            "{device}"
+        );
+    }
+    for absent in ["x1.m9", "x7.m1", "m9"] {
+        assert!(
+            app.state.model.drawn_device(absent).is_err(),
+            "{absent} is drawn nowhere"
+        );
+    }
+}
+
 /// Find answers to a source's type by the plain name the Stimulus Library
 /// gives it and by the keyword its netlist line spells it with, so a PRBS
 /// source is found by "prbs" and by "lfsr", and not by another type's word.

@@ -16,6 +16,7 @@ mod design_management;
 mod design_net;
 mod drawing_sheet;
 mod drawing_sheet_overflow;
+mod drawn_device;
 mod export_name;
 mod generated_instance;
 mod gesture_hold;
@@ -56,6 +57,7 @@ pub use cross_probe::SignalPlace;
 pub use definition_index::DefinitionRow;
 pub use deleted_symbol::DeletedSymbol;
 pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
+pub use drawn_device::DrawnDevice;
 pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
 pub use library_catalog::{

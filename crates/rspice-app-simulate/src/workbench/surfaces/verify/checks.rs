@@ -795,26 +795,25 @@ fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<(),
     Ok(())
 }
 
+/// Show the part that is the run's device `device` in the block that places
+/// it, selected and centred. A device inside the model a part uses is shown
+/// by that part.
 pub(super) fn cross_probe_soa_device(
     cx: &mut Cx<'_, SimulateFeature>,
-    device_id: &str,
+    device: &str,
 ) -> Result<(), String> {
-    let component_id = cx
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.name.eq_ignore_ascii_case(device_id))
-        .map(|component| component.id)
-        .ok_or_else(|| format!("{device_id} is not on the open schematic"))?;
-    cx.model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(component_id);
-    cx.wb.activate(crate::workbench::state::Workspace::Design);
+    let drawn = cx.model.drawn_device(device)?;
+    rspice_app_workbench::workbench::app::reveal::placed_instance_in(
+        cx.model,
+        cx.wb,
+        Some(&drawn.occurrence),
+        drawn.component_id,
+    );
+    if let Some(part) = drawn.inside {
+        cx.wb.prompt(format!(
+            "{device} is inside the model {part} uses, so {part} is selected."
+        ));
+    }
     Ok(())
 }
 

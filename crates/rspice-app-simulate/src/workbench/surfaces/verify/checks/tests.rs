@@ -356,15 +356,12 @@ fn soa_cross_probe_selects_the_exact_schematic_device() {
     cross_probe_soa_device(&mut harness.cx(), "m1")
         .expect("device identity cross-probes case-insensitively");
 
-    assert!(
-        harness
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .has_component(42)
-    );
+    let shown = harness
+        .wb
+        .outbox
+        .take::<crate::workbench::framework::requests::ShowOnSchematic>()
+        .expect("the device is asked for on its sheet");
+    assert!(shown.selection.has_component(42));
     assert_eq!(
         harness.wb.workspace,
         crate::workbench::state::Workspace::Design
