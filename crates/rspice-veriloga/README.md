@@ -495,7 +495,7 @@ then lowers device equations and their derivatives to a shared canonical
 representation. The [runtime](../rspice-veriloga-runtime/README.md) supplies
 common arithmetic, event handling and accepted histories.
 
-The current contracts are [canonical IR 311](src/canonical_ir/metadata.rs)
+The current contracts are [canonical IR 321](src/canonical_ir/metadata.rs)
 and [browser JIT ABI 28, emitter 101](src/wasm_jit/mod.rs).
 After changing a contract, refresh this entry from the repository root
 with `python tools/ci/veriloga_audit.py --update-versions`.
