@@ -14,7 +14,9 @@ use super::PrincipalSummary;
 pub(super) struct CloudSessionRecord {
     /// OIDC refresh token.
     pub refresh_token: String,
-    /// The account as the server last stated it, for a start with no network.
+    /// The account as the server last stated it, for a start with no network:
+    /// which one it is, whose, and what its plan has.
+    pub account: Option<uuid::Uuid>,
     pub principal: PrincipalSummary,
     pub features: Vec<String>,
 }
@@ -139,6 +141,7 @@ mod tests {
         let path = directory.join("cloud-session.dat");
         let record = CloudSessionRecord {
             refresh_token: "refresh-secret".to_owned(),
+            account: Some(uuid::Uuid::from_u128(7)),
             principal: PrincipalSummary {
                 email: Some("engineer@example.com".to_owned()),
                 display_name: Some("Example Engineer".to_owned()),

@@ -208,6 +208,7 @@ impl Server {
     }
 
     /// Ask once, and once more with a new token when the old one is refused.
+    /// Somebody who stays signed in and gets no token has no connection.
     pub(crate) async fn ask<T>(
         &self,
         call: impl AsyncFn(&CloudClient, &BearerToken<'_>) -> Result<CloudResponse<T>, CloudError>,
@@ -218,14 +219,17 @@ impl Server {
             let Some(signed_in) = held else {
                 return Err(Failure::SignedOut);
             };
-            let bearer = BearerToken::new(&signed_in.token).map_err(|_| Failure::SignedOut)?;
-            match call(&self.cloud, &bearer).await {
-                Ok(answer) => return Ok(answer.into_body()),
-                Err(error) if error.status() == Some(401) && !renewed => {
-                    renewed = true;
-                    held = self.access.renewed(&signed_in).await;
+            if let Some(token) = &signed_in.token {
+                let bearer = BearerToken::new(token).map_err(|_| Failure::SignedOut)?;
+                match call(&self.cloud, &bearer).await {
+                    Ok(answer) => return Ok(answer.into_body()),
+                    Err(error) if error.status() == Some(401) && !renewed => renewed = true,
+                    Err(error) => return Err(Failure::of(&error)),
                 }
-                Err(error) => return Err(Failure::of(&error)),
+            }
+            held = self.access.renewed(&signed_in).await;
+            if held.is_none() && self.signed_in().is_some() {
+                return Err(Failure::NoConnection);
             }
         }
     }
@@ -359,6 +363,8 @@ pub(crate) async fn let_draw() {
 
 #[cfg(test)]
 mod tests {
+    use rspice_cloud_client::TransportFailure;
+
     use super::*;
 
     /// What one person began is not finished in the name of the next.
@@ -378,7 +384,44 @@ mod tests {
         assert!(
             server
                 .signed_in()
-                .is_some_and(|now| now.token == "ada again")
+                .is_some_and(|now| now.token.as_deref() == Some("ada again"))
         );
+    }
+
+    /// RSpice can start without a connection. Whoever is signed in stays so,
+    /// and a request asks for the first token by itself.
+    #[test]
+    fn a_request_gets_the_first_token_since_the_start() {
+        let ada = Uuid::from_u128(1);
+        let server = Server::at("http://127.0.0.1:9", "http://127.0.0.1:10");
+        let access = server.access.clone();
+        access.put(Some(ada), None);
+        let server = server.for_this_person();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let ask = |server: &Server| {
+            let sent = std::cell::Cell::new(0);
+            let answer: Result<(), Failure> = runtime.block_on(server.ask(async |_, _| {
+                sent.set(sent.get() + 1);
+                Err(CloudError::Transport {
+                    failure: TransportFailure::Connect,
+                    status: None,
+                    metadata: None,
+                })
+            }));
+            (answer, sent.get())
+        };
+        assert_eq!(ask(&server), (Err(Failure::NoConnection), 0));
+
+        let service = access.clone();
+        access.renew_with(move || service.put(Some(ada), Some("ada")));
+        assert_eq!(ask(&server).1, 1);
+
+        access.put(Some(ada), None);
+        let service = access.clone();
+        access.renew_with(move || service.put(None, None));
+        assert_eq!(ask(&server), (Err(Failure::SignedOut), 0));
     }
 }

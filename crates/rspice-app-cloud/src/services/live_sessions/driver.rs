@@ -108,11 +108,11 @@ impl Driver {
             self.refuse("Sign in first.");
             return;
         };
-        let Some(account) = access.account else {
+        let (Some(account), Some(_)) = (access.account, &access.token) else {
             self.refuse(NOT_REACHED);
             return;
         };
-        let why = match open(&self.shared, &cloud, account, &access.token, opening).await {
+        let why = match open(&self.shared, &cloud, account, &access, opening).await {
             Ok(held) => self.hold(cloud, access, held).await,
             Err(why) => why,
         };
@@ -136,7 +136,7 @@ impl Driver {
                     Arc::clone(&self.shared),
                     cloud.clone(),
                     self.api_origin.clone(),
-                    access.token.clone(),
+                    access.clone(),
                     held.id,
                     held.me.app,
                     held.ticket.take(),
@@ -145,7 +145,7 @@ impl Driver {
             if !reading && now >= read_at {
                 reading = true;
                 read_at = Duration::MAX;
-                requests.push(Box::pin(read(cloud.clone(), access.token.clone(), held.id)));
+                requests.push(Box::pin(read(cloud.clone(), access.clone(), held.id)));
             }
             let mut wake = if reading { now + TICK * 50 } else { read_at };
             if let_in && connection.is_none() {
@@ -413,8 +413,8 @@ fn without_plan(error: &CloudError) -> bool {
     )
 }
 
-fn token(access: &str) -> Result<BearerToken<'_>, String> {
-    BearerToken::new(access)
+fn token(access: &SignedIn) -> Result<BearerToken<'_>, String> {
+    BearerToken::new(access.token.as_deref().unwrap_or_default())
         .map_err(|_| "The server does not know your sign-in any more. Sign in again.".to_owned())
 }
 
@@ -423,7 +423,7 @@ async fn open(
     shared: &Shared,
     cloud: &CloudClient,
     account: Uuid,
-    access: &str,
+    access: &SignedIn,
     opening: Opening,
 ) -> Result<Held, String> {
     let me = Seat {
@@ -493,7 +493,7 @@ async fn open(
     }
 }
 
-async fn read(cloud: CloudClient, access: String, session: Uuid) -> Answer {
+async fn read(cloud: CloudClient, access: SignedIn, session: Uuid) -> Answer {
     let Ok(token) = token(&access) else {
         return Answer::NotRead;
     };
@@ -515,7 +515,7 @@ async fn answer(
     choices: Option<Choices>,
     ask: Ask,
 ) -> Answer {
-    let token = match token(&access.token) {
+    let token = match token(&access) {
         Ok(token) => token,
         Err(why) => return Answer::Refused(why),
     };
@@ -586,7 +586,7 @@ async fn finish(
             return;
         }
         for _ in 0..3 {
-            let Ok(token) = token(&access.token) else {
+            let Ok(token) = token(access) else {
                 return;
             };
             match cloud.end_live_session(&token, held.id).await {
@@ -611,7 +611,7 @@ async fn carry(
     shared: Arc<Shared>,
     cloud: CloudClient,
     api_origin: String,
-    access: String,
+    access: SignedIn,
     session: Uuid,
     app: Uuid,
     ticket: Option<LiveSessionTicketProtocol>,

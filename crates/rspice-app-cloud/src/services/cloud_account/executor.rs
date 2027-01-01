@@ -232,6 +232,7 @@ impl Executor {
             self.publish();
             return;
         };
+        self.principal_id = record.account;
         self.snapshot = CloudSessionSnapshot {
             phase: CloudSessionPhase::Bootstrapping,
             principal: Some(record.principal.clone()),
@@ -444,6 +445,7 @@ impl Executor {
 
     fn adopt_account(&mut self, account: Account) {
         if let Some(record) = self.record.as_mut() {
+            record.account = Some(account.principal_id);
             record.principal = account.principal.clone();
             record.features = account.features.clone();
             self.save_record();
@@ -540,6 +542,7 @@ mod tests {
         "",
         r#"{"access_token":"access","expires_in":300,"refresh_token":"rotated","token_type":"Bearer"}"#,
     );
+    const ACCOUNT: uuid::Uuid = uuid::Uuid::from_u128(1);
     const PRINCIPAL: Answer = (
         200,
         "",
@@ -632,6 +635,7 @@ mod tests {
                 &record_path,
                 &store::CloudSessionRecord {
                     refresh_token: "stored".to_owned(),
+                    account: Some(ACCOUNT),
                     principal: super::super::PrincipalSummary {
                         email: None,
                         display_name: Some("Stored Name".to_owned()),
@@ -709,11 +713,16 @@ mod tests {
                 .cloud_feature_enabled("cloud_publishing")
         );
         assert!(session.asks_again_after(OFFLINE_RETRY_PERIOD));
+        let signed_in = session.executor.shared.now().expect("still signed in");
+        assert_eq!(signed_in.account, Some(ACCOUNT));
+        assert!(signed_in.token.is_none());
 
         session.answer(GRANT, PRINCIPAL);
         session.executor.refresh_at = Some(Instant::now());
         session.executor.on_deadline();
         assert_eq!(session.executor.snapshot.phase, CloudSessionPhase::Active);
+        let signed_in = session.executor.shared.now().expect("still signed in");
+        assert!(signed_in.token.is_some());
         assert_eq!(session.name(), Some("Example Engineer"));
         let record = store::load(&session.record_path).expect("kept sign-in");
         assert_eq!(record.refresh_token, "rotated");
