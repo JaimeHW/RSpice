@@ -9,6 +9,7 @@
 
 mod facts;
 mod from_cloud;
+mod previews;
 mod title;
 mod to_cloud;
 mod window;
@@ -42,6 +43,7 @@ pub struct Saves {
     asks: Vec<Ask>,
     /// What is typed and selected in the windows.
     windows: window::Windows,
+    previews: previews::Previews,
     to_cloud: to_cloud::ToCloud,
     from_cloud: from_cloud::FromCloud,
 }
@@ -107,4 +109,8 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     }
     to_cloud::poll(cx, ctx);
     from_cloud::poll(cx);
+    let open = &cx.state.saves;
+    let is_shown = open.open_from_cloud || open.versions;
+    let own = &mut *cx.own;
+    (own.saves.previews).poll(ctx, own.account.server(), is_shown);
 }

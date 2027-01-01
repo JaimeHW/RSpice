@@ -6,6 +6,7 @@ use rspice_cloud_client::contract::MAX_PROJECT_NAME;
 use rspice_cloud_live::Uuid;
 
 use super::super::{Ask, AskedFor, CloudProject, Known};
+use super::preview::{self, Seen};
 use super::{Desk, Windows, download, keep_below, selected, show_not_read, table_height, versions};
 use crate::time_compat::Instant;
 use crate::ui::theme;
@@ -20,13 +21,11 @@ use crate::ui::widgets::{
 };
 use crate::workbench::publish::words;
 use crate::workbench::window_parts::{
-    QUIET, WIDE, faint, keep_within, note, second_sentence, sentence, small,
+    QUIET, WITH_PREVIEW, faint, keep_within, note, second_sentence, sentence, small,
 };
 
 const TITLE: &str = "Open from cloud";
 const NAME: usize = 0;
-/// The widest that the name of a computer may make its column.
-const WIDEST_COMPUTER: f32 = 170.0;
 
 /// What the window keeps while it is open.
 #[derive(Default)]
@@ -207,8 +206,8 @@ fn show_list(
     };
     dialog = dialog
         .description("Your projects in the cloud.")
-        .size(DialogSize::Transaction)
-        .width_from_content(WIDE)
+        .size(DialogSize::WideWorkflow)
+        .width_from_content(WITH_PREVIEW)
         .flush_body()
         .overlay_scrollbar()
         .interaction_enabled(window.deleting.is_none());
@@ -219,10 +218,21 @@ fn show_list(
         .filter(|asked| matches!(asked.what, AskedFor::Rename { .. }))
         .and_then(|asked| asked.failed.as_deref());
     let mut done = Done::default();
+    let (computer, count, seen) = match project.map(|project| &project.project) {
+        Some(project) => (
+            project.newest.computer.as_str(),
+            project.versions.to_string(),
+            Seen::Version(project.newest.preview.as_ref()),
+        ),
+        None => ("", String::new(), Seen::Nothing),
+    };
+    let about = [("Saved on", computer), ("Versions", count.as_str())];
     let choice = dialog.show(ctx, |ui| {
-        find_field(ui, &mut window.table.filter, facts.download.is_none());
-        ui.add_enabled_ui(facts.download.is_none(), |ui| {
-            draw_table(ui, window, &keys, &cells, found.is_some(), &mut done);
+        preview::beside(ui, &about, desk.previews, seen, |ui, least| {
+            find_field(ui, &mut window.table.filter, facts.download.is_none());
+            ui.add_enabled_ui(facts.download.is_none(), |ui| {
+                draw_table(ui, window, &keys, &cells, found.is_some(), least, &mut done);
+            });
         });
         let table_end = ui.min_rect().bottom();
         if let Some(loading) = &facts.download {
@@ -388,7 +398,6 @@ fn cells(project: &CloudProject, renaming: Option<&Renaming>) -> Vec<Cell> {
         Cell::text(words::recent_moment(&newest.saved_at))
             .secondary()
             .sort_by(SortKey::Number(words::seconds(&newest.saved_at))),
-        Cell::text(&newest.computer).secondary(),
         Cell::text(words::size(newest.size_bytes))
             .sort_by(SortKey::Number(newest.size_bytes as f64)),
     ]
@@ -400,6 +409,7 @@ fn draw_table(
     keys: &[RowKey],
     cells: &[Vec<Cell>],
     is_any_found: bool,
+    least: f32,
     done: &mut Done,
 ) {
     let top = ui.cursor().top();
@@ -409,13 +419,10 @@ fn draw_table(
     let columns = [
         Column::reading("Name", 110.0),
         Column::words("Last saved", fitted(ui, "Last saved", 1)),
-        Column::words("Computer", fitted(ui, "Computer", 2).min(WIDEST_COMPUTER)),
-        Column::number("Size", fitted(ui, "Size", 3) + DIALOG_BODY_INSET - CELL_PAD),
+        Column::number("Size", fitted(ui, "Size", 2) + DIALOG_BODY_INSET - CELL_PAD),
     ];
-    let size = egui::vec2(
-        ui.available_width(),
-        table_height(ui, cells.len(), window.below),
-    );
+    let (height, room) = table_height(ui, cells.len(), window.below, least);
+    let size = egui::vec2(ui.available_width(), room);
     let editor = (window.renaming.as_mut())
         .filter(|renaming| !renaming.is_sent)
         .and_then(|renaming| {
@@ -439,7 +446,7 @@ fn draw_table(
             .standard_rows()
             .edge_inset(DIALOG_BODY_INSET)
             .ends_on_rule()
-            .max_height(size.y)
+            .max_height(height)
             .editing(editor)
             .edits_as_read()
             .show(ui, |row| cells[row].clone())

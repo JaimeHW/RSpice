@@ -9,6 +9,7 @@ use super::super::facts::free_in;
 use super::super::{
     Account, Ask, AskedFor, EachSave, Facts, InCloud, Known, NotSent, Sending, Versions, title,
 };
+use super::preview::{self, Seen};
 use super::{Desk, Windows, download, keep_below, question, selected, show_not_read, table_height};
 use crate::time_compat::Instant;
 use crate::ui::widgets::table::{
@@ -18,7 +19,7 @@ use crate::ui::widgets::{
     DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows,
 };
 use crate::workbench::publish::words;
-use crate::workbench::window_parts::{QUIET, WIDE, note, sentence, small};
+use crate::workbench::window_parts::{QUIET, WITH_PREVIEW, note, sentence, small};
 
 const EACH_SAVE: [EachSave; 3] = [
     EachSave::WithResults,
@@ -319,17 +320,22 @@ fn show_list(
     };
     dialog = dialog
         .description("The versions of a project in the cloud, the newest first.")
-        .size(DialogSize::Transaction)
-        .width_from_content(WIDE)
+        .size(DialogSize::WideWorkflow)
+        .width_from_content(WITH_PREVIEW)
         .flush_body()
         .overlay_scrollbar()
         .interaction_enabled(window.deleting.is_none());
     let mut each_save = None;
     let mut deletes_by_key = false;
+    let seen = version.map_or(Seen::Nothing, |version| {
+        Seen::Version(version.preview.as_ref())
+    });
     let choice = dialog.show(ctx, |ui| {
-        ui.add_enabled_ui(facts.download.is_none(), |ui| {
-            each_save = head(ui, facts, front, &versions.project);
-            deletes_by_key = draw_table(ui, facts, window, &keys, row, versions);
+        preview::beside(ui, &[], desk.previews, seen, |ui, least| {
+            ui.add_enabled_ui(facts.download.is_none(), |ui| {
+                each_save = head(ui, facts, front, &versions.project);
+                deletes_by_key = draw_table(ui, facts, window, &keys, row, versions, least);
+            });
         });
         let table_end = ui.min_rect().bottom();
         if let Some(loading) = &facts.download {
@@ -455,6 +461,7 @@ fn draw_table<'a>(
     keys: &[RowKey],
     row: impl Fn(usize) -> Row<'a>,
     versions: &Versions,
+    least: f32,
 ) -> bool {
     // The columns are as wide as the longest date and size there can be, so
     // that a long list is read only where it shows.
@@ -478,10 +485,8 @@ fn draw_table<'a>(
         Column::reading("Contents", 120.0).unsortable(),
         Column::number("Size", size).unsortable(),
     ];
-    let size = egui::vec2(
-        ui.available_width(),
-        table_height(ui, keys.len(), window.below),
-    );
+    let (height, room) = table_height(ui, keys.len(), window.below, least);
+    let size = egui::vec2(ui.available_width(), room);
     let table = &mut window.table;
     let top_down = egui::Layout::top_down(egui::Align::Min);
     let response = (ui.allocate_ui_with_layout(size, top_down, |ui| {
@@ -492,7 +497,7 @@ fn draw_table<'a>(
             .standard_rows()
             .edge_inset(DIALOG_BODY_INSET)
             .ends_on_rule()
-            .max_height(size.y)
+            .max_height(height)
             .show(ui, |index| cells(facts, row(index)))
     }))
     .inner;

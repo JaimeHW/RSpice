@@ -10,8 +10,10 @@ use crate::ui::widgets::{
     Problem, paint_problem_mark,
 };
 
-/// How wide a window with a form or a list is, and a small one.
+/// How wide a window with a form or a list is, one with a preview beside its
+/// list, and a small one.
 pub(crate) const WIDE: f32 = 640.0;
+pub(crate) const WITH_PREVIEW: f32 = 960.0;
 pub(crate) const SMALL: f32 = 460.0;
 
 /// How long something is read before a window says so.

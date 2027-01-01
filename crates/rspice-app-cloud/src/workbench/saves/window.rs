@@ -5,6 +5,7 @@
 
 mod download;
 mod open_from_cloud;
+mod preview;
 mod question;
 mod save_to_cloud;
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod versions;
 use egui::{Context, Ui};
 use rspice_app_services::services::recent_files::project_folder;
 
+use super::previews::Previews;
 use super::title;
 use super::{Account, Ask, Facts, Known};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
@@ -48,6 +50,7 @@ pub(super) struct Windows {
 struct Desk<'a> {
     facts: &'a Facts,
     asks: &'a mut Vec<Ask>,
+    previews: &'a mut Previews,
     open: &'a mut OpenWindows,
     account: &'a mut CloudAccountService,
     /// The command to go on with once the window is drawn.
@@ -104,6 +107,7 @@ fn draw(
     let mut desk = Desk {
         facts: &own.saves.facts,
         asks: &mut own.saves.asks,
+        previews: &mut own.saves.previews,
         open: &mut cx.state.saves,
         account: &mut own.account,
         then: None,
@@ -235,17 +239,22 @@ fn selected(table: &mut TableState, keys: &[RowKey]) -> Option<usize> {
 }
 
 /// How tall a table of `rows` rows is that leaves `below` for what stands
-/// under it. It ends with a whole row.
-fn table_height(ui: &Ui, rows: usize, below: f32) -> f32 {
+/// under it, and how much room it takes to end at `least` or further down. It
+/// ends with a whole row.
+fn table_height(ui: &Ui, rows: usize, below: f32, least: f32) -> (f32, f32) {
     /// The most rows where nothing says how tall the window may be.
     const MOST_ROWS: f32 = 16.0;
     /// The fewest, so that a list never closes altogether.
     const FEWEST_ROWS: f32 = 1.0;
     let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
-    let fit = Dialog::body_ceiling(ui).map_or(MOST_ROWS, |end| {
-        ((end - below - ui.cursor().top() - lines.head) / lines.row).floor()
+    let top = ui.cursor().top();
+    let end = Dialog::body_ceiling(ui).map(|end| end - below);
+    let fit = end.map_or(MOST_ROWS, |end| {
+        ((end - top - lines.head) / lines.row).floor()
     });
-    lines.head + (rows as f32).min(fit.max(FEWEST_ROWS)) * lines.row
+    let height = lines.head + (rows as f32).min(fit.max(FEWEST_ROWS)) * lines.row;
+    let least = end.map_or(least, |end| end.min(least));
+    (height, height.max(least - top))
 }
 
 /// Draw the rule between a table and what stands under it, and remember how

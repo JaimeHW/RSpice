@@ -9,7 +9,9 @@ use super::super::{
     Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
     InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
 };
-use super::{Desk, OpenWindows, Windows, open_from_cloud, question, save_to_cloud, versions};
+use super::{
+    Desk, OpenWindows, Previews, Windows, open_from_cloud, question, save_to_cloud, versions,
+};
 use crate::services::cloud_account::{
     CloudAccountAvailability, CloudAccountService, CloudSessionPhase, CloudSessionSnapshot,
 };
@@ -26,6 +28,7 @@ pub(super) struct Bench {
     pub facts: Facts,
     pub open: OpenWindows,
     pub windows: Windows,
+    pub previews: Previews,
     pub account: CloudAccountService,
     /// What was asked for and not taken up yet.
     asks: Vec<Ask>,
@@ -47,6 +50,7 @@ impl Bench {
             facts,
             open: OpenWindows::default(),
             windows: Windows::default(),
+            previews: Previews::default(),
             account: signed_in(CloudSessionPhase::Active),
             asks: Vec::new(),
             taken: Vec::new(),
@@ -69,6 +73,7 @@ impl Bench {
             let mut desk = Desk {
                 facts: &self.facts,
                 asks: &mut self.asks,
+                previews: &mut self.previews,
                 open: &mut self.open,
                 account: &mut self.account,
                 then: None,
