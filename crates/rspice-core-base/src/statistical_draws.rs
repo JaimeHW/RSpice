@@ -25,7 +25,9 @@ use crate::log_scope::{self, LogScope, LogScopeGuard};
 
 /// Whether a quantity varies once for the whole circuit, once per instance,
 /// or by a part's stated tolerance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum DrawKind {
     Process,
     Mismatch,
@@ -62,7 +64,9 @@ pub fn tolerance_owner(name: &str) -> Option<String> {
 }
 
 /// Whose quantity a draw varies.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum DrawOwner {
     /// A parameter of the whole circuit.
     Global,
@@ -73,7 +77,7 @@ pub enum DrawOwner {
 }
 
 /// The distribution a quantity is drawn from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DrawDistribution {
     Gaussian,
     Uniform,
@@ -88,7 +92,7 @@ pub enum DrawDistribution {
 
 /// A quantity's spread in its own unit: a standard deviation, or the half
 /// width of a range.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DrawSpread {
     StandardDeviation(f64),
     HalfRange(f64),
@@ -104,7 +108,7 @@ impl DrawSpread {
 }
 
 /// One quantity a trial varied, as its author states it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VariedQuantity {
     /// What the author calls it: `vth0`, `rsh`, `dvthn`.
     pub parameter: String,
@@ -154,19 +158,20 @@ impl VariedQuantity {
 pub struct QuantityKey(u8, String, String);
 
 /// One quantity and the value one trial drew for it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Draw {
     pub quantity: VariedQuantity,
     pub value: f64,
 }
 
 /// Everything one trial drew, in the order it first drew each quantity.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TrialDraws {
     pub draws: Vec<Draw>,
     /// Draws of a deck's statistical functions made outside any definition
     /// that names what they vary, so they cannot be named here.
     pub unattributed: usize,
+    #[serde(skip)]
     recorded: HashSet<QuantityKey>,
 }
 
@@ -283,6 +288,15 @@ impl DrawRecorder {
     #[must_use]
     pub fn snapshot(&self) -> TrialDraws {
         self.lock().clone()
+    }
+
+    /// Record what a trial solved elsewhere drew, in its order.
+    pub fn add(&self, drawn: TrialDraws) {
+        let mut own = self.lock();
+        own.unattributed += drawn.unattributed;
+        for draw in drawn.draws {
+            own.add(draw);
+        }
     }
 
     /// Everything recorded so far, leaving the recorder empty.
