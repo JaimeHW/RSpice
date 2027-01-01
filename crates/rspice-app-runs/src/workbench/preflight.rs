@@ -1951,17 +1951,16 @@ fn field_finding(name: &str, refusal: &FieldRefusal) -> (Option<String>, String)
     }
     let error = refusal.reason.trim().trim_end_matches('.');
     let missing = match error {
-        "This analysis has no probe" => Some(("no probe", "Choose the loop's probe to run")),
-        NO_SWEPT_NAME => Some(("nothing to sweep", "Choose what it steps")),
-        NO_NESTED_NAME => Some((
-            "nothing in its nested sweep to step",
-            "Choose what the nested sweep steps",
-        )),
-        "output node is empty" => Some(("no output node", "Choose the node the noise is read at")),
+        "This analysis has no probe" => Some(("has no probe", "Choose the loop's probe to run")),
+        NO_SWEPT_NAME => Some((error, "Choose what to sweep")),
+        NO_NESTED_NAME => Some((error, "Choose what the second sweep steps")),
+        "output node is empty" => {
+            Some(("has no output node", "Choose the node the noise is read at"))
+        }
         _ => None,
     };
-    if let Some((lack, change)) = missing {
-        return (Some(format!("{name} has {lack}")), change.to_owned());
+    if let Some((lacks, change)) = missing {
+        return (Some(format!("{name} {lacks}")), change.to_owned());
     }
     let Some((field, _)) = error.split_once(": ") else {
         return (

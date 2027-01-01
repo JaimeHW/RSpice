@@ -32,7 +32,7 @@ impl RequiredField {
             Self::StepTime => "a step time",
             Self::StartTime => "a start time",
             Self::SweepSource => "something to sweep",
-            Self::NestedSweepSource => "something for its nested sweep to step",
+            Self::NestedSweepSource => "something to step in its second sweep",
             Self::InputNode => "an input node",
             Self::InputSource => "an input source",
             Self::OutputNode => "an output node",

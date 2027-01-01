@@ -54,10 +54,10 @@ const NESTED: AxisRows = AxisRows {
 };
 
 /// Said of a DC sweep that names nothing to step.
-pub const NO_SWEPT_NAME: &str = "choose what the sweep steps";
+pub const NO_SWEPT_NAME: &str = "needs something to sweep";
 
 /// Said of a nested sweep that names nothing to step.
-pub const NO_NESTED_NAME: &str = "choose what the nested sweep steps";
+pub const NO_NESTED_NAME: &str = "needs something to step in its second sweep";
 
 /// One axis as its rows hold it.
 struct TypedAxis<'a> {
