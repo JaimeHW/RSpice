@@ -15,8 +15,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight;
 use crate::workbench::chrome::toolbar::reference_pvt_label;
 use crate::workbench::chrome::toolbar::run_config_chip::{
-    ChipState, RunChipRequest, clear_temperature_refusal, deck_chip, refuse_temperature,
-    run_config_selector,
+    ChipState, DrawnPoint, RunChipRequest, clear_temperature_refusal, deck_chip,
+    refuse_temperature, run_config_selector,
 };
 use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, RunPress, run_controls};
 use crate::workbench::docks::setup_panel;
@@ -59,12 +59,15 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
         }
         return;
     }
+    let drawn = (cx.wb.workspace == Workspace::Design)
+        .then(|| DrawnPoint::of(cx.model))
+        .flatten();
     if names_target
         && let Some(request) = run_config_selector(
             ui,
             cx.model,
             cx.wb.number_locale,
-            &chip_state(cx),
+            (&chip_state(cx), drawn.as_ref()),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
             layout.run_control_height,
         )
@@ -99,6 +102,9 @@ fn apply_run_chip_request(
         }
         RunChipRequest::EditSetup => {
             cx.execute(SimulateCommand::Page(cx.state.simulation_page).key());
+        }
+        RunChipRequest::DrawingPoint(analysis) => {
+            cx.model.simulation.select_point_of(analysis);
         }
         RunChipRequest::ActivatePlan(id) => {
             crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);

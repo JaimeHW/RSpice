@@ -70,6 +70,27 @@ pub(in crate::workbench) enum RunChipRequest {
     Repair(PreflightRemediation),
     /// The greyed chip was pressed: why it is unavailable.
     Refused(String),
+    /// Read the drawing's values at the point this analysis of the run
+    /// shown was solved at.
+    DrawingPoint(usize),
+}
+
+/// The point the values on the drawing are read at, where the run shown was
+/// solved at several.
+pub(in crate::workbench) struct DrawnPoint {
+    pub run: u64,
+    pub name: String,
+}
+
+impl DrawnPoint {
+    /// The drawing's, as `model` stands; none where the run has one point.
+    pub(in crate::workbench) fn of(model: &Model) -> Option<Self> {
+        let point = model.simulation.point_shown_of_several()?;
+        Some(Self {
+            run: model.simulation.active_run()?.id,
+            name: crate::state::point_name(point),
+        })
+    }
 }
 
 /// What the run chip says, as the session stands.
@@ -125,6 +146,10 @@ enum ChipLead {
 /// The popover's heads and its words.
 const MODE_HEAD: &str = "Run mode";
 const PLAN_HEAD: &str = "Test";
+/// The head over the points the drawing's values can be read at, and the
+/// words before the one they are.
+const DRAWING_HEAD: &str = "Values on the drawing";
+const DRAWN_AT: &str = "Values at";
 /// The point a plain Run runs at, as ADE names it.
 const NOMINAL_HEAD: &str = "Nominal";
 /// What the Nominal head adds while Run uses Monte Carlo: every trial loads
@@ -205,6 +230,28 @@ struct RunConfigChipCopy {
 
 /// Where a failed run's chip sends the reader for the whole error.
 const SEE_RUNS: &str = " \u{00b7} Runs tab";
+
+impl RunConfigChipCopy {
+    /// Say the point the drawing's values are read at: under a finished
+    /// run's name, in place of its tasks and their time, and in what the
+    /// chip says when it is pointed at.
+    fn with_drawn_point(mut self, state: &ChipState<'_>, drawn: Option<&DrawnPoint>) -> Self {
+        let Some(drawn) = drawn else {
+            return self;
+        };
+        if matches!(state, ChipState::Finding(_)) {
+            return self;
+        }
+        self.accessibility = format!(
+            "{} The drawing shows run {} at {}.",
+            self.accessibility, drawn.run, drawn.name
+        );
+        if matches!(state, ChipState::Finished { unmet: None, .. }) {
+            self.summary = format!("{DRAWN_AT} {}", drawn.name);
+        }
+        self
+    }
+}
 
 fn run_config_chip_copy(
     model: &Model,
@@ -662,19 +709,20 @@ fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) ->
 /// dispatcher's answer for Add analysis, says: both need an open test. A
 /// press opens the popover that picks the run mode, the test and the
 /// nominal point, or, on a finding, the row it is about; a press on the
-/// greyed chip asks for why it is greyed. Returns what the reader asked of
-/// it.
+/// greyed chip asks for why it is greyed. Over a drawing whose values come
+/// from one of several points, `drawn` names it, and the popover picks
+/// another. Returns what the reader asked of it.
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
     locale: UiNumberLocale,
-    state: &ChipState<'_>,
+    (state, drawn): (&ChipState<'_>, Option<&DrawnPoint>),
     add: CommandAvailability,
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let modes = modes_runs(model);
-    let copy = run_config_chip_copy(model, &modes, state);
+    let copy = run_config_chip_copy(model, &modes, state).with_drawn_point(state, drawn);
     let availability = add;
     let repair = match state {
         ChipState::Finding(issue) => Some(issue.remediation.clone()),
@@ -829,7 +877,7 @@ pub(in crate::workbench) fn run_config_selector(
         }
     }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
-        let rows = PopoverRows::of(model, locale, &modes);
+        let rows = PopoverRows::of(model, locale, &modes, drawn);
         // Within the room left of the chip's right edge, which the
         // popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
@@ -904,11 +952,21 @@ struct ReferenceRow {
     locale: UiNumberLocale,
 }
 
-/// What the popover lists: the run modes, the plans Run can run, and the
-/// nominal point a plain Run runs at.
+/// The points of the run shown that the drawing's values can be read at,
+/// each with one of its analyses there.
+struct DrawingRows {
+    run: u64,
+    points: Vec<(usize, String)>,
+    shown: usize,
+}
+
+/// What the popover lists: the run modes, the plans Run can run, the points
+/// the drawing's values can be read at, and the nominal point a plain Run
+/// runs at.
 struct PopoverRows {
     modes: Vec<ModeRow>,
     plans: Vec<PlanRow>,
+    drawing: Option<DrawingRows>,
     reference: ReferenceRow,
     /// Run uses Monte Carlo, whose trials vary around the nominal point.
     monte_carlo: bool,
@@ -920,7 +978,12 @@ struct PopoverRows {
 impl PopoverRows {
     /// Every test of the project in the tests list's order, so picking one
     /// leaves every row where it was.
-    fn of(model: &Model, locale: UiNumberLocale, modes: &ModeRuns) -> Self {
+    fn of(
+        model: &Model,
+        locale: UiNumberLocale,
+        modes: &ModeRuns,
+        drawn: Option<&DrawnPoint>,
+    ) -> Self {
         let setup = &model.sim_setup;
         let open = setup.stable_analysis_plan().ok().map(|plan| plan.id());
         let plans: Vec<PlanRow> = setup
@@ -949,9 +1012,27 @@ impl PopoverRows {
                     .flatten(),
             })
             .collect();
+        let drawing = drawn.map(|drawn| {
+            let points: Vec<_> = model
+                .simulation
+                .points_of_the_run_shown()
+                .into_iter()
+                .map(|(at, point)| (at, crate::state::point_name(point)))
+                .collect();
+            let shown = points
+                .iter()
+                .position(|(_, name)| *name == drawn.name)
+                .unwrap_or(0);
+            DrawingRows {
+                run: drawn.run,
+                points,
+                shown,
+            }
+        });
         Self {
             modes,
             plans,
+            drawing,
             reference: ReferenceRow {
                 celsius: reference.temperature_celsius,
                 policy: model.preferences.quantity_presentation_policy(),
@@ -1040,17 +1121,85 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
     let footer_h = compact_height(&t.metrics) + 2.0 * FOOTER_PAD;
     let reference_h = lines.head + lines.row * rows.reference_labels().len() as f32;
     // Below the chip the tests have the rest of the screen, less their head,
-    // the Nominal section and the foot.
+    // the Nominal section and the foot. The drawing's points share it: their
+    // head and at most half the rows.
+    let heads = lines.head * if rows.drawing.is_some() { 2.0 } else { 1.0 };
     let room = (ui.ctx().content_rect().bottom()
         - ui.cursor().top()
-        - lines.head
+        - heads
         - reference_h
         - footer_h
         - SCREEN_MARGIN)
         .max(lines.row * 3.0);
-    let test = test_section(ui, rows, room, opening);
+    let points_h = rows.drawing.as_ref().map_or(0.0, |drawing| {
+        (lines.row * drawing.points.len() as f32)
+            .min(lines.row * POINT_ROWS)
+            .min(room * 0.5)
+    });
+    let test = test_section(ui, rows, room - points_h, opening);
+    let point = rows
+        .drawing
+        .as_ref()
+        .and_then(|drawing| drawing_section(ui, drawing, points_h, opening));
     let reference = reference_section(ui, rows, opening);
-    footer(ui).or(reference).or(test).or(mode)
+    footer(ui).or(reference).or(point).or(test).or(mode)
+}
+
+/// How many of the run's points show before their list scrolls.
+const POINT_ROWS: f32 = 6.0;
+
+/// The points of the run shown, under a head that names the run: each with
+/// its radio mark, filled on the one the drawing's values are read at. The
+/// rows scroll within `height`. Returns the point the reader picked, which
+/// Results then shows as well.
+fn drawing_section(
+    ui: &mut Ui,
+    drawing: &DrawingRows,
+    height: f32,
+    opening: bool,
+) -> Option<RunChipRequest> {
+    let t = Tokens::get(ui.ctx());
+    section_head(
+        ui,
+        "workbench.run_chip.drawing",
+        Column::reading(DRAWING_HEAD, 0.0)
+            .unsortable()
+            .end_text(format!("Run {}", drawing.run)),
+    );
+    let picks: Vec<Pick<'_>> = drawing
+        .points
+        .iter()
+        .enumerate()
+        .map(|(at, (_, name))| Pick {
+            name,
+            label: name.clone(),
+            chosen: at == drawing.shown,
+        })
+        .collect();
+    let row = LineHeights::standard(&t).row;
+    let mut area = menu_scroll_area(row * picks.len() as f32, height);
+    if opening {
+        // The point shown is in sight, a row above it as well.
+        area = area.vertical_scroll_offset(row * drawing.shown.saturating_sub(1) as f32);
+    }
+    let picked = area
+        .id_salt("workbench.run_chip.drawing")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            pick_rows(
+                ui,
+                "workbench.run_chip.point",
+                &picks,
+                None,
+                (false, opening),
+                |_, _, _, _| {},
+            )
+        })
+        .inner;
+    picked
+        .pressed
+        .and_then(|row| drawing.points.get(row))
+        .map(|(at, _)| RunChipRequest::DrawingPoint(*at))
 }
 
 /// What a section of pick-one rows keeps while the popover stays open: the
@@ -1154,6 +1303,11 @@ fn pick_rows(
     for (index, pick) in picks.iter().enumerate() {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+        // A run may list thousands of points: only the rows in sight, and
+        // the one the keyboard is on, are drawn.
+        if index != keys.row && !ui.is_rect_visible(rect) {
+            continue;
+        }
         // One stop for Tab: only the row the keyboard is on takes it.
         let sense = if index == keys.row {
             egui::Sense::click()
