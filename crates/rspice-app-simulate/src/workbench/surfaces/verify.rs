@@ -132,8 +132,8 @@ pub fn select_soa_check(
 }
 
 /// The run the plan compares other runs against, by its identity.
-pub fn reference_run(model: &Model, simulate: &SimulateState) -> Option<crate::product::RunId> {
-    active_regression_baseline(model, simulate)
+pub fn reference_run(model: &Model) -> Option<crate::product::RunId> {
+    active_regression_baseline(model)
 }
 
 /// Whether `run` may become the plan's reference run, and why not when it

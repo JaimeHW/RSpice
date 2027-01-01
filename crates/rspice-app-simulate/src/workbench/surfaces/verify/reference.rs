@@ -243,7 +243,7 @@ pub(super) fn reference_runs(model: &Model) -> Vec<usize> {
 /// it is still being compared, so that the page looks again.
 pub(crate) fn refresh(cx: &mut Cx<'_, SimulateFeature>) -> bool {
     let mut comparison = std::mem::take(&mut cx.state.verification.reference);
-    comparison.refresh(cx.model, cx.state);
+    comparison.refresh(cx.model);
     let comparing = comparison.comparing.is_some();
     cx.state.verification.reference = comparison;
     comparing
@@ -261,7 +261,7 @@ impl ReferenceComparison {
         self.pair.as_ref()?.as_ref().ok()
     }
 
-    fn refresh(&mut self, model: &Model, simulate: &SimulateState) {
+    fn refresh(&mut self, model: &Model) {
         self.find_references(model);
         let pairing = Pairing {
             plan: model
@@ -270,7 +270,7 @@ impl ReferenceComparison {
                 .as_ref()
                 .map(crate::simulation::plan::SimulationPlan::id),
             policy: active_regression_specification_policy(model),
-            reference: active_regression_baseline(model, simulate).map(|id| {
+            reference: active_regression_baseline(model).map(|id| {
                 (
                     id,
                     model
@@ -297,7 +297,7 @@ impl ReferenceComparison {
                 rules: rules.to_vec(),
             });
             self.builds += 1;
-            self.build(model, simulate, pairing.policy, same_runs);
+            self.build(model, pairing.policy, same_runs);
         }
         if let (Some(comparing), Some(Ok(compared))) = (&mut self.comparing, &self.pair) {
             let mut answered = Vec::new();
@@ -346,13 +346,7 @@ impl ReferenceComparison {
 
     /// Make the rows, keeping from the last ones what was compared under the
     /// same tolerance where `same_runs` are compared, and start on the rest.
-    fn build(
-        &mut self,
-        model: &Model,
-        simulate: &SimulateState,
-        policy: RegressionSpecificationPolicy,
-        same_runs: bool,
-    ) {
+    fn build(&mut self, model: &Model, policy: RegressionSpecificationPolicy, same_runs: bool) {
         if let Some(comparing) = self.comparing.take() {
             comparing.cancel();
         }
@@ -360,7 +354,7 @@ impl ReferenceComparison {
         self.has_waveforms = false;
         self.signals = Signals::default();
         self.revision += 1;
-        let (reference, current) = match regression_run_pair(model, simulate) {
+        let (reference, current) = match regression_run_pair(model) {
             Ok(pair) => pair,
             Err(why) => {
                 self.pair = Some(Err(why));
@@ -461,16 +455,16 @@ impl ReferenceComparison {
 
     /// Wait until every waveform is compared, for a test that reads the rows.
     #[cfg(test)]
-    pub(super) fn settle(&mut self, model: &Model, simulate: &SimulateState) {
+    pub(super) fn settle(&mut self, model: &Model) {
         let started = std::time::Instant::now();
-        self.refresh(model, simulate);
+        self.refresh(model);
         while self.comparing.is_some() {
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(60),
                 "the waveforms are compared"
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
-            self.refresh(model, simulate);
+            self.refresh(model);
         }
     }
 }
@@ -480,7 +474,7 @@ impl ReferenceComparison {
 fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let session = &cx.state.verification;
     let comparison = &session.reference;
-    let reference = active_regression_baseline(cx.model, cx.state);
+    let reference = active_regression_baseline(cx.model);
     let current = cx.model.simulation.active_run().map(|run| run.name());
     let named = |name: &str| match current {
         Some(current) => format!("{current} against {name}"),
@@ -866,9 +860,7 @@ fn set_tolerance(
     text: &str,
 ) -> Result<(), String> {
     let rule = parse_tolerance_rule(text, target)?;
-    if let Some(receipt) = commit_regression_tolerance(cx, target, rule, name)? {
-        cx.model.record_plan_receipt(receipt);
-    }
+    commit_regression_tolerance(cx, target, rule, name)?;
     refresh(cx);
     Ok(())
 }

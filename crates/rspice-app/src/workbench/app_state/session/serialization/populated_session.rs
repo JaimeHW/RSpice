@@ -316,8 +316,6 @@ fn populate_workbench(
     state.simulate.simulation_page = SimulationPage::Outputs;
     state.simulate.verification.corners_by_point = true;
     state.simulate.verification.corners_failing_only = true;
-    state.simulate.verification.regression_baseline_run =
-        Some(rspice_app_state::product::RunId::new());
     state.simulate.active_analysis_instance = Some(operating_point);
     state.simulate.selected_specification = Some("gain".to_owned());
     state.simulate.selected_design_variable = Some("rload".to_owned());

@@ -36,7 +36,7 @@ fn draw(harness: &mut FeatureHarness<SimulateFeature>) {
 /// Wait until the waveforms are compared, and put the lines in order.
 fn settle(harness: &mut FeatureHarness<SimulateFeature>) {
     let mut comparison = std::mem::take(&mut harness.state.verification.reference);
-    comparison.settle(&harness.model, &harness.state);
+    comparison.settle(&harness.model);
     harness.state.verification.reference = comparison;
     let session = &mut harness.state.verification;
     let comparison = &session.reference;
@@ -579,6 +579,65 @@ fn choosing_a_reference_commits_it() {
     );
     assert_eq!(plan_revision(&harness).get(), before.get() + 1);
     assert!(comparison(&harness).tally().is_some());
+}
+
+/// The choice of a reference, a tolerance and a deleted rule are each one
+/// step of Undo on the history the test's other edits are on, and taking the
+/// choice back lets the run go.
+#[test]
+fn each_edit_of_the_reference_page_is_one_step_of_undo() {
+    let mut harness = compared();
+    draw(&mut harness);
+    let plan_id = harness
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("the plan")
+        .id();
+    let reference = harness.model.simulation.retained.runs[0].run_id;
+    harness
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan_id)
+        .regression_baseline_run = None;
+    let held = |harness: &FeatureHarness<SimulateFeature>| {
+        let payload = harness
+            .model
+            .workspace
+            .content
+            .plan_data(plan_id)
+            .expect("the plan's own data");
+        (
+            payload.regression_baseline_run,
+            payload.regression_tolerances.clone(),
+        )
+    };
+    let before = held(&harness);
+    choose_reference(&mut harness.cx(), 0).expect("the offered run commits");
+    let chosen = held(&harness);
+    let target = row(&harness, "bw").target.clone().expect("a target");
+    set_tolerance(&mut harness.cx(), &target, "bw", "rel 9 %").expect("the tolerance reads");
+    let tolerated = held(&harness);
+    delete_rule(&mut harness.cx(), &target).expect("the rule is there");
+    assert_eq!(held(&harness).1.len() + 1, tolerated.1.len());
+
+    for expected in [&tolerated, &chosen, &before] {
+        harness
+            .model
+            .undo_simulation_setup()
+            .expect("a step to take back")
+            .expect("the step is taken back");
+        assert_eq!(&held(&harness), expected);
+    }
+    assert!(harness.model.tests_comparing_with(reference).is_empty());
+    harness
+        .model
+        .redo_simulation_setup()
+        .expect("a step to put back")
+        .expect("the step is put back");
+    assert_eq!(held(&harness), chosen);
 }
 
 /// The select offers exactly the runs a reference commit accepts. A complete

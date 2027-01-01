@@ -982,7 +982,7 @@ fn verify_refuses_the_datasets_the_studio_refuses_and_names_why() {
 }
 
 /// Verify states the open test: opened on another test's run it shows that
-/// test's own newest, and never a reference another test set.
+/// test's own newest.
 #[test]
 fn verify_opens_on_the_open_tests_own_newest_run() {
     let mut harness = corner_app();
@@ -1003,11 +1003,8 @@ fn verify_opens_on_the_open_tests_own_newest_run() {
         )
     };
     let runs = vec![run(36, other), run(35, plan), run(34, plan)];
-    let others = runs[0].run_id;
     harness.model.simulation.retained.runs = runs.into();
     harness.model.simulation.place_shown_run(Some(0));
-    harness.state.verification.regression_baseline_run = Some(others);
-    assert_eq!(reference_run(&harness.model, &harness.state), None);
 
     let shown = |harness: &FeatureHarness<SimulateFeature>| {
         harness.model.simulation.active_run().map(|run| run.id)

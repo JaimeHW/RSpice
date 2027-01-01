@@ -3,8 +3,8 @@
 //! manager's view.
 //!
 //! None of it is evidence or project configuration. Of what is here, the
-//! session keeps only the regression baseline and how Corners is arranged;
-//! everything else is rebuilt on reopen.
+//! session keeps only how Corners is arranged; everything else is rebuilt on
+//! reopen.
 
 use super::*;
 
@@ -219,8 +219,6 @@ impl PartialEq for SpecificationInspectorDraft {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VerificationSessionState {
-    #[serde(default)]
-    pub regression_baseline_run: Option<crate::product::RunId>,
     /// The Monte Carlo table's limit cell open for entry. Transient: a limit
     /// is the plan's only once it is applied.
     #[serde(skip)]

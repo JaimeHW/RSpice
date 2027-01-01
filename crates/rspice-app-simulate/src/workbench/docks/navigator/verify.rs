@@ -123,7 +123,7 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
     }
     section_header(ui, "Runs", None);
     let active = model.simulation.active_run_index();
-    let reference = reference_run(model, navigator.simulate);
+    let reference = reference_run(model);
     let row = Tokens::get(ui.ctx()).metrics.row_h + ui.spacing().item_spacing.y;
     let in_view = rows_in_view(ui, row, runs.len());
     ui.add_space(in_view.start as f32 * row);
@@ -637,7 +637,7 @@ fn reference_flow(
     model: &Model,
     simulate: &SimulateState,
 ) -> VerificationFlowPresentation {
-    let Some(run) = reference_run(model, simulate).and_then(|reference| {
+    let Some(run) = reference_run(model).and_then(|reference| {
         model
             .simulation
             .retained

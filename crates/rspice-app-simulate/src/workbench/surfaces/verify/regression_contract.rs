@@ -45,7 +45,6 @@ pub(super) enum NoPair {
 /// compared.
 pub(super) fn regression_run_pair<'m>(
     model: &'m Model,
-    simulate: &SimulateState,
 ) -> Result<
     (
         &'m crate::state::SimulationRun,
@@ -61,7 +60,7 @@ pub(super) fn regression_run_pair<'m>(
         .map(crate::simulation::plan::SimulationPlan::id)
         .ok_or_else(|| NoPair::Because("No test is open.".to_owned()))?;
     validate_regression_run_for_plan(current, plan_id).map_err(NoPair::Because)?;
-    let chosen = active_regression_baseline(model, simulate).ok_or(NoPair::NoReference)?;
+    let chosen = active_regression_baseline(model).ok_or(NoPair::NoReference)?;
     if chosen == current.run_id {
         return Err(NoPair::Because(format!(
             "Run {} is the reference. Select a later run to compare it with.",
@@ -294,28 +293,14 @@ pub(super) fn regression_run_seal(
     })
 }
 
-pub(super) fn active_regression_baseline(
-    model: &Model,
-    simulate: &SimulateState,
-) -> Option<crate::product::RunId> {
-    let plan_id = model
-        .sim_setup
-        .analysis_plan
-        .as_ref()
-        .map(crate::simulation::plan::SimulationPlan::id)?;
+/// The run the active plan compares others against.
+pub(super) fn active_regression_baseline(model: &Model) -> Option<crate::product::RunId> {
+    let plan = model.sim_setup.analysis_plan.as_ref()?;
     model
         .workspace
         .content
-        .plan_data(plan_id)
-        .and_then(|payload| payload.regression_baseline_run)
-        .or(simulate.verification.regression_baseline_run)
-        // One set while another test was open is that test's.
-        .filter(|run| {
-            let held = model.simulation.retained.run_by_stable_id(*run);
-            held.is_none_or(|run| {
-                run.evidence_domain(Some(plan_id)) != crate::state::EvidenceDomain::AnotherPlan
-            })
-        })
+        .plan_data(plan.id())?
+        .regression_baseline_run
 }
 
 /// Whether the active plan can take `run_id` as its regression baseline
@@ -358,25 +343,34 @@ pub(super) fn regression_baseline_eligibility(
     Ok(plan_id)
 }
 
+/// Make `run_id` the run the active plan compares others against, as one
+/// step of Undo.
 pub(super) fn commit_regression_baseline(
     cx: &mut Cx<'_, SimulateFeature>,
     run_id: crate::product::RunId,
 ) -> Result<(), String> {
     let plan_id = regression_baseline_eligibility(cx.model, run_id)?;
-
-    let mut workspace = cx.model.workspace.clone();
-    let mut setup = cx.model.sim_setup.clone();
-    workspace
-        .content
-        .ensure_active_plan_data(plan_id)
-        .regression_baseline_run = Some(run_id);
-    setup
-        .commit_active_plan_configuration_change(format!("chose run {run_id} as the reference"))
+    let name = cx
+        .model
+        .simulation
+        .retained
+        .run_by_stable_id(run_id)
+        .map_or_else(String::new, |run| run.name().to_owned());
+    cx.model
+        .commit_plan_payload(
+            plan_id,
+            &format!("chose {name} as the reference"),
+            VerificationPage::Reference.label(),
+            |workspace, plan_id| {
+                workspace
+                    .content
+                    .ensure_active_plan_data(plan_id)
+                    .regression_baseline_run = Some(run_id);
+                Ok(())
+            },
+        )
         .map_err(|error| format!("{error}."))?;
-    cx.model.workspace = workspace;
-    cx.model.sim_setup = setup;
     invalidate_plan_bound_preflight(cx);
-    cx.state.verification.regression_baseline_run = Some(run_id);
     cx.state.verification.reference_edit = None;
     Ok(())
 }
@@ -600,14 +594,14 @@ pub(super) fn parse_tolerance_rule(
 }
 
 /// Make `rule` the tolerance the active plan holds for `target`, or leave the
-/// target without one when `rule` is `None`: one plan commit, and the line
-/// its receipt states; `None` when the plan already held exactly that.
+/// target without one when `rule` is `None`, as one step of Undo. Nothing is
+/// committed when the plan already held exactly that.
 pub(super) fn commit_regression_tolerance(
     cx: &mut Cx<'_, SimulateFeature>,
     target: &crate::state::RegressionTargetSelector,
     rule: Option<crate::state::RegressionToleranceRule>,
     name: &str,
-) -> Result<Option<String>, String> {
+) -> Result<(), String> {
     let plan = cx
         .model
         .sim_setup
@@ -623,6 +617,20 @@ pub(super) fn commit_regression_tolerance(
         ));
     }
     let plan_id = plan.id();
+    let held = cx
+        .model
+        .workspace
+        .content
+        .plan_data(plan_id)
+        .and_then(|payload| {
+            payload
+                .regression_tolerances
+                .iter()
+                .find(|held| held.target == *target)
+        });
+    if held == rule.as_ref() {
+        return Ok(());
+    }
     let detail = rule.as_ref().map_or_else(
         || format!("removed the tolerance of {name}"),
         |rule| {
@@ -632,41 +640,37 @@ pub(super) fn commit_regression_tolerance(
             )
         },
     );
-    let mut workspace = cx.model.workspace.clone();
-    let rules = &mut workspace
-        .content
-        .ensure_active_plan_data(plan_id)
-        .regression_tolerances;
-    match (rules.iter().position(|held| held.target == *target), rule) {
-        (Some(index), Some(rule)) if rules[index] == rule => return Ok(None),
-        (Some(index), Some(rule)) => rules[index] = rule,
-        (Some(index), None) => {
-            rules.remove(index);
-        }
-        (None, Some(rule)) => rules.push(rule),
-        (None, None) => return Ok(None),
-    }
-    workspace
-        .content
-        .validate_simulation_configuration()
-        .map_err(|error| error.to_string())?;
-    let mut setup = cx.model.sim_setup.clone();
-    let receipt = setup
-        .commit_active_plan_configuration_change(detail)
-        .map_err(|error| error.to_string())?;
-    cx.model.workspace = workspace;
-    cx.model.sim_setup = setup;
+    cx.model.commit_plan_payload(
+        plan_id,
+        &detail,
+        VerificationPage::Reference.label(),
+        |workspace, plan_id| {
+            let rules = &mut workspace
+                .content
+                .ensure_active_plan_data(plan_id)
+                .regression_tolerances;
+            let at = rules.iter().position(|held| held.target == *target);
+            match (at, rule) {
+                (Some(at), Some(rule)) => rules[at] = rule,
+                (Some(at), None) => {
+                    rules.remove(at);
+                }
+                (None, Some(rule)) => rules.push(rule),
+                (None, None) => {}
+            }
+            Ok(())
+        },
+    )?;
     invalidate_plan_bound_preflight(cx);
-    Ok(Some(receipt.status_line()))
+    Ok(())
 }
 
+/// Delete the tolerance rules on `orphaned`, which neither run holds, as one
+/// step of Undo.
 pub(super) fn remove_orphaned_regression_rules(
     cx: &mut Cx<'_, SimulateFeature>,
     orphaned: &[crate::state::RegressionTargetSelector],
-) -> Result<usize, String> {
-    if orphaned.is_empty() {
-        return Err("no orphaned regression tolerance is available to remove".to_owned());
-    }
+) -> Result<(), String> {
     let plan_id = cx
         .model
         .sim_setup
@@ -674,34 +678,41 @@ pub(super) fn remove_orphaned_regression_rules(
         .as_ref()
         .map(crate::simulation::plan::SimulationPlan::id)
         .ok_or_else(|| "no test is open".to_owned())?;
-    let mut workspace = cx.model.workspace.clone();
-    let payload = workspace.content.ensure_active_plan_data(plan_id);
-    let prior = payload.regression_tolerances.len();
-    payload
-        .regression_tolerances
-        .retain(|rule| !orphaned.contains(&rule.target));
-    let removed = prior - payload.regression_tolerances.len();
-    if removed == 0 {
-        return Err("the orphaned tolerance contract changed before removal".to_owned());
-    }
-    workspace
+    let removed = cx
+        .model
+        .workspace
         .content
-        .validate_simulation_configuration()
-        .map_err(|error| error.to_string())?;
-    let mut setup = cx.model.sim_setup.clone();
-    let receipt = setup
-        .commit_active_plan_configuration_change(if removed == 1 {
+        .plan_data(plan_id)
+        .map_or(0, |payload| {
+            payload
+                .regression_tolerances
+                .iter()
+                .filter(|rule| orphaned.contains(&rule.target))
+                .count()
+        });
+    if removed == 0 {
+        return Err("the test no longer holds it".to_owned());
+    }
+    cx.model.commit_plan_payload(
+        plan_id,
+        if removed == 1 {
             "deleted a tolerance rule whose target neither run holds"
         } else {
             "deleted the tolerance rules whose targets neither run holds"
-        })
-        .map_err(|error| error.to_string())?;
-    cx.model.workspace = workspace;
-    cx.model.sim_setup = setup;
+        },
+        VerificationPage::Reference.label(),
+        |workspace, plan_id| {
+            workspace
+                .content
+                .ensure_active_plan_data(plan_id)
+                .regression_tolerances
+                .retain(|rule| !orphaned.contains(&rule.target));
+            Ok(())
+        },
+    )?;
     invalidate_plan_bound_preflight(cx);
-    cx.model.record_plan_receipt(receipt.status_line());
     cx.state.verification.reference_edit = None;
-    Ok(removed)
+    Ok(())
 }
 
 /// What an exported comparison is of: the test's revision and tolerances, and
