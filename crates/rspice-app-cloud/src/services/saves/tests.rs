@@ -50,6 +50,7 @@ impl Desk {
         desk.write(
             "buck/bench/amp.cir",
             b"* A stage\n.include ../models/nmos.lib\n.include ../../shared/pmos.lib\n\
+              .include ../models/empty.lib\n\
               V1 in 0 PWL FILE=\"step.csv\"\nR1 in 0 1k\n.tran 1u 1m\n.end\n",
         );
         desk.write("buck/bench/step.csv", b"0 0\n1u 5\n");
@@ -58,6 +59,7 @@ impl Desk {
             b".model n1 nmos\n.include \"more/diode.lib\"\n",
         );
         desk.write("buck/models/more/diode.lib", b".model d1 d\n");
+        desk.write("buck/models/empty.lib", b"");
         desk.write("buck/notes.txt", b"Nothing reads this.");
         desk.write("shared/pmos.lib", b".model p1 pmos\n");
         desk.write(
@@ -174,9 +176,9 @@ fn number(stage: &Stage) -> u32 {
     }
 }
 
-/// What the project reads from its own folder goes along byte for byte, and
-/// what it reads from anywhere else is named. The second Save sends the
-/// project file alone.
+/// What the project reads from its own folder goes along byte for byte. What
+/// it reads from anywhere else is named, and so is a file with nothing in it.
+/// The second Save sends the project file alone.
 #[test]
 fn a_save_takes_along_what_the_project_reads_in_its_folder() {
     let desk = Desk::new();
@@ -211,12 +213,14 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
         .build()
         .unwrap()
         .block_on(desk.source().look(&[], true));
-    let stays = look.unwrap().stays;
+    let look = look.unwrap();
+    let stays = look.stays;
     assert_eq!(stays.len(), 1, "{stays:?}");
     assert!(
         Path::new(&stays[0]).ends_with("shared/pmos.lib"),
         "{stays:?}"
     );
+    assert_eq!(look.empty, ["models/empty.lib"]);
 
     let record = desk.record();
     assert_eq!(record.unsent, None);

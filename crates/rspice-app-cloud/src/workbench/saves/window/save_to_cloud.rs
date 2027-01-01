@@ -194,8 +194,15 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
         without_results,
     );
     rows.derived("From now on, each Save also goes to the cloud. RSpice sends only what changed.");
-    if let Some(stays) = stays_words(&here.stays_here) {
-        rows.derived(&stays);
+    let outside = [
+        "file outside the project's folder stays",
+        "files outside the project's folder stay",
+    ];
+    let empty = ["empty file stays", "empty files stay"];
+    for (files, which) in [(&here.stays_here, outside), (&here.empty_files, empty)] {
+        if let Some(stays) = stays_words(files, which) {
+            rows.derived(&stays);
+        }
     }
     // Nobody has a storage who cannot save.
     if matches!(facts.account, Account::SignedOut | Account::NoPlan) {
@@ -236,8 +243,8 @@ fn storage_bar(ui: &mut Ui, used: f32, added: f32, said: &str) {
 }
 
 /// "2 files outside the project's folder stay on this computer: nmos.lib and
-/// step.csv."
-fn stays_words(files: &[String]) -> Option<String> {
+/// step.csv." What they are is said for one file and for several.
+fn stays_words(files: &[String], [one, several]: [&str; 2]) -> Option<String> {
     /// The most files that are named.
     const NAMED: usize = 3;
     let name = |file: &String| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned();
@@ -249,13 +256,10 @@ fn stays_words(files: &[String]) -> Option<String> {
         });
     }
     let names = words::joined(&names);
-    match files.len() {
-        0 => None,
-        1 => Some(format!(
-            "1 file outside the project's folder stays on this computer: {names}."
-        )),
-        files => Some(format!(
-            "{files} files outside the project's folder stay on this computer: {names}."
-        )),
-    }
+    let (many, which) = match files.len() {
+        0 => return None,
+        1 => (1, one),
+        many => (many, several),
+    };
+    Some(format!("{many} {which} on this computer: {names}."))
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rspice_cloud_client::contract::StorageUse;
 
-use super::super::Sizes;
+use super::super::{Here, Sizes};
 use super::source;
 use crate::services::server::Answer;
 use crate::workbench::cloud::CloudFeature;
@@ -34,25 +34,27 @@ struct Found {
     /// What the cloud does not have.
     new: (u64, u64),
     stays: Vec<String>,
+    empty: Vec<String>,
 }
 
 impl Look {
-    /// What the windows show of it, with what the cloud has room for.
-    pub(super) fn shown(&self, storage: Option<StorageUse>) -> (Option<Sizes>, Vec<String>) {
+    /// Have `here` say it, with what the cloud has room for.
+    pub(super) fn show(&self, storage: Option<StorageUse>, here: &mut Here) {
         let Some(found) = &self.found else {
-            return (None, Vec::new());
+            return;
         };
         // Nothing is said of the room before the server said how much it is.
         let free = storage.map_or(u64::MAX, |storage| {
             storage.limit_bytes.saturating_sub(storage.used_bytes)
         });
-        let sizes = Sizes {
+        here.sizes = Some(Sizes {
             with_results: found.all.0,
             without_results: found.all.1,
             too_much_with_results: found.new.0.saturating_sub(free),
             too_much_without_results: found.new.1.saturating_sub(free),
-        };
-        (Some(sizes), found.stays.clone())
+        });
+        here.stays_here.clone_from(&found.stays);
+        here.empty_files.clone_from(&found.empty);
     }
 }
 
@@ -103,6 +105,7 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>) {
             all: contents.sizes(),
             new: contents.new_since(&version, &known),
             stays: contents.stays,
+            empty: contents.empty,
         })
     }));
 }

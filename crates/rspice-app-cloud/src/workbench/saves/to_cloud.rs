@@ -358,7 +358,6 @@ fn who(cx: &Cx<'_, CloudFeature>, account: Uuid) -> Option<Who> {
     }
 }
 
-
 /// The file of a project, and how its files are found.
 #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
 fn source(cx: &Cx<'_, CloudFeature>, binding: &PersistenceBinding) -> Source {
@@ -784,13 +783,15 @@ fn show_front(cx: &mut Cx<'_, CloudFeature>) {
         each_save: front.record.each_save,
         sending: (to_cloud.way_of(front.cloud)).map_or_else(|| front.said(), Way::said),
     });
-    let (sizes, stays_here) = to_cloud.sizes.shown(saves.facts.storage);
-    saves.facts.here = is_open.then(|| Here {
-        name: cx.model.workspace.content.project.name().to_owned(),
-        refused,
-        sizes,
-        stays_here,
-        cloud,
+    saves.facts.here = is_open.then(|| {
+        let mut here = Here {
+            name: cx.model.workspace.content.project.name().to_owned(),
+            refused,
+            cloud,
+            ..Here::default()
+        };
+        to_cloud.sizes.show(saves.facts.storage, &mut here);
+        here
     });
 }
 
