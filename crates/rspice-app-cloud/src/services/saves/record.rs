@@ -142,12 +142,6 @@ impl Record {
             ..Self::new(project, account, file, name)
         }
     }
-
-    /// The place of a file of a version on this computer.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn path_of(&self, role: ProjectFileRole, name: &str) -> PathBuf {
-        path_of(&self.file, role, name)
-    }
 }
 
 /// The files of a version of the cloud, as a request names them.
