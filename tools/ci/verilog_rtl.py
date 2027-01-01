@@ -128,10 +128,14 @@ def check_properties(checks, actual):
         want = dict(prop)
         if "file" not in want:
             want["file"] = checks["root"]
-        if prop["kind"] == "immediate":
+        if prop["kind"] == "immediate" or (prop["kind"] == "assume" and prop["edge"] is None):
             want.setdefault("clock", None)
-        elif "." not in want["clock"]:
-            got["clock"] = got["clock"].split(".")[-1]
+            require(want["clock"] is None and prop["edge"] is None, f"clock on immediate check {key}")
+        else:
+            require(isinstance(want.get("clock"), str) and want["clock"]
+                    and isinstance(got.get("clock"), str), f"missing clock {key}")
+            if "." not in want["clock"]:
+                got["clock"] = got["clock"].split(".")[-1]
         required = {"line", "scope", "label", "file", "kind", "clock", "edge", "samples",
                     "disabled", "vacuous", "attempts", "passed", "failed", "pending", "canceled"}
         require(required <= want.keys(), f"incomplete assertion expectation {key}")

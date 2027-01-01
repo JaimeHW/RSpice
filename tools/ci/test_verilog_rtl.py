@@ -100,6 +100,24 @@ class RtlReplay(unittest.TestCase):
             with self.subTest(keys=keys), self.assertRaises(ValueError):
                 rtl.check_run(self.spec, self.proc, report)
 
+    def test_immediate_assumption_and_clocked_assumption(self):
+        expected = self.spec["checks"]["properties"][0]
+        actual = self.report["properties"][0]
+        expected.update(kind="assume", edge=None, samples=3, disabled=0, vacuous=0,
+                        attempts=3, passed=3)
+        del expected["clock"]
+        actual.update(expected, clock=None)
+        rtl.check_run(self.spec, self.proc, self.report)
+        actual.update(clock="tb.dut.clk")
+        with self.assertRaises(ValueError):
+            rtl.check_run(self.spec, self.proc, self.report)
+        expected.update(clock="clk", edge="posedge")
+        actual.update(edge="posedge")
+        rtl.check_run(self.spec, self.proc, self.report)
+        actual.update(clock=None)
+        with self.assertRaises(ValueError):
+            rtl.check_run(self.spec, self.proc, self.report)
+
     def test_negative_requires_exact_diagnostic_and_termination(self):
         error = dict(severity="error", scope="tb.dut", file="tb.sv", line=12, tick=7, text="overflow")
         checks = self.spec["checks"]
