@@ -54,7 +54,7 @@ tokio = { version = "1", features = ["sync", "macros", "time", "rt-multi-thread"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false }
-rustls-platform-verifier = "0.6"
+rustls-platform-verifier = "0.7"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "aws-lc-rs"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http1", "tokio"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
