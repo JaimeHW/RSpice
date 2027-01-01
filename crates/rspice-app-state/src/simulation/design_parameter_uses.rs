@@ -52,8 +52,12 @@ use rspice_simulation_contract::design_variable_resolution::{
     is_known_to_the_engine, parameters_named_in,
 };
 
+pub use renamed_part::renamed_part;
+
 use crate::state::workspace::DesignProjection;
 use crate::state::{CellViewRef, Component, InstancePath, LibraryManager, SchematicState};
+
+mod renamed_part;
 
 /// One place in the design that names a parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]

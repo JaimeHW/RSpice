@@ -568,6 +568,21 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         Some(SimulationWorkflowDialog::DesignVariableImport(draft));
     overlays.push(("design variable import".to_owned(), app));
 
+    // The parts on the drawings that read a renamed variable, with every line
+    // the dialog can say.
+    let mut app = studio_route(SimulationPage::Variables, None);
+    app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::VariableOnDrawings(
+        rspice_app_simulate::workbench::state::VariableOnDrawingsDraft {
+            from: "vdd".to_owned(),
+            to: "vsup".to_owned(),
+            places: vec!["V1 value".to_owned(), "/amp/R3 value".to_owned()],
+            kept: vec!["the .param note".to_owned()],
+            other_tests: vec!["ota_tran".to_owned()],
+            error: Some("work/amp is read-only.".to_owned()),
+        },
+    ));
+    overlays.push(("variable on the drawings".to_owned(), app));
+
     overlays
 }
 
@@ -592,13 +607,19 @@ fn every_studio_workflow_draft_has_an_overlay_fixture() {
                     SimulationWorkflowDialog::CompareTests(_) => "CompareTests",
                     SimulationWorkflowDialog::DesignVariableImport(_) => "DesignVariableImport",
                     SimulationWorkflowDialog::RunSetup(_) => "RunSetup",
+                    SimulationWorkflowDialog::VariableOnDrawings(_) => "VariableOnDrawings",
                 })
         })
         .collect();
-    let missing: Vec<&str> = ["CompareTests", "DesignVariableImport", "RunSetup"]
-        .into_iter()
-        .filter(|variant| !opened.contains(variant))
-        .collect();
+    let missing: Vec<&str> = [
+        "CompareTests",
+        "DesignVariableImport",
+        "RunSetup",
+        "VariableOnDrawings",
+    ]
+    .into_iter()
+    .filter(|variant| !opened.contains(variant))
+    .collect();
     assert!(
         missing.is_empty(),
         "these workflow dialogs are outside every overlay sweep: {missing:?}"

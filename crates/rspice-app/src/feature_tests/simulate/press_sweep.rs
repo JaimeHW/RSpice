@@ -569,6 +569,7 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("compare tests", 0),
     ("setup of this run", 9),
     ("design variable import", 12),
+    ("variable on the drawings", 3),
 ];
 
 /// Distinct controls the sweep presses in total.
@@ -719,7 +720,9 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// Monte Carlo and Optimization became pages of their own after Corners &
 /// sweeps, with sixteen and four controls, and a catalogue fixture over each
 /// that opens the window the Analyses one contributed (225).
-const PRESSED_FLOOR: usize = 225;
+///
+/// The window over the parts that read a renamed variable brought three (228).
+const PRESSED_FLOOR: usize = 228;
 
 /// Controls that are wired to nothing.
 ///

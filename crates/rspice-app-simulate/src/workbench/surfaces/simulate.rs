@@ -34,6 +34,7 @@ pub(crate) mod tests_list;
 mod title_row;
 pub mod transient_checkpoint_exchange;
 pub mod variable_import;
+mod variable_on_drawings;
 pub mod workflows;
 pub mod workload;
 

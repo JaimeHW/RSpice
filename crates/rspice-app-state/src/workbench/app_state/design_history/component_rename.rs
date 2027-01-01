@@ -11,11 +11,12 @@ use crate::state::workspace::{PreparedReferences, ReferenceEdit};
 use rspice_design::references::DrawingRenames;
 use rspice_design::schematic::find_replace::Replacement;
 
-/// Only the Monte Carlo table's drawing edits join setup history in Simulate.
+/// Only the drawing edits made in Simulate, by the Monte Carlo table and by
+/// the rename of a variable, join the setup's history there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
     Design,
-    MonteCarlo,
+    Simulate,
 }
 
 #[derive(Debug, Clone)]
@@ -318,10 +319,22 @@ impl Model {
         &mut self,
         edits: &[(CellViewRef, Vec<(Component, Component)>)],
     ) -> Result<usize, String> {
-        self.replace_components_from(edits, "Edit part tolerances", Origin::MonteCarlo)
+        self.replace_components_from(edits, "Edit part tolerances", Origin::Simulate)
     }
 
-    pub fn next_project_step_is_tolerances(&self, undo: bool) -> bool {
+    /// Replace parts as an edit made in Simulate, which Undo takes back there
+    /// too, as [`Self::replace_part_tolerances`] does.
+    pub(super) fn replace_parts_from_simulate(
+        &mut self,
+        edits: &[(CellViewRef, Vec<(Component, Component)>)],
+        description: &str,
+    ) -> Result<usize, String> {
+        self.replace_components_from(edits, description, Origin::Simulate)
+    }
+
+    /// Whether the project's next step is an edit of the drawings made in
+    /// Simulate.
+    pub fn next_project_step_is_from_simulate(&self, undo: bool) -> bool {
         let stack = if undo {
             &self.project_design_history.undo
         } else {
@@ -330,7 +343,7 @@ impl Model {
         stack.last().is_some_and(|record| {
             matches!(
                 &record.body,
-                ProjectDesignBody::ComponentRename(change) if change.origin == Origin::MonteCarlo
+                ProjectDesignBody::ComponentRename(change) if change.origin == Origin::Simulate
             )
         })
     }

@@ -77,8 +77,20 @@ impl WorkflowDraft for crate::workbench::state::DesignVariableImportDraft {
     }
 }
 
+impl WorkflowDraft for crate::workbench::state::VariableOnDrawingsDraft {
+    fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+}
+
 pub(super) fn set_workflow_error(draft: &mut impl WorkflowDraft, error: String) {
     draft.set_error(error);
+}
+
+impl From<crate::workbench::state::VariableOnDrawingsDraft> for SimulationWorkflowDialog {
+    fn from(draft: crate::workbench::state::VariableOnDrawingsDraft) -> Self {
+        Self::VariableOnDrawings(draft)
+    }
 }
 
 impl From<crate::workbench::state::DesignVariableImportDraft> for SimulationWorkflowDialog {

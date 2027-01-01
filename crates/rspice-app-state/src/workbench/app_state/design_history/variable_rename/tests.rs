@@ -84,3 +84,39 @@ fn a_rename_reaches_every_place_of_the_test_in_one_step() {
     model.redo_simulation_setup().unwrap().unwrap();
     assert_eq!(*model.variable_uses(), *after);
 }
+
+/// The parts that read the old name take the new one when asked, as a step
+/// that Undo reaches from Simulate. What is not a part's own field is named.
+#[test]
+fn the_parts_on_the_drawing_take_the_name_in_a_step_of_their_own() {
+    use crate::state::{ComponentType, Point};
+    let mut model = Model::session_start();
+    let drawing = model.schematic.document_mut_for_test();
+    for (id, name, value) in [
+        (901, "R3", "{load}"),
+        (902, "R4", "load/2"),
+        (903, "R5", "1k"),
+    ] {
+        drawing.components.push(
+            Component::new(id, ComponentType::Resistor, Point::origin())
+                .with_name_value(name, value),
+        );
+    }
+    let readers = model.variable_on_drawings("LOAD", "rl");
+    assert_eq!(readers.places, ["R3 value", "R4 value"]);
+    assert!(readers.kept.is_empty());
+    assert!(model.variable_on_drawings("rl", "load").places.is_empty());
+
+    assert_eq!(model.rename_variable_on_drawings("load", "rl"), Ok(2));
+    let value = |id: u64| {
+        let parts = &model.schematic.document().components;
+        parts
+            .iter()
+            .find(|part| part.id == id)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!([value(901), value(902), value(903)], ["{rl}", "rl/2", "1k"]);
+    assert!(model.next_project_step_is_from_simulate(true));
+}

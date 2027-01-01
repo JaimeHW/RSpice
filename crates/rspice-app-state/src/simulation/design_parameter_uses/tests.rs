@@ -337,3 +337,39 @@ fn a_source_the_test_drives_with_a_stimulus_reads_its_fields_in_that_test() {
     );
     assert_eq!(places(&drawn, "VBIAS"), ["V1 value"]);
 }
+
+/// A part takes another name for a variable in what counts as a use of it,
+/// and keeps every other letter of its fields.
+#[test]
+fn a_part_takes_another_name_in_the_fields_that_read_it() {
+    let part = |kind, value: &str, params: &str| {
+        let mut part = Component::new(1, kind, crate::state::Point::origin());
+        part.value = value.to_owned();
+        part.params = params.to_owned();
+        part
+    };
+    let fields = |part: &Component| (part.value.clone(), part.params.clone());
+    for (held, after) in [
+        (
+            part(ComponentType::Resistor, "{w*2}", "TC1='w/w2'"),
+            Some(("{wn*2}".to_owned(), "TC1='wn/w2'".to_owned())),
+        ),
+        (
+            part(ComponentType::Resistor, "W", ""),
+            Some(("wn".to_owned(), String::new())),
+        ),
+        (part(ComponentType::Resistor, "10k", ""), None),
+        (
+            part(ComponentType::Nmos, "w", "W=w L={w/10}"),
+            Some(("w".to_owned(), "W=wn L={wn/10}".to_owned())),
+        ),
+    ] {
+        assert_eq!(
+            renamed_part(&held, "w", "wn").as_ref().map(fields),
+            after,
+            "{} {}",
+            held.value,
+            held.params
+        );
+    }
+}

@@ -190,8 +190,9 @@ fn setup_step(model: &Model, direction: HistoryDirection) -> NextStep {
     }
 }
 
-/// The Monte Carlo table writes to the drawings. Expose exactly those
-/// project steps in Simulate, in sequence with the setup edits on the page.
+/// The Monte Carlo table and the rename of a variable write to the drawings.
+/// Expose exactly those project steps in Simulate, in sequence with the setup
+/// edits on the page.
 fn tolerance_step_comes_first(
     model: &Model,
     symbol: &SymbolUiState,
@@ -199,7 +200,7 @@ fn tolerance_step_comes_first(
     direction: HistoryDirection,
 ) -> bool {
     workspace == Workspace::Simulate
-        && model.next_project_step_is_tolerances(direction == HistoryDirection::Undo)
+        && model.next_project_step_is_from_simulate(direction == HistoryDirection::Undo)
         && is_newer(
             project_sequence(model, direction),
             document_sequence(model, symbol, direction),

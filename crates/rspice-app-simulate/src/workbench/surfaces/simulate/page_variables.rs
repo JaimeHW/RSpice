@@ -1994,6 +1994,7 @@ fn rename(
             )
         ));
     }
+    super::variable_on_drawings::offer(cx, &stored.name, &to);
     Ok(())
 }
 

@@ -26,6 +26,7 @@ pub enum SimulationWorkflowDialog {
     CompareTests(CompareTestsDraft),
     DesignVariableImport(DesignVariableImportDraft),
     RunSetup(RunSetupDraft),
+    VariableOnDrawings(VariableOnDrawingsDraft),
 }
 
 /// Why an import of variables, or one row of it, cannot be taken.
@@ -329,6 +330,22 @@ pub struct CompareTestsDraft {
 pub struct RunSetupDraft {
     pub run: crate::product::RunId,
     pub all: bool,
+}
+
+/// A variable that took another name while parts on the drawings still read
+/// it by the old one, which the person may rename with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableOnDrawingsDraft {
+    pub from: String,
+    pub to: String,
+    /// The fields of the parts that read it, in words: `R3 value`.
+    pub places: Vec<String>,
+    /// What reads the old name and is not changed with the parts.
+    pub kept: Vec<String>,
+    /// The other tests that have a variable of the old name.
+    pub other_tests: Vec<String>,
+    /// Why the drawings did not take the change, once they refused it.
+    pub error: Option<String>,
 }
 
 /// One row of the sheet as the import reads it, before it is a variable.

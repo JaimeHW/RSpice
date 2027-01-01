@@ -60,6 +60,7 @@ pub use simulation_setup::{
 };
 pub use stimulus_library::KeptFile;
 pub use stimulus_use::{StimulusUseIndex, StimulusUseMemo, StimulusUser, StimulusUses};
+pub use variable_rename::DrawnReaders;
 pub use veriloga_build::{VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

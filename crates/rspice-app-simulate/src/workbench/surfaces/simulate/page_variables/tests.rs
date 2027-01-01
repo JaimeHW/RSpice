@@ -911,6 +911,40 @@ fn uses_counts_the_places_of_the_test_beside_those_of_the_design() {
     assert_eq!(unresolved.text, "1", "the test's places are known");
 }
 
+/// A rename asks about the parts on the drawing that read the variable, and
+/// renames them only when told to.
+#[test]
+fn a_rename_offers_the_parts_on_the_drawing() {
+    use crate::workbench::state::SimulationWorkflowDialog;
+    let (mut harness, _) = seeded(&[("W1", "4u"), ("W2", "8u")]);
+    using_rload(&mut harness).expect("the design resolves");
+    type_into(&mut harness, "W2", Col::Name, "Wp").expect("a free name");
+    assert!(
+        harness.state.simulation_workflow.is_none(),
+        "no part reads W2"
+    );
+
+    type_into(&mut harness, "W1", Col::Name, "Wn").expect("a free name");
+    let Some(SimulationWorkflowDialog::VariableOnDrawings(draft)) =
+        harness.state.simulation_workflow.clone()
+    else {
+        panic!("R4 reads W1, so the rename asks");
+    };
+    assert_eq!(draft.places, ["R4 value"]);
+    assert!(draft.other_tests.is_empty());
+    let value = |harness: &FeatureHarness<SimulateFeature>| {
+        let parts = &harness.model.schematic.document().components;
+        let part = parts.iter().find(|part| part.id == 902).expect("R4");
+        part.value.clone()
+    };
+    assert_eq!(value(&harness), "{W1*2}", "it waits for the answer");
+
+    let said =
+        super::super::variable_on_drawings::rename_parts(&mut harness.cx(), &draft).expect("R4");
+    assert_eq!(said, "Renamed W1 to Wn in 1 part.");
+    assert_eq!(value(&harness), "{Wn*2}");
+}
+
 #[test]
 fn find_in_design_selects_every_part_on_the_drawing_that_reads_the_name() {
     let (mut harness, plan_id) = seeded(&[("W1", "4u")]);
