@@ -642,6 +642,24 @@ impl Request for OpenSharedProject {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open the file that a project of the cloud has on this computer, in place of
+/// the open one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenCloudFile(pub std::path::PathBuf);
+
+impl Request for OpenCloudFile {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
+/// Let a version from the cloud take the place of the open project, as far as
+/// it is on its way.
+#[derive(Clone, Copy, Debug)]
+pub struct TakeCloudVersion;
+
+impl Request for TakeCloudVersion {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this text on the platform clipboard.
 #[derive(Clone, Debug)]
 pub struct ClipboardText(pub String);

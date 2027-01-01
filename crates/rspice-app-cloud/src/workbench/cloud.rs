@@ -19,9 +19,10 @@ use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
+use crate::workbench::lifecycle::project_lifecycle::WorkingStamp;
 use crate::workbench::live_session::{CloudHandles, Live};
 use crate::workbench::publish;
-use crate::workbench::saves;
+use crate::workbench::saves::{self, Coming, Taken};
 use crate::workbench::slots::CloudState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
@@ -111,6 +112,18 @@ impl CloudFeature {
     /// every frame.
     pub fn poll_saves(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
         saves::poll(cx, ctx);
+    }
+
+    /// The open project may go, as it is at `stamp`, for a version from the
+    /// cloud. Returns that version once it is here.
+    pub fn go_over(cx: &mut Cx<'_, CloudFeature>, stamp: WorkingStamp) -> Option<Coming> {
+        saves::go_over(cx, stamp)
+    }
+
+    /// A version from the cloud is in the place of the open project and open,
+    /// or a sentence says why not.
+    pub fn went_over(cx: &mut Cx<'_, CloudFeature>, end: Result<Taken, String>) {
+        saves::went_over(cx, end);
     }
 
     /// Open the project behind `link`, which came from outside RSpice.

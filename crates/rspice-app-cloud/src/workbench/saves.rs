@@ -14,11 +14,12 @@ mod window;
 
 use egui::Context;
 
-pub(crate) use facts::Ask;
 pub use facts::{
-    Account, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
+    Account, Ask, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
     InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
 };
+pub use from_cloud::{Coming, Taken};
+pub(crate) use from_cloud::{go_over, went_over};
 pub use window::OpenWindows;
 
 use crate::services::saves::record::Records;
@@ -40,7 +41,15 @@ pub struct Saves {
 }
 
 impl Saves {
-    pub(crate) fn ask(&mut self, ask: Ask) {
+    /// The files with results that a project of this computer names and only
+    /// another computer has. A project that misses nothing else says nothing
+    /// of it.
+    pub fn results_elsewhere(&self) -> std::collections::HashSet<String> {
+        self.records.results_elsewhere()
+    }
+
+    /// Have the work carry `ask` out, with the next frame.
+    pub fn ask(&mut self, ask: Ask) {
         self.asks.push(ask);
     }
 }

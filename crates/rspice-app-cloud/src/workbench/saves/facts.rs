@@ -232,7 +232,7 @@ pub struct LocalVersion {
 
 /// What a person asks for in one of the windows.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Ask {
+pub enum Ask {
     /// Put the project in front in the cloud under `name`, and send every Save
     /// from now on.
     SaveToCloud {
