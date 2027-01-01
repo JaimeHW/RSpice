@@ -1,11 +1,12 @@
 //! Projects that this computer saves in the cloud: what goes there by itself,
 //! what waits for the person, and that nothing of either computer is lost.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rspice_app_cloud::services::cloud_account::CloudAccountService;
-use rspice_app_cloud::services::saves::test_cloud::{ProjectFileRole, TestCloud};
+use rspice_app_cloud::services::saves::test_cloud::{ProjectFileRole, TestCloud, digest};
 use rspice_app_cloud::workbench::saves::{
     Ask, EachSave, Here, InCloud, Known, NotSent, Question, Saves, Sending,
 };
@@ -281,7 +282,13 @@ fn a_project_goes_to_the_cloud_with_each_save() {
     assert_eq!(listed(&computer), [2, 1]);
     computer.app().state.cloud.saves.versions = false;
     assert_eq!(computer.version(2), computer.saved());
-    assert_eq!(computer.cloud.take_uploaded().len(), 1, "only what changed");
+    let changed = (computer.cloud.files(computer.id(), 2).iter())
+        .filter(|(role, ..)| matches!(role, ProjectFileRole::Project | ProjectFileRole::Preview))
+        .map(|(.., bytes)| digest(bytes))
+        .collect::<BTreeSet<_>>();
+    let sent = computer.cloud.take_uploaded();
+    assert_eq!(sent.len(), 2, "only what changed");
+    assert_eq!(BTreeSet::from_iter(sent), changed);
 
     // There is nothing to save, and no version is made of it.
     computer.save();
