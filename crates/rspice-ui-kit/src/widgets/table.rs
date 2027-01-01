@@ -639,6 +639,8 @@ pub struct Cell {
     hint: Option<String>,
     /// What a sort by its column orders it by, when not its words.
     sort: Option<SortKey>,
+    /// What a copied row carries for the cell, when not its words.
+    copied: Option<String>,
     /// A mark before the words, after any twist.
     icon: Option<Icon>,
     /// A mark at the cell's right end, after the words.
@@ -775,6 +777,7 @@ impl Cell {
             editable: false,
             hint: None,
             sort: None,
+            copied: None,
             icon: None,
             trailing: None,
             glyph: None,
@@ -1058,6 +1061,13 @@ impl Cell {
     /// for, a status's severity.
     pub fn sort_by(mut self, key: SortKey) -> Self {
         self.sort = Some(key);
+        self
+    }
+
+    /// The same words, copied as `text`: what the row holds, where the words
+    /// say more or less than it.
+    pub fn copied_as(mut self, text: impl Into<String>) -> Self {
+        self.copied = Some(text.into());
         self
     }
 
@@ -3516,16 +3526,20 @@ impl<'a> DataTable<'a> {
     }
 
     /// One row's words under the `named` columns, tab-separated; a value the
-    /// row does not hold is empty.
+    /// row does not hold is empty, and in a grid a check box alone in its
+    /// cell reads `yes` or `no`.
     fn copied_line(&self, named: &[usize], row: usize, cells: &[Cell]) -> String {
+        let copied = |cell: &Cell| match (&cell.copied, cell.check) {
+            (Some(copied), _) => copied.clone(),
+            (None, Some(on)) if cell.text.is_empty() && self.kind == Kind::Grid => {
+                if on { "yes" } else { "no" }.to_owned()
+            }
+            (None, _) if cell.ink == Ink::Faint => String::new(),
+            (None, _) => cell.text.clone(),
+        };
         let mut words = Vec::with_capacity(named.len());
         for index in named {
-            words.push(
-                cells
-                    .get(*index)
-                    .filter(|cell| cell.ink != Ink::Faint)
-                    .map_or_else(String::new, |cell| cell.text.clone()),
-            );
+            words.push(cells.get(*index).map_or_else(String::new, copied));
             if let Some(only) = self.copied_after(*index) {
                 words.extend((only.words)(row));
             }

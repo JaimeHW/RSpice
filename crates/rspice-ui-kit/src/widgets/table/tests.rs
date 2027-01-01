@@ -925,6 +925,39 @@ fn ctrl_c_copies_the_selected_row_under_the_column_heads() {
     );
 }
 
+/// A box alone in its cell copies as what it says, and a cell whose words
+/// are not what the row holds copies that.
+#[test]
+fn a_copied_row_carries_its_ticks_and_what_a_cell_says_it_copies() {
+    let ctx = context();
+    let columns = [
+        Column::words("Name", 90.0),
+        Column::words("Plot", 50.0),
+        Column::words("Save", 50.0),
+        Column::words("Value", 90.0),
+    ];
+    let mut state = TableState::default();
+    state.select(0, None);
+    let (_, _, output) = frame(&ctx, WIDTH, Vec::new(), |ui| {
+        DataTable::new("ticks", &columns, 1)
+            .state(&mut state)
+            .standard_rows()
+            .copy_selection(true)
+            .show(ui, |_| {
+                vec![
+                    Cell::text("vdd"),
+                    Cell::empty().check(true),
+                    Cell::empty().check(false),
+                    Cell::text("1.8  2.0").copied_as("2.0"),
+                ]
+            })
+    });
+    assert!(output.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(text)
+            if text == "Name\tPlot\tSave\tValue\nvdd\tyes\tno\t2.0")
+    }));
+}
+
 #[test]
 fn shortened_identifiers_keep_both_ends_and_copy_the_full_name() {
     let ctx = context();
