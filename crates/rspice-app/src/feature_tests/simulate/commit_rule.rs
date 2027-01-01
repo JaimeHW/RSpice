@@ -309,6 +309,30 @@ fn the_run_control_with_the_caret_in_stop_time_runs_what_the_field_shows() {
     );
 }
 
+/// A voltage typed as a stop time is refused under the field with what it is
+/// and what a time is written in, the reason the field itself gives.
+#[test]
+fn a_value_in_another_unit_is_refused_under_its_field_with_what_it_takes() {
+    let mut replay = analyses_page();
+    type_into(&mut replay, "Stop time", "2 mV");
+
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    let said = "2 mV is a voltage; a time takes s, ms, us, ns or ps.";
+    let (field, _) = field_and_focus(&mut replay, "Stop time");
+    assert_eq!(field.value, "2 mV", "the field keeps the text");
+    assert_eq!(field.description, format!("Stop time: {said}"));
+    let lines: Vec<_> = replay
+        .frames(Vec::new())
+        .into_iter()
+        .filter(|shown| shown.role == Role::Label)
+        .map(|shown| format!("{}{}", shown.label, shown.value))
+        .filter(|words| words.contains("2 mV"))
+        .collect();
+    assert_eq!(lines, [format!("Error: {said}")]);
+    assert_eq!(planned_stop(&replay.app), PLANNED_STOP, "nothing commits");
+}
+
 /// `10q` names no suffix, so Run commits nothing and starts nothing: the
 /// field keeps the text, states why it does not read and has the keyboard
 /// back.

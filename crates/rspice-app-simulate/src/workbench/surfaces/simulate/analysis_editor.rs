@@ -252,15 +252,21 @@ pub(super) fn analysis_editor(
     {
         keyed.push(("Name".to_owned(), reason.clone()));
     }
-    if let Some((label, reason)) = cx
+    if let Some((id, label, reason)) = cx
         .state
         .open_draft
         .as_ref()
         .filter(|open| open.edit.instance() == selected.id)
-        .and_then(|open| Some((open.field.label.clone(), open.refusal.clone()?)))
-        && !keyed.iter().any(|(field, _)| *field == label)
+        .and_then(|open| Some((open.field.id, &open.field.label, open.refusal.clone()?)))
     {
-        keyed.push((label, reason));
+        // The field knows what it takes, and says why it does not read its
+        // text; the check of the draft knows only that it is no number.
+        let unread = drafts::unread_text(ui, id).is_some();
+        match keyed.iter_mut().find(|(field, _)| field == label) {
+            Some((_, stated)) if unread => *stated = reason,
+            Some(_) => {}
+            None => keyed.push((label.clone(), reason)),
+        }
     }
     let focus = cx
         .state

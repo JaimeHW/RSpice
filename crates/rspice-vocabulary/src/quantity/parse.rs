@@ -482,9 +482,11 @@ pub enum QuantityInputError {
         typed: String,
         takes: &'static str,
     },
-    /// The unit typed is not one the field takes.
+    /// The unit typed is not one the field takes: what was typed, the
+    /// quantity it is where its unit says so, and the units the field takes.
     UnexpectedUnit {
         typed: String,
+        written: Option<&'static str>,
         takes: &'static str,
     },
     /// A number that ends in letters that are not a scale: what was typed,
@@ -514,7 +516,12 @@ impl fmt::Display for QuantityInputError {
             Self::Empty => f.write_str("enter a value."),
             Self::InvalidNumber(value) => write!(f, "'{value}' is not a number."),
             Self::NonFinite => f.write_str("the value is too large."),
-            Self::MissingUnit { typed, takes } | Self::UnexpectedUnit { typed, takes } => {
+            Self::UnexpectedUnit {
+                typed,
+                written: Some(quantity),
+                takes,
+            } => write!(f, "{typed} is {quantity}; {takes}"),
+            Self::MissingUnit { typed, takes } | Self::UnexpectedUnit { typed, takes, .. } => {
                 write!(f, "{typed}: {takes}")
             }
             Self::UnknownEngineeringPrefix { typed, prefix } => {
@@ -562,9 +569,39 @@ impl QuantityInputError {
         if suffix.is_empty() {
             Self::MissingUnit { typed, takes }
         } else {
-            Self::UnexpectedUnit { typed, takes }
+            Self::UnexpectedUnit {
+                typed,
+                written: quantity_in(suffix),
+                takes,
+            }
         }
     }
+}
+
+/// The quantity a number with the unit `suffix` is, as a sentence names it:
+/// "a voltage" for `V` and `mV`. `None` for letters that are no unit.
+fn quantity_in(suffix: &str) -> Option<&'static str> {
+    const UNITS: [(&str, &str); 12] = [
+        ("s", "a time"),
+        ("Hz", "a frequency"),
+        ("V", "a voltage"),
+        ("A", "a current"),
+        ("\u{3a9}", "a resistance"),
+        ("ohm", "a resistance"),
+        ("Ohm", "a resistance"),
+        ("F", "a capacitance"),
+        ("H", "an inductance"),
+        ("\u{b0}C", "a temperature"),
+        ("\u{b0}F", "a temperature"),
+        ("rad", "an angle"),
+    ];
+    const PREFIXES: [&str; 14] = [
+        "", "f", "p", "n", "u", "\u{b5}", "\u{3bc}", "m", "k", "K", "M", "Meg", "G", "T",
+    ];
+    UNITS.into_iter().find_map(|(unit, quantity)| {
+        let prefix = suffix.strip_suffix(unit)?;
+        PREFIXES.contains(&prefix).then_some(quantity)
+    })
 }
 
 impl std::error::Error for QuantityInputError {}
@@ -733,7 +770,13 @@ mod tests {
                 "5 V",
                 QuantityInputKind::Frequency,
                 infer,
-                "5 V: a frequency takes Hz, kHz, MHz or GHz",
+                "5 V is a voltage; a frequency takes Hz, kHz, MHz or GHz",
+            ),
+            (
+                "2 mV",
+                QuantityInputKind::Time,
+                infer,
+                "2 mV is a voltage; a time takes s, ms, us, ns or ps",
             ),
             (
                 "25",

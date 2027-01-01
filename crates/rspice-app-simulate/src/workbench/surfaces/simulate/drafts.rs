@@ -386,7 +386,10 @@ fn note_reading(response: &Response, refusal: Option<String>) {
     response.ctx.data_mut(|data| {
         let unread = data.get_temp_mut_or_default::<Vec<(Id, String)>>(readings_slot());
         unread.retain(|(field, _)| *field != response.id);
-        unread.extend(refusal.map(|reason| (response.id, reason)));
+        unread.extend(refusal.map(|reason| {
+            let stop = if reason.ends_with('.') { "" } else { "." };
+            (response.id, format!("{reason}{stop}"))
+        }));
     });
 }
 
