@@ -30,10 +30,13 @@ pub(super) enum MenuRowLead {
 }
 
 /// One menu row's paint: its hover fill, leading mark, label and trailing
-/// mark. The label underlines `access` while the access keys show.
+/// mark. The label underlines `access` while the access keys show. The fill
+/// runs to the edge; the trailing mark keeps `bar_room` clear of it, for the
+/// scroll bar over a menu that scrolls.
 pub(super) fn paint_menu_row(
     ui: &Ui,
     rect: Rect,
+    bar_room: f32,
     highlighted: bool,
     enabled: bool,
     lead: MenuRowLead,
@@ -96,7 +99,8 @@ pub(super) fn paint_menu_row(
         }
         MenuRowTrailing::Submenu => SUBMENU_CHEVRON_SIDE + 7.0,
     };
-    let label_right = rect.right() - 7.0 - trailing_width;
+    let trailing_right = rect.right() - 7.0 - bar_room;
+    let label_right = trailing_right - trailing_width;
     let label_width = (label_right - label_left).max(8.0);
     let painted_label = ellipsize_to_width(ui.painter(), label, &label_font, label_width);
     // Keep the label in its mockup grid column even if a platform font has
@@ -119,7 +123,7 @@ pub(super) fn paint_menu_row(
         MenuRowTrailing::Shortcut("") => {}
         MenuRowTrailing::Shortcut(shortcut) => {
             ui.painter().text(
-                egui::Pos2::new(rect.right() - 7.0, rect.center().y),
+                egui::Pos2::new(trailing_right, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 shortcut,
                 shortcut_font,
@@ -130,10 +134,7 @@ pub(super) fn paint_menu_row(
         MenuRowTrailing::Submenu => WorkbenchIcon::ChevronRight.paint(
             ui.painter(),
             egui::Rect::from_center_size(
-                egui::pos2(
-                    rect.right() - 7.0 - SUBMENU_CHEVRON_SIDE / 2.0,
-                    rect.center().y,
-                ),
+                egui::pos2(trailing_right - SUBMENU_CHEVRON_SIDE / 2.0, rect.center().y),
                 Vec2::splat(SUBMENU_CHEVRON_SIDE),
             ),
             faint,

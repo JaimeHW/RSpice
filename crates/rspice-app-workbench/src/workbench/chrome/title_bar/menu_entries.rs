@@ -562,8 +562,10 @@ pub(super) fn show_scrolled_menu_rows(
 ) -> Option<MenuChoice> {
     let rows_height = menu_rows_height(ui, rows);
     let max_height = menu_popup_max_height(ui);
+    let mut bar_room = 0.0;
     if rows_height > max_height {
-        let width = menu_rows_width(ui, rows) + theme::scroll_thumb_room(ui);
+        bar_room = theme::scroll_thumb_room(ui);
+        let width = menu_rows_width(ui, rows) + bar_room;
         ui.set_min_width(width);
         ui.set_max_width(width);
     }
@@ -576,17 +578,23 @@ pub(super) fn show_scrolled_menu_rows(
         .min_scrolled_height(rows_height.min(max_height))
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show(ui, |ui| show_menu_rows(ui, rows))
+        .show(ui, |ui| draw_menu_rows(ui, rows, bar_room))
         .inner
 }
 
 /// Draw `rows` into an open menu and return the row the reader chose, if
 /// any. Hidden rows are not drawn.
 pub fn show_menu_rows(ui: &mut Ui, rows: &[MenuRow]) -> Option<MenuChoice> {
+    draw_menu_rows(ui, rows, 0.0)
+}
+
+/// As [`show_menu_rows`], with the keys and chevrons `bar_room` clear of the
+/// right edge, where a scroll bar stands over the rows.
+fn draw_menu_rows(ui: &mut Ui, rows: &[MenuRow], bar_room: f32) -> Option<MenuChoice> {
     let mut choice = None;
     for row in visible_rows(rows) {
         let chosen = match row {
-            MenuRow::Command(row) => command_row(ui, row),
+            MenuRow::Command(row) => command_row(ui, row, bar_room),
             MenuRow::Separator => {
                 crate::ui::widgets::menu_separator(ui);
                 None
@@ -595,14 +603,14 @@ pub fn show_menu_rows(ui: &mut Ui, rows: &[MenuRow]) -> Option<MenuChoice> {
                 label,
                 rows,
                 access,
-            } => submenu_row(ui, label, *access, rows),
+            } => submenu_row(ui, label, *access, rows, bar_room),
         };
         choice = choice.or(chosen);
     }
     choice
 }
 
-fn command_row(ui: &mut Ui, row: &CommandRow) -> Option<MenuChoice> {
+fn command_row(ui: &mut Ui, row: &CommandRow, bar_room: f32) -> Option<MenuChoice> {
     let availability = row.availability;
     if availability == CommandAvailability::Hidden {
         return None;
@@ -673,6 +681,7 @@ fn command_row(ui: &mut Ui, row: &CommandRow) -> Option<MenuChoice> {
     paint_menu_row(
         ui,
         rect,
+        bar_room,
         highlighted,
         enabled,
         match row.checked {
@@ -748,6 +757,7 @@ fn submenu_row(
     label: &'static str,
     access: Option<char>,
     rows: &[MenuRow],
+    bar_room: f32,
 ) -> Option<MenuChoice> {
     let row_height = ui.spacing().interact_size.y.max(MENU_ROW_HEIGHT);
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), row_height));
@@ -800,6 +810,7 @@ fn submenu_row(
     paint_menu_row(
         ui,
         rect,
+        bar_room,
         response.has_focus() || (enabled && (is_open || response.hovered())),
         enabled,
         MenuRowLead::Blank,
