@@ -1414,10 +1414,11 @@ fn mark(row: &Row) -> Cell {
         RowStatus::NotMeasured => {
             Cell::empty()
                 .outcome(Outcome::NotRun)
-                .hint(row.points_ran.map_or_else(
-                    || "Not measured: nothing in the run answered it".to_owned(),
-                    |points| format!("Not measured: {}", points.words()),
-                ))
+                .hint(match (&row.failure, row.points_ran) {
+                    (Some(why), _) => why.clone(),
+                    (None, Some(points)) => format!("Not measured: {}", points.words()),
+                    (None, None) => "Not measured: nothing in the run answered it".to_owned(),
+                })
         }
         RowStatus::Fail => Cell::empty().outcome(Outcome::Failed).hint("Fails"),
         RowStatus::Error => Cell::problem("", Problem::Failure).hint(

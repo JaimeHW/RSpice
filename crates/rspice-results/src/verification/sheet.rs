@@ -126,6 +126,9 @@ pub struct Row {
     /// Why its worst point holds no value, when it holds none and its
     /// producer said.
     pub failure: Option<String>,
+    /// Where `failure` says that the run was cut short of deciding the row:
+    /// the same reason, to stand inside a sentence.
+    pub undecided: Option<String>,
     /// How many of the points it was to be read at the run has solved, where
     /// that is not all of them: each Monte Carlo trial is a point of its own.
     pub points_ran: Option<PointsRan>,
@@ -522,7 +525,7 @@ fn row<W: AsRef<RetainedWaveform>>(
             evidence_count,
             failure: worst
                 .and_then(|worst| worst.failure.clone())
-                .or_else(|| undecided(status, &evidence)),
+                .or_else(|| undecided(status, &evidence).map(crate::cut_short::sentence)),
             evidence: worst
                 .and_then(|worst| worst.evidence())
                 .or_else(|| without_value(point)),
@@ -554,9 +557,10 @@ fn row<W: AsRef<RetainedWaveform>>(
     let mut ordered = candidates.iter().collect::<Vec<_>>();
     let verdict = verdict_over(specification, &mut ordered, &answers);
     let read = worst_read(&ordered);
-    let failure = read
-        .and_then(|worst| worst.failure.clone())
-        .or_else(|| undecided(verdict.status(), &ordered));
+    let said = read.and_then(|worst| worst.failure.clone());
+    let undecided = undecided(verdict.status(), &ordered).filter(|_| said.is_none());
+    let failure = said.or_else(|| undecided.map(crate::cut_short::sentence));
+    let undecided = undecided.map(str::to_owned);
     let worst = read.map(|worst| Worst {
         value: worst.value,
         signed_margin: worst.signed_margin,
@@ -628,6 +632,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         verdict: judged.then_some(verdict),
         statistics,
         failure,
+        undecided,
         points_ran: (ran < answers.len()).then_some(PointsRan {
             ran,
             planned: answers.len(),
@@ -637,11 +642,13 @@ fn row<W: AsRef<RetainedWaveform>>(
 }
 
 /// Why nothing decides a requirement the run was cut short of answering.
-fn undecided(status: SpecificationVerdictStatus, evidence: &[&Candidate]) -> Option<String> {
+fn undecided<'e>(
+    status: SpecificationVerdictStatus,
+    evidence: &[&'e Candidate],
+) -> Option<&'e str> {
     (status == SpecificationVerdictStatus::MissingEvidence)
         .then(|| evidence.iter().find_map(|solve| solve.why_undecided()))
         .flatten()
-        .map(str::to_owned)
 }
 
 /// One point's status from the judge's status over its evidence. A run that

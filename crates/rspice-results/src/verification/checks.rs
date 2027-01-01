@@ -98,7 +98,8 @@ pub enum AssertionOutcome {
     },
     /// Why the card could not be evaluated.
     NotEvaluated(String),
-    /// Why the card is not decided: it held as far as the run went.
+    /// Why the card is not decided, as a sentence: it held as far as the run
+    /// went.
     Undecided(String),
     /// Expected outputs a vector file states for after the stop time, which
     /// the run could not check.
@@ -321,7 +322,9 @@ fn assertion_rows(
     if let Some(reason) = open {
         return vec![(
             CheckStatus::Undecided,
-            check(AssertionOutcome::Undecided(reason)),
+            check(AssertionOutcome::Undecided(crate::cut_short::sentence(
+                &reason,
+            ))),
         )];
     }
     if let (Some(count), Some(late)) = (samples_after_stop(report), report.after_stop) {

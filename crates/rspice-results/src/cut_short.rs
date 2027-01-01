@@ -25,7 +25,8 @@ pub struct CutShort {
 }
 
 impl CutShort {
-    /// Why such a check is not decided, to stand after a colon or alone.
+    /// Why such a check is not decided, to stand inside a sentence;
+    /// [`sentence`] says it alone.
     #[must_use]
     pub fn reason(&self) -> String {
         format!(
@@ -56,6 +57,15 @@ impl CutShort {
     pub fn leaves_open(&self, expression: &CalculatorExpr, found: bool) -> bool {
         !is_settled(expression, found, self.last_time)
     }
+}
+
+/// `reason`, a [`CutShort::reason`], as a sentence of its own.
+#[must_use]
+pub fn sentence(reason: &str) -> String {
+    let mut letters = reason.chars();
+    letters.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), letters.as_str())
+    })
 }
 
 /// `number`, which the run did not go far enough to decide, marked with the

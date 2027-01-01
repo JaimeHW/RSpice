@@ -456,7 +456,7 @@ fn a_card_that_reads_past_a_cut_short_run_is_undecided() {
     assert_eq!(
         card.outcome,
         AssertionOutcome::Undecided(
-            "the transient stopped at 3 ms of 10 ms, because its results had no more room"
+            "The transient stopped at 3 ms of 10 ms, because its results had no more room."
                 .to_owned()
         )
     );

@@ -173,6 +173,38 @@ fn a_specification_with_no_value_says_why() {
     );
 }
 
+/// A run that was cut short leaves a specification undecided: the row gives
+/// the reason as a sentence, and what is said of the run has it inside one.
+#[test]
+fn a_specification_of_a_cut_short_run_says_why_it_is_not_decided() {
+    let limits = [limit("gain", Some(40.0), None, "dB")];
+    let cut_short = || {
+        let mut analysis = op(None, &[("gain", 41.0)]);
+        analysis.checks.cut_short = Some(crate::cut_short::CutShort {
+            last_time: 3.0e-3,
+            stop_time: 10.0e-3,
+            measurements: vec!["gain".to_owned()],
+            assertions: Vec::new(),
+        });
+        analysis
+    };
+    assert_eq!(
+        said(&limits, &ungated(), vec![cut_short()]),
+        [
+            "gain is not decided: the transient stopped at 3 ms of 10 ms, because its results \
+             had no more room."
+        ]
+    );
+    let plan = SimulationPlanId::new();
+    let run = sealed(plan, &limits, &ungated(), vec![cut_short()]);
+    assert_eq!(
+        build(&limits, &ungated(), &run, Some(plan)).rows[0]
+            .failure
+            .as_deref(),
+        Some("The transient stopped at 3 ms of 10 ms, because its results had no more room.")
+    );
+}
+
 #[test]
 fn only_the_first_three_are_told_of_and_the_rest_are_counted() {
     let lines = |count: usize| told_lines((1..=count).map(|at| format!("{at}")).collect());
