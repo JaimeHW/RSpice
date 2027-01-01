@@ -56,10 +56,12 @@ impl Parser<'_> {
                 self.current().kind,
                 TokenKind::Identifier | TokenKind::EscapedIdentifier
             )
-            && self
-                .tokens
-                .get(self.pos + 1)
-                .is_some_and(|t| matches!(t.kind, TokenKind::Comma | TokenKind::RParen))
+            && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Comma | TokenKind::RParen | TokenKind::LBracket
+                )
+            })
         {
             let previous = module.interface_ports.last().unwrap();
             modport = previous.modport.clone();
@@ -71,12 +73,12 @@ impl Parser<'_> {
             modport = Some(self.expect_identifier("modport name")?.into());
         }
         let name = self.expect_identifier("interface port name")?.into();
-        if self.check(TokenKind::LBracket) {
-            return Err(self.error(ParseErrorKind::SvRefused(
-                "arrays of interface ports".into(),
-            )));
+        let mut dimensions = self.parse_unpacked_dimensions()?;
+        if dimensions.len() > 1 {
+            return Err(self.unsupported_current("multidimensional interface ports"));
         }
         module.interface_ports.push(InterfacePort {
+            dimension: dimensions.pop().map(Box::new),
             position: module.ports.len() + module.interface_ports.len(),
             name,
             interface,

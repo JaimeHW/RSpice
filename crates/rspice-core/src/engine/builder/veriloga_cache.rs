@@ -712,7 +712,8 @@ use super::*;
 // Version 303 keys Icarus single-driver real nets separately from width and syntax extensions.
 // Version 304 preserves the clock and synchronization mode of cycle delays and output drives.
 // Version 305 tracks explicit integration tolerances by canonical operator site and instance.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 305;
+// Version 306 binds static interface arrays and modport views in declaration order.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 306;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

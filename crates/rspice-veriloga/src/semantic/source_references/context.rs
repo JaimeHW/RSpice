@@ -91,10 +91,7 @@ impl Resolver {
             return Ok((0, Vec::new(), 1));
         }
         if let Some(target) = self.frames[owner].interface_target(&first.name) {
-            if first.index.is_some() {
-                return Err(invalid("a scalar interface port cannot be indexed", span));
-            }
-            return Ok((target.target, Vec::new(), 1));
+            return Ok((target.element(first.index, span)?, Vec::new(), 1));
         }
         let mut frame = owner;
         let mut origin = reference.origin.as_slice();

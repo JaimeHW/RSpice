@@ -241,6 +241,8 @@ struct Frame {
     instance_name: SmolStr,
     specialization: Vec<(usize, String)>,
     instances: HashMap<SmolStr, usize>,
+    // Indexed lazily, only when a child consumes a whole array of interfaces.
+    instance_arrays: std::cell::OnceCell<Arc<interfaces::ArrayRanges>>,
     root_members: HashSet<SmolStr>,
     /// Indexed once for all hierarchical imports from this occurrence.
     signed_ports: HashSet<SmolStr>,
@@ -271,6 +273,7 @@ impl Frame {
             instance_name,
             specialization: Vec::new(),
             instances,
+            instance_arrays: Default::default(),
             root_members,
             signed_ports,
             interfaces: Vec::new(),

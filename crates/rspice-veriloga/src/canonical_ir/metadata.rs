@@ -431,7 +431,8 @@ use smol_str::SmolStr;
 /// Version 317 keys Icarus single-driver real nets separately from width and syntax extensions.
 /// Version 318 preserves the clock and synchronization mode of cycle delays and output drives.
 /// Version 319 tracks explicit integration tolerances by canonical operator site and instance.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 319;
+/// Version 320 binds static interface arrays and modport views in declaration order.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 320;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

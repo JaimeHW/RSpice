@@ -4,11 +4,64 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct Binding {
-    pub(super) target: usize,
+    // Every element of an instance array has the same interface and view.
+    // Use the leftmost occurrence for declaration-level checks.
+    target: usize,
     modport: Option<SmolStr>,
+    array: Option<Box<Array>>,
+}
+
+pub(super) type ArrayRanges = HashMap<SmolStr, std::ops::Range<usize>>;
+
+#[derive(Clone)]
+struct Array {
+    left: i64,
+    right: i64,
+    targets: Arc<[usize]>,
+}
+
+impl Binding {
+    pub(super) fn element(&self, index: Option<i64>, span: Span) -> CompileResult<usize> {
+        match (&self.array, index) {
+            (None, None) => Ok(self.target),
+            (Some(array), Some(i))
+                if (array.left.min(array.right)..=array.left.max(array.right)).contains(&i) =>
+            {
+                Ok(array.targets[array.left.abs_diff(i) as usize])
+            }
+            (Some(array), Some(i)) => Err(invalid(
+                format!(
+                    "interface port index {i} is outside [{}:{}]",
+                    array.left, array.right
+                ),
+                span,
+            )),
+            (None, Some(_)) => Err(invalid("a scalar interface port cannot be indexed", span)),
+            (Some(_), None) => Err(invalid(
+                "select one element of the interface port array",
+                span,
+            )),
+        }
+    }
 }
 
 impl Frame {
+    fn array_range(&self, name: &str) -> Option<std::ops::Range<usize>> {
+        let ranges = self.instance_arrays.get_or_init(|| {
+            let mut ranges = HashMap::new();
+            for (start, instance) in self.source.instances.iter().enumerate() {
+                if let Some(InstanceArray::Element { position: 0, count }) = &instance.array
+                    && *count > 0
+                    && (*count as usize) <= self.source.instances.len() - start
+                    && let Some((base, _)) = instance.name.rsplit_once('[')
+                {
+                    ranges.insert(SmolStr::new(base), start..start + *count as usize);
+                }
+            }
+            Arc::new(ranges)
+        });
+        ranges.get(name).cloned()
+    }
     pub(super) fn interface_target(&self, name: &str) -> Option<&Binding> {
         let slot = self
             .source
@@ -20,6 +73,62 @@ impl Frame {
 }
 
 impl Resolver {
+    fn interface_array(
+        &mut self,
+        parent: usize,
+        name: &str,
+        left: i64,
+        right: i64,
+        span: Span,
+    ) -> CompileResult<Binding> {
+        let count = u128::from(left.abs_diff(right)) + 1;
+        let check = |len: usize| {
+            if count == len as u128 {
+                Ok(())
+            } else {
+                Err(invalid(
+                    format!(
+                        "interface port [{left}:{right}] requires {count} elements, `{name}` has {len}"
+                    ),
+                    span,
+                ))
+            }
+        };
+        let (targets, modport) =
+            if let Some(parent_port) = self.frames[parent].interface_target(name) {
+                let Some(array) = &parent_port.array else {
+                    return Err(invalid(
+                        format!("`{name}` is a scalar interface port"),
+                        span,
+                    ));
+                };
+                check(array.targets.len())?;
+                (array.targets.clone(), parent_port.modport.clone())
+            } else {
+                let Some(range) = self.frames[parent].array_range(name) else {
+                    return Err(invalid(
+                        format!("`{name}` is not an interface instance array"),
+                        span,
+                    ));
+                };
+                check(range.len())?;
+                let mut targets = Vec::with_capacity(range.len());
+                for slot in range {
+                    targets.push(self.child(parent, slot, span)?);
+                }
+                (Arc::from(targets), None)
+            };
+        Ok(Binding {
+            target: targets[0],
+            modport,
+            array: Some(Box::new(Array {
+                left,
+                right,
+                targets,
+            })),
+        })
+    }
+
     fn interface_element(
         &self,
         parent: usize,
@@ -145,7 +254,7 @@ impl Resolver {
             };
             let name = &ports[slot].name;
             let actual = match value {
-                Some(Expression::Identifier(id)) => id.name.clone(),
+                Some(Expression::Identifier(id)) => (id.name.clone(), None),
                 Some(Expression::ArrayAccess(access))
                     if !access.normalized && access.packed.is_none() =>
                 {
@@ -155,7 +264,7 @@ impl Resolver {
                             access.index.span(),
                         )
                     })?;
-                    self.interface_element(parent, &access.array, index, span)?
+                    (access.array.clone(), Some(index))
                 }
                 None if matches!(
                     connection,
@@ -165,7 +274,7 @@ impl Resolver {
                     }
                 ) =>
                 {
-                    name.clone()
+                    (name.clone(), None)
                 }
                 _ => {
                     return Err(invalid(
@@ -179,10 +288,20 @@ impl Resolver {
             }
         }
         let mut bindings = Vec::with_capacity(ports.len());
+        let constants = std::cell::OnceCell::new();
         for (port, arg) in ports.iter().zip(args) {
-            let (name, span) = match arg {
+            let ((name, index), span) = match arg {
                 Some(arg) => arg,
-                None if wildcard => (port.name.clone(), port.span),
+                None if wildcard && port.interface.is_none() => {
+                    return Err(invalid(
+                        format!(
+                            "generic interface port `{}` requires an explicit connection",
+                            port.name
+                        ),
+                        port.span,
+                    ));
+                }
+                None if wildcard => ((port.name.clone(), None), port.span),
                 None => {
                     return Err(invalid(
                         format!("interface port `{}` is not connected", port.name),
@@ -194,7 +313,7 @@ impl Resolver {
                 .source
                 .pending_hierarchical_references
                 .remove(&name);
-            let (name, actual_view) = if let Some(reference) = selected {
+            let (name, index, actual_view) = if let Some(reference) = selected {
                 let path = reference.source;
                 let [base, view] = path.segments.as_slice() else {
                     return Err(error(
@@ -205,27 +324,56 @@ impl Resolver {
                 if path.absolute || view.index.is_some() || path.branch.is_some() {
                     return Err(error("expected a direct instance.modport connection", span));
                 }
-                let name = match reference.scopes.first().and_then(|s| s.index) {
-                    Some(index) => self.interface_element(parent, &base.name, index, span)?,
-                    None if base.index.is_none() => base.name.clone(),
-                    None => return Err(invalid("interface instance index must be constant", span)),
-                };
-                (name, Some(view.name.clone()))
+                let selected = reference.scopes.first().and_then(|s| s.index);
+                if selected.is_some() != base.index.is_some() || index.is_some() {
+                    return Err(invalid("interface instance index must be constant", span));
+                }
+                (base.name.clone(), selected, Some(view.name.clone()))
             } else {
-                (name, None)
+                (name, index, None)
             };
-            let mut binding = if let Some(frame) = self.frames[parent].interface_target(&name) {
-                frame.clone()
-            } else if let Some(&index) = self.frames[parent].instances.get(&name) {
+            let mut binding = if let Some(dim) = &port.dimension {
+                if index.is_some() {
+                    return Err(invalid(
+                        "an interface array port requires a whole array",
+                        span,
+                    ));
+                }
+                let constants = constants.get_or_init(|| DigitalConstants::from_module(child));
+                let bound =
+                    |expr| super::super::node_vectors::integer(expr, constants, child.time_scale);
+                let right = bound(&dim.end)?;
+                let (left, right) = if dim.by_size {
+                    crate::ast::ArrayDimension::size_bounds(right).ok_or_else(|| {
+                        invalid("interface port array size must be positive", dim.span)
+                    })?
+                } else {
+                    (bound(&dim.start)?, right)
+                };
+                self.interface_array(parent, &name, left, right, span)?
+            } else if let Some(bound) = self.frames[parent].interface_target(&name) {
                 Binding {
-                    target: self.child(parent, index, span)?,
-                    modport: None,
+                    target: bound.element(index, span)?,
+                    modport: bound.modport.clone(),
+                    array: None,
                 }
             } else {
-                return Err(invalid(
-                    format!("`{name}` is not an interface instance"),
-                    span,
-                ));
+                let key = if let Some(i) = index {
+                    self.interface_element(parent, &name, i, span)?
+                } else {
+                    name.clone()
+                };
+                let Some(&slot) = self.frames[parent].instances.get(&key) else {
+                    return Err(invalid(
+                        format!("`{key}` is not an interface instance"),
+                        span,
+                    ));
+                };
+                Binding {
+                    target: self.child(parent, slot, span)?,
+                    modport: None,
+                    array: None,
+                }
             };
             let actual = &self.frames[binding.target].source;
             if !actual.is_interface {

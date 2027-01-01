@@ -2026,18 +2026,17 @@ impl<'a> Parser<'a> {
             // IEEE 1364-2005 section 12.1.2 lets a range after the instance
             // name declare an array of instances; generate expansion makes
             // one instance per element once the bounds are constant.
-            let array = if self.match_token(TokenKind::LBracket) {
-                let left = self.parse_expression()?;
-                self.expect(TokenKind::Colon)?;
-                let right = self.parse_expression()?;
-                self.expect(TokenKind::RBracket)?;
-                Some(crate::ast::InstanceArray::Range {
-                    left: Box::new(left),
-                    right: Box::new(right),
-                })
-            } else {
-                None
-            };
+            let mut dimensions = self.parse_unpacked_dimensions()?;
+            if dimensions.len() > 1 {
+                return Err(self.unsupported_current("multidimensional instance arrays"));
+            }
+            let array = dimensions
+                .pop()
+                .map(|dim| crate::ast::InstanceArray::Range {
+                    left: Box::new(dim.start),
+                    right: Box::new(dim.end),
+                    by_size: dim.by_size,
+                });
             let connections = self.parse_instance_connections()?;
             instances.push(ModuleInstance {
                 type_arguments: Vec::new(),

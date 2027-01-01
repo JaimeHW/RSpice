@@ -138,3 +138,42 @@ fn generated_modports_and_indexed_references_reach_the_same_array_elements() {
         assert_eq!(h.get("q"), "011111");
     }
 }
+
+#[test]
+fn whole_array_formals_reindex_by_position_and_forward_concrete_storage() {
+    for (decl, indices) in [("5:3", [5, 4, 3]), ("-2:0", [-2, -1, 0]), ("3", [0, 1, 2])] {
+        let mut h = fixture(&format!(
+            "interface bus #(parameter W=1)();
+                logic [W-1:0] data, reply;
+                modport peer(input data, output reply);
+            endinterface
+            module stage #(parameter int IDX=0)(bus.peer b);
+                always_comb b.reply=b.data+IDX;
+            endmodule
+            module bridge #(parameter int N=1)(interface p [N]);
+                for(genvar i=0;i<N;i=i+1) begin : g
+                    stage #(.IDX(i)) dut(p[i]);
+                end
+            endmodule
+            module forward #(parameter int N=1)(bus p [N-1:0]);
+                bridge #(.N(N)) b(.p);
+            endmodule
+            module top;
+                bus #(.W(6)) p[{decl}]();
+                forward #(.N(3)) f(p.peer);
+            endmodule"
+        ));
+        for (n, index) in indices.into_iter().enumerate() {
+            h.set(&format!("p[{index}].data"), &format!("{:06b}", 40 + 3 * n));
+        }
+        for i in 0..h.plan.processes.len() {
+            h.start(i);
+        }
+        for (n, index) in indices.into_iter().enumerate() {
+            assert_eq!(
+                h.get(&format!("p[{index}].reply")),
+                format!("{:06b}", 40 + 4 * n)
+            );
+        }
+    }
+}

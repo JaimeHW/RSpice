@@ -498,11 +498,27 @@ fn expand_instance_arrays(module: &mut Module) -> Result<(), ParseError> {
         };
     let mut instances = Vec::with_capacity(module.instances.len());
     for instance in std::mem::take(&mut module.instances) {
-        let Some(crate::ast::InstanceArray::Range { left, right }) = &instance.array else {
+        let Some(crate::ast::InstanceArray::Range {
+            left,
+            right,
+            by_size,
+        }) = &instance.array
+        else {
             instances.push(instance);
             continue;
         };
-        let (left, right) = (bound(left)?, bound(right)?);
+        let right = bound(right)?;
+        let (left, right) = if *by_size {
+            crate::ast::ArrayDimension::size_bounds(right).ok_or_else(|| {
+                ParseError::expected(
+                    "a positive instance count",
+                    right.to_string(),
+                    instance.span,
+                )
+            })?
+        } else {
+            (bound(left)?, right)
+        };
         let count = u128::from(left.abs_diff(right)) + 1;
         let Some(count) = u32::try_from(count).ok().filter(|count| *count <= 1 << 16) else {
             return Err(ParseError::new(
@@ -1181,7 +1197,7 @@ impl Unroller<'_> {
             for (_, ty) in &mut copy.type_arguments {
                 self.substitute_type(ty);
             }
-            if let Some(crate::ast::InstanceArray::Range { left, right }) = &mut copy.array {
+            if let Some(crate::ast::InstanceArray::Range { left, right, .. }) = &mut copy.array {
                 self.substitute(left);
                 self.substitute(right);
             }

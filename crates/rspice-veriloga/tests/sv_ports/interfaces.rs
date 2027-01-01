@@ -287,3 +287,79 @@ fn clocking_modports_expose_only_the_named_event_and_signal_directions() {
         assert!(compile(&src).is_err(), "{src}");
     }
 }
+
+#[test]
+fn array_modports_preserve_direction_across_formal_bounds_and_forwarding() {
+    let src = |body: &str| {
+        format!(
+            "{CHANNEL}
+        module stage(channel p [2:3]); {body} endmodule
+        module adapter(channel.sink p [0:1]); stage child(.*); endmodule
+        module top; channel p[5:4](); adapter dut(.p); endmodule"
+        )
+    };
+    compile(&src("always_comb p[2].result=p[3].data;")).unwrap();
+    for (body, message) in [
+        ("initial p[3].data=1;", "modport input"),
+        ("initial p[2].result=p[2].hidden;", "does not expose"),
+        ("initial p[4].result=0;", "outside"),
+        ("initial p.result=0;", "select one element"),
+    ] {
+        let error = compile(&src(body)).unwrap_err().to_string();
+        assert!(error.to_lowercase().contains(message), "{body}: {error}");
+    }
+}
+
+#[test]
+fn interface_array_shape_errors_at_unused_formals_are_fatal() {
+    for formal in ["interface", "interface.sink"] {
+        let src = format!(
+            "{CHANNEL}
+            module stage({formal} p [2]); endmodule
+            module top; channel p[2](); stage dut(.*); endmodule"
+        );
+        assert!(
+            compile(&src)
+                .unwrap_err()
+                .to_string()
+                .contains("explicit connection")
+        );
+        compile(&src.replace(".*", ".p")).unwrap();
+    }
+    for (formal, actual) in [
+        ("[0:1]", "p"),
+        ("[2]", "p[2:0]"),
+        ("[1]", "p[0:1]"),
+        ("[0]", "p[0:0]"),
+        ("[2]", "p[0]"),
+        ("[-1]", "p[0:0]"),
+        ("[2]", "p[-1]"),
+    ] {
+        let src = format!(
+            "{CHANNEL}
+            module stage(channel.sink x {formal}); endmodule
+            module top; channel {actual}(); stage dut(p); endmodule"
+        );
+        let error = compile(&src).unwrap_err().to_string();
+        assert!(!error.contains("Internal error"), "{src}: {error}");
+    }
+}
+
+#[test]
+fn cycle_drives_select_only_the_borrowed_array_element() {
+    let source = "interface channel(input wire clk);
+        logic [7:0] value;
+        clocking cb @(posedge clk); output value; endclocking
+        modport produce(clocking cb);
+    endinterface
+    module writer(channel.produce lane[1:0]);
+        for(genvar i=0;i<2;i++) begin: g
+            initial begin @(lane[i].cb); lane[i].cb.value<=##1 i; end
+        end
+    endmodule
+    module top; logic clk; channel lane[2:3](clk); writer dut(.*); endmodule";
+    compile(source).unwrap();
+    let bad = source.replace("lane[i].cb.value", "lane[2].cb.value");
+    let err = compile(&bad).unwrap_err().to_string();
+    assert!(err.contains("outside"), "{err}");
+}

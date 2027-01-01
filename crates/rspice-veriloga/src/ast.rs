@@ -3087,6 +3087,7 @@ pub(crate) enum InstanceArray {
     Range {
         left: Box<Expression>,
         right: Box<Expression>,
+        by_size: bool,
     },
     /// One element, `position` counting from the left bound, of `count`.
     /// Its connections are still the array's own; elaboration takes this
@@ -3153,6 +3154,7 @@ pub(crate) type Modports =
 /// ports, including ordinary terminals. A generic port has no named type.
 #[derive(Debug, Clone)]
 pub(crate) struct InterfacePort {
+    pub dimension: Option<Box<ArrayDimension>>,
     pub position: usize,
     pub name: SmolStr,
     pub interface: Option<SmolStr>,
