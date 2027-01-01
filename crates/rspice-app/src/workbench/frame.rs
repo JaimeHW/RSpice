@@ -410,6 +410,8 @@ impl RSpiceApp {
     pub(crate) fn poll_publishing(&mut self, ctx: &Context) {
         CloudFeature::poll_publishing(&mut features::cx(self), ctx);
         self.poll_cloud_version();
+        let goes_on = self.state.asked_save_goes_on();
+        self.cloud.saves.note_save(goes_on);
         CloudFeature::poll_saves(&mut features::cx(self), ctx);
     }
 

@@ -66,7 +66,7 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
             | Ask::KeepMine
             | Ask::TakeFromCloud
             | Ask::KeepOnlyHere
-            | Ask::SaveToCloudAgain => to_cloud::carry_out(cx, ctx, ask),
+            | Ask::SaveToCloudAgain => to_cloud::carry_out(cx, ask),
             Ask::ReadProjects
             | Ask::ReadVersions(_)
             | Ask::Open { .. }
@@ -76,10 +76,10 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
             | Ask::DeleteProject { .. }
             | Ask::DeleteVersion { .. }
             | Ask::GoBack { .. }
-            | Ask::OpenAsCopy { .. } => from_cloud::carry_out(cx, ctx, ask),
+            | Ask::OpenAsCopy { .. } => from_cloud::carry_out(cx, ask),
             Ask::Forget => cx.own.saves.facts.asked = None,
         }
     }
     to_cloud::poll(cx, ctx);
-    from_cloud::poll(cx, ctx);
+    from_cloud::poll(cx);
 }

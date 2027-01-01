@@ -4,7 +4,6 @@
 mod lists;
 mod taking;
 
-use egui::Context;
 use rspice_cloud_live::Uuid;
 
 use super::{Ask, Facts};
@@ -27,7 +26,7 @@ pub(super) struct FromCloud {
     taking: Option<taking::Taking>,
 }
 
-pub(super) fn carry_out(cx: &mut Cx<'_, CloudFeature>, _ctx: &Context, ask: Ask) {
+pub(super) fn carry_out(cx: &mut Cx<'_, CloudFeature>, ask: Ask) {
     follow_account(cx);
     match ask {
         Ask::ReadProjects => lists::read_projects(cx),
@@ -44,7 +43,7 @@ pub(super) fn carry_out(cx: &mut Cx<'_, CloudFeature>, _ctx: &Context, ask: Ask)
     }
 }
 
-pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>) {
     follow_account(cx);
     let changes = cx.own.saves.records.changes();
     if cx.own.saves.from_cloud.records != Some(changes) {
@@ -52,7 +51,7 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         cx.platform.results_elsewhere = cx.own.saves.results_elsewhere();
     }
     lists::poll(cx);
-    taking::poll(cx, ctx);
+    taking::poll(cx);
 }
 
 /// Forget what belongs to somebody who is not signed in any more.
@@ -74,13 +73,13 @@ fn follow_account(cx: &mut Cx<'_, CloudFeature>) {
 }
 
 /// Bring the newest version from the cloud, and put it over the open project.
-pub(super) fn take_newest(cx: &mut Cx<'_, CloudFeature>, _ctx: &Context) {
+pub(super) fn take_newest(cx: &mut Cx<'_, CloudFeature>) {
     taking::take(cx, None);
 }
 
 /// Make the version `number` the newest once more, and put it over the open
 /// project. What this computer has is in the cloud already.
-pub(super) fn go_back_to(cx: &mut Cx<'_, CloudFeature>, _ctx: &Context, number: u32) {
+pub(super) fn go_back_to(cx: &mut Cx<'_, CloudFeature>, number: u32) {
     taking::take(cx, Some(number));
 }
 

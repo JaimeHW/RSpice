@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::Context;
 use rspice_app_services::services::recent_files::project_folder;
 use rspice_cloud_client::contract::{ProjectFile, ProjectVersion};
 use rspice_cloud_live::Uuid;
@@ -560,7 +559,7 @@ fn as_sentence(text: &str) -> String {
     format!("{}{}{end}", first.unwrap_or_default(), letters.as_str())
 }
 
-pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>) {
     let Some(taking) = &cx.own.saves.from_cloud.taking else {
         return;
     };
@@ -573,7 +572,7 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
                 opens(cx, placed);
             }
         }
-        Step::Saves { .. } => save_first(cx, ctx),
+        Step::Saves { .. } => save_first(cx),
         Step::Restores(answer) => {
             let Some(answer) = answer.take() else {
                 return;
@@ -590,7 +589,7 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
 
 /// Go on once this computer's last Save is in the cloud, or say why it is not
 /// there.
-fn save_first(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+fn save_first(cx: &mut Cx<'_, CloudFeature>) {
     let saves = &mut cx.own.saves;
     let Some(taking) = &mut saves.from_cloud.taking else {
         return;
@@ -604,11 +603,21 @@ fn save_first(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         return;
     };
     let (project, file, back_to, what) = (taking.project, file.clone(), *back_to, *what);
-    if let (Some(_), Step::Saves { is_asked }) = (back_to, &mut taking.step)
-        && !std::mem::replace(is_asked, true)
-        && matches!(what, AskedFor::GoBack { .. })
-    {
-        to_cloud::send_now(cx, ctx);
+    let sends = if let (Some(_), Step::Saves { is_asked }) = (back_to, &mut taking.step) {
+        !std::mem::replace(is_asked, true) && matches!(what, AskedFor::GoBack { .. })
+    } else {
+        false
+    };
+    let newest = |cx: &Cx<'_, CloudFeature>| {
+        let saves = &cx.own.saves;
+        let record = signed_in(cx).and_then(|account| saves.records.read(&file, project, account));
+        saves.newest_known(project, record.as_ref())
+    };
+    if sends {
+        // The person chose from the list. So their own Save goes into it after
+        // whatever is the newest there.
+        let newest = newest(cx);
+        to_cloud::send_now(cx, newest);
     }
     let saves = &mut cx.own.saves;
     let sending = (saves.facts.here.as_ref())
@@ -621,6 +630,7 @@ fn save_first(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         Some(Sending::NotSent { why, .. }) => Some(not_sent(why)),
     };
     if let Some(why) = why {
+        to_cloud::not_now(saves);
         fail(
             cx,
             what,
@@ -628,10 +638,8 @@ fn save_first(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         );
         return;
     }
-    let account = signed_in(cx);
+    let newest = newest(cx);
     let saves = &mut cx.own.saves;
-    let record = account.and_then(|account| saves.records.read(&file, project, account));
-    let newest = saves.newest_known(project, record.as_ref());
     match back_to {
         Some(number) if number < newest => {
             let Some(server) = cx.own.account.server() else {
