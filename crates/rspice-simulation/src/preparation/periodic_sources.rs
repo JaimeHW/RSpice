@@ -18,7 +18,7 @@ const DRIVEN_SOURCE_WAVEFORM: &str = "analysis.pss.driven_source_waveform";
 /// running simulation holds with other bytes.
 pub(crate) fn validate_prepared_periodic_sources<'a>(
     tasks: impl Iterator<Item = (&'a str, &'a AnalysisSpec)> + Clone,
-    executable_netlist: &str,
+    parsed: &rspice_core::Netlist,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
     data_files: &crate::data_files::PreparedDataFiles,
     limits: rspice_core::ResourceLimits,
@@ -30,19 +30,6 @@ pub(crate) fn validate_prepared_periodic_sources<'a>(
         return Ok(());
     }
 
-    let options = rspice_core::netlist::NetlistParseOptions {
-        resource_limits: limits,
-        ..Default::default()
-    };
-    let parsed =
-        rspice_core::Netlist::parse_with_options(executable_netlist, options).map_err(|error| {
-            PreparationError::new(
-                PreparationStage::Netlist,
-                format!(
-                    "Could not authenticate periodic sources in the executable netlist: {error}"
-                ),
-            )
-        })?;
     let _installed = runtimes.install().map_err(|error| {
         PreparationError::new(
             PreparationStage::ModelBindings,
@@ -146,7 +133,7 @@ mod tests {
         let complete = prepared_pss_spec(["vclk", "VLO"], false);
         validate_prepared_periodic_sources(
             std::iter::once(("Periodic steady state", &complete)),
-            deck,
+            &rspice_core::Netlist::parse(deck).expect("the deck parses"),
             &Default::default(),
             &Default::default(),
             Default::default(),
@@ -156,7 +143,7 @@ mod tests {
         let incomplete = prepared_pss_spec(["VLO"], false);
         let error = validate_prepared_periodic_sources(
             std::iter::once(("Periodic steady state", &incomplete)),
-            deck,
+            &rspice_core::Netlist::parse(deck).expect("the deck parses"),
             &Default::default(),
             &Default::default(),
             Default::default(),
@@ -172,7 +159,7 @@ mod tests {
         let autonomous = prepared_pss_spec([], true);
         validate_prepared_periodic_sources(
             std::iter::once(("Periodic steady state", &autonomous)),
-            deck,
+            &rspice_core::Netlist::parse(deck).expect("the deck parses"),
             &Default::default(),
             &Default::default(),
             Default::default(),
@@ -188,7 +175,7 @@ mod tests {
         let incomplete = prepared_pss_spec(["VLO"], false);
         let error = validate_prepared_periodic_sources(
             std::iter::once(("Periodic steady state", &incomplete)),
-            deck,
+            &rspice_core::Netlist::parse(deck).expect("the deck parses"),
             &Default::default(),
             &Default::default(),
             Default::default(),
@@ -212,7 +199,7 @@ mod tests {
         let pss = prepared_pss_spec(["VCLK"], false);
         let error = validate_prepared_periodic_sources(
             std::iter::once(("Periodic steady state", &pss)),
-            deck,
+            &rspice_core::Netlist::parse(deck).expect("the deck parses"),
             &Default::default(),
             &Default::default(),
             Default::default(),

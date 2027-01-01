@@ -14,10 +14,12 @@ fn authored_plan_measurements_validate_context_ownership_and_duplicate_names() {
     let ac = AnalysisDraft::for_kind(AnalysisKind::Ac);
     let drafts = HashMap::from([(base, &ac)]);
     let source = "Measurement context\n.param freq=1000\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1u\n.end\n";
+    let parsed = rspice_core::Netlist::parse(source).expect("the deck reads");
     let mut measurement = definition("gain", ".MEAS AC gain FIND VM(out) AT={freq}");
     measurement.producing_analysis = Some(base);
     let composed = materialize(
         source,
+        &parsed,
         &[measurement.clone()],
         &drafts,
         ResourceLimits::default(),
@@ -40,6 +42,7 @@ fn authored_plan_measurements_validate_context_ownership_and_duplicate_names() {
     assert!(
         materialize(
             &duplicate,
+            &rspice_core::Netlist::parse(&duplicate).expect("the deck reads"),
             &[measurement.clone()],
             &drafts,
             ResourceLimits::default()
@@ -59,6 +62,7 @@ fn authored_plan_measurements_validate_context_ownership_and_duplicate_names() {
         assert!(
             materialize(
                 source,
+                &parsed,
                 &[measurement.clone()],
                 &drafts,
                 ResourceLimits::default()
@@ -69,5 +73,14 @@ fn authored_plan_measurements_validate_context_ownership_and_duplicate_names() {
     }
     measurement.expression = ".MEAS AC gain FIND VM(out) AT={freq}".into();
     measurement.producing_analysis = Some(AnalysisInstanceId::new());
-    assert!(materialize(source, &[measurement], &drafts, ResourceLimits::default()).is_err());
+    assert!(
+        materialize(
+            source,
+            &parsed,
+            &[measurement],
+            &drafts,
+            ResourceLimits::default()
+        )
+        .is_err()
+    );
 }

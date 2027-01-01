@@ -243,10 +243,11 @@ fn scan_deferred_external_sources(
         Err(PreparationError::new(
             PreparationStage::SourceChecks,
             format!(
-                "Line {} reads a file that is not kept with the run ({reason}): {}",
-                line_number, logical_line
+                "This line reads a file that is not kept with the run ({reason}): {logical_line}"
             ),
-        ))
+        )
+        .at_line(Some(line_number))
+        .located_in(netlist))
     })
 }
 

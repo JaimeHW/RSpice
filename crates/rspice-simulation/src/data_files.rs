@@ -677,11 +677,7 @@ fn discover(
         abort,
     )
     .map_err(|error| {
-        PreparationError::from_parse(
-            PreparationStage::SourceChecks,
-            "The netlist could not be read to find the data files its code models read",
-            error,
-        )
+        crate::netlist_preparation::unparsed_executable_source(error).located_in(deck)
     })?;
     rspice_core::Engine::new(rspice_core::SimulationConfig {
         resource_limits: limits,

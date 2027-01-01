@@ -98,11 +98,19 @@ impl<R, A> RunPreparationInputs<'_, R, A> {
         executable_netlist: &str,
         abort: &dyn rspice_core::abort_signal::AbortSignal,
     ) -> Result<ExecutableHierarchy, PreparationError> {
-        let limits = self.execution_limits();
-        let parsed = parse_executable(executable_netlist, limits, abort).map_err(|error| {
+        self.flattened(self.parsed(executable_netlist, abort)?, abort)
+    }
+
+    /// `executable_netlist` parsed under this run's limits. A line it does
+    /// not parse for is named where it was written.
+    fn parsed(
+        &self,
+        executable_netlist: &str,
+        abort: &dyn rspice_core::abort_signal::AbortSignal,
+    ) -> Result<rspice_core::Netlist, PreparationError> {
+        parse_executable(executable_netlist, self.execution_limits(), abort).map_err(|error| {
             self.too_big(unparsed_executable_source(error).located_in(executable_netlist))
-        })?;
-        self.flattened(parsed, abort)
+        })
     }
 
     /// `error` in the reader's words when it went past a limit sized to the
@@ -696,8 +704,12 @@ where
         export.map(|(limits, _)| (&mut expansion, limits)),
         abort,
     )?;
+    // Read here, before the steps that read it for one thing each, so that
+    // what the deck does not parse for is said of the line that wrote it.
+    let parsed = inputs.parsed(&expanded_netlist, abort)?;
     netlist = measurements::materialize(
         &expanded_netlist,
+        &parsed,
         &plan_payload.specification_definitions,
         &plan
             .instances()
@@ -757,6 +769,13 @@ where
         }
         netlist = loads.joined(&netlist);
     }
+    // One parse and one flattening of the deck serve every check below and
+    // the snapshot that seals it: a million devices take seconds to flatten.
+    let hierarchy = if netlist == expanded_netlist {
+        inputs.flattened(parsed, abort)?
+    } else {
+        inputs.executable_hierarchy(&netlist, abort)?
+    };
     // The files the design's code models read, from the design's folder.
     let data_files = crate::data_files::PreparedDataFiles::capture_with_hdl(
         &netlist,
@@ -770,15 +789,12 @@ where
         tasks
             .iter()
             .map(|task| (task.label(), &task.queued_analysis().spec)),
-        &netlist,
+        &hierarchy.parsed,
         &project_veriloga_runtimes,
         &data_files,
         inputs.execution_limits(),
     )?;
     PreparationError::check_abort(abort)?;
-    // One parse and one flattening of the deck serve every check below and
-    // the snapshot that seals it: a million devices take seconds to flatten.
-    let hierarchy = inputs.executable_hierarchy(&netlist, abort)?;
     reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
     // A `.WAVE` file lands in the design's folder, which a run in the browser does not have.
     let output_folder = source_directory(design_file);

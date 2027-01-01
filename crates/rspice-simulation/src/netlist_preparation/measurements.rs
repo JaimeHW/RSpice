@@ -25,11 +25,13 @@ fn family(
     }
 }
 
-/// Append the plan's authored measurements to `source`, the design's deck,
-/// and check each against the deck's own parameters and expressions. The
-/// deck is read under `limits`, those its run reads it under.
+/// Append the plan's authored measurements to `source`, the design's deck
+/// read as `parsed`, and check each against the deck's own parameters and
+/// expressions. The deck with them is read under `limits`, those its run
+/// reads it under.
 pub fn materialize(
     source: &str,
+    parsed: &rspice_core::Netlist,
     definitions: &[SpecificationDefinition],
     drafts: &HashMap<AnalysisInstanceId, &AnalysisDraft>,
     limits: rspice_core::ResourceLimits,
@@ -45,8 +47,6 @@ pub fn materialize(
         resource_limits: limits,
         ..Default::default()
     };
-    let parsed = rspice_core::Netlist::parse_with_options(source, parse_options)
-        .map_err(|error| failure(format!("Cannot prepare test measurements: {error}")))?;
     let names = parsed
         .measurements
         .iter()

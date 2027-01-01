@@ -17,7 +17,9 @@ use super::{
     MachineMemory, deck_limits, forget_machine_memory_here, machine_memory,
     pretend_machine_memory_here,
 };
-use crate::netlist_preparation::{IncludeSearchChain, measurements, seal_deck_hdl_sources};
+use crate::netlist_preparation::{
+    IncludeSearchChain, measurements, parse_executable, seal_deck_hdl_sources,
+};
 use crate::project_veriloga::preparation::deck_hdl;
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -102,8 +104,11 @@ fn a_deck_past_the_shipped_size_still_gets_each_reads_advice() {
             "the plan's measurements, checked against its parameters",
             "V1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1u\n.end\n",
             &|deck, limits| {
-                measurements::materialize(deck, std::slice::from_ref(&gain), &drafts, limits)
-                    .is_ok_and(|source| source.contains(".MEAS AC gain"))
+                parse_executable(deck, limits, &rspice_core::NoAbort).is_ok_and(|parsed| {
+                    let gain = std::slice::from_ref(&gain);
+                    measurements::materialize(deck, &parsed, gain, &drafts, limits)
+                        .is_ok_and(|source| source.contains(".MEAS AC gain"))
+                })
             },
         ),
     ];

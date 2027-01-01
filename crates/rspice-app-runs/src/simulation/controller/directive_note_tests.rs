@@ -250,6 +250,59 @@ fn refusal_route(state: &mut RunTestHost) -> crate::state::PreflightRemediation 
     issue.remediation
 }
 
+/// A line that does not read leads to the note whatever else the run reads
+/// its deck for: a measurement the test states, or a periodic analysis.
+#[test]
+fn a_line_that_does_not_read_leads_to_the_note_whatever_the_test_measures_or_runs() {
+    let periodic = || {
+        let mut draft = AnalysisDraft::for_kind(AnalysisKind::Pss);
+        if let AnalysisDraft::Pss(pss) = &mut draft {
+            pss.tone_sources = "V1".to_owned();
+        }
+        draft
+    };
+    for (analysis, measured) in [
+        (operating_point(), false),
+        (operating_point(), true),
+        (periodic(), false),
+    ] {
+        let kind = analysis.kind();
+        let mut state = divider(
+            "1k",
+            (ComponentType::Resistor, "1k"),
+            "* bias\n.model = d",
+            analysis,
+        );
+        let plan = state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("a plan")
+            .id();
+        let content = &mut state.model.workspace.content;
+        content.migrate_active_plan_data(plan);
+        if measured {
+            content
+                .plan_data_mut(plan)
+                .expect("the plan's payload")
+                .specification_definitions
+                .push(super::prepared_run::fixtures::definition(
+                    "vmid",
+                    ".meas op vmid find v(out)",
+                ));
+        }
+        let reference = state.model.workspace.content.active_schematic_reference();
+        assert_eq!(
+            refusal_route(&mut state),
+            crate::state::PreflightRemediation::Drawing {
+                cell_view: reference,
+                object: crate::state::DrawnObject::Note { id: 9_001, line: 2 },
+            },
+            "{kind:?}, measured: {measured}"
+        );
+    }
+}
+
 #[test]
 fn a_param_the_plan_also_defines_stops_the_run_on_the_notes_line() {
     let mut state = divider(

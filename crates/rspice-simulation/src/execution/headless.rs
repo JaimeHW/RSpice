@@ -336,7 +336,7 @@ pub fn prepare_headless_run_with_circuit(
         tasks
             .iter()
             .map(|task| (task.label(), &task.queued_analysis().spec)),
-        &expanded,
+        &parsed,
         &input.veriloga_runtimes,
         &data_files,
         input.execution_limits,
