@@ -684,19 +684,6 @@ pub fn paint_title_context(
     } else {
         0.0
     };
-    let mut text = ellipsize_to_width(
-        &painter,
-        &full,
-        &font,
-        (available_text_width - marker_width).max(12.0),
-    );
-    if dirty {
-        text.push_str(UNSAVED_TITLE_MARKER);
-    }
-    let is_whole = text.strip_suffix(UNSAVED_TITLE_MARKER).unwrap_or(&text) == full;
-    let galley = painter.layout_no_wrap(text, font.clone(), t.color.text);
-    let name_width = galley.size().x;
-    // The name comes first: the words beside it go before it is shortened.
     let note = app.title_note();
     let words = note.as_ref().map(|note| {
         let color = if note.warns {
@@ -704,10 +691,24 @@ pub fn paint_title_context(
         } else {
             t.color.text_dim
         };
-        painter.layout_no_wrap(note.words.clone(), font, color)
+        painter.layout_no_wrap(note.words.clone(), font.clone(), color)
     });
+    let beside = |words: &std::sync::Arc<egui::Galley>| TITLE_NOTE_GAP + words.size().x;
+    // A warning takes its room from the name. Other words go before the name
+    // is shortened.
+    let warning_width = (words.as_ref())
+        .filter(|_| note.as_ref().is_some_and(|note| note.warns))
+        .map(beside)
+        .filter(|width| available_text_width - width >= LEAST_NAME_WIDTH);
+    let name_room = available_text_width - warning_width.unwrap_or(0.0);
+    let mut text = ellipsize_to_width(&painter, &full, &font, (name_room - marker_width).max(12.0));
+    if dirty {
+        text.push_str(UNSAVED_TITLE_MARKER);
+    }
+    let galley = painter.layout_no_wrap(text, font, t.color.text);
+    let name_width = galley.size().x;
     let words = words.filter(|words| {
-        is_whole && name_width + TITLE_NOTE_GAP + words.size().x <= available_text_width
+        warning_width.is_some() || name_width + beside(words) <= available_text_width
     });
     let total_width = name_width
         + words
@@ -819,6 +820,8 @@ fn title_note_button(
 const UNSAVED_TITLE_MARKER: &str = "*";
 /// The air between the project's name and the words beside it.
 const TITLE_NOTE_GAP: f32 = 12.0;
+/// The least of the project's name that stays beside a warning.
+const LEAST_NAME_WIDTH: f32 = 80.0;
 
 /// The text the centred title paints.
 ///
