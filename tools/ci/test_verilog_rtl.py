@@ -135,3 +135,7 @@ class RtlReplay(unittest.TestCase):
         self.report["hdl_diagnostics"][0]["tick"] = 8
         with self.assertRaisesRegex(ValueError, "tick"):
             rtl.check_run(self.spec, proc, self.report)
+
+
+if __name__ == "__main__":
+    unittest.main()

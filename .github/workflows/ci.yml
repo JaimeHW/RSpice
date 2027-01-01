@@ -126,6 +126,9 @@ jobs:
       - name: Mixed-deck fingerprint comparison regressions
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_compare_trifamily_fingerprints.py
+      - name: Multi-file RTL replay harness regressions
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 tools/ci/test_verilog_rtl.py
 
   format-features:
     name: Format features & value contracts
@@ -617,6 +620,8 @@ jobs:
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test route_parity -- --test-threads=1
       - name: Test Verilog-A native multiplicity contracts (Linux x64)
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test mfactor -- --test-threads=1
+      - name: Test Verilog-A native timer contracts (Linux x64)
+        run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test timer_semantics -- --test-threads=1
       - name: Test Verilog-A native contract (Linux x64 release)
         run: cargo test --locked -p rspice-veriloga --release --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
       - name: Qualify full shipped device census through the x64 JIT (Linux x64)
