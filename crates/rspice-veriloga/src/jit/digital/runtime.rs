@@ -1510,14 +1510,20 @@ fn return_from_routine<'r>(
             continuation,
             call_outputs,
         } => {
-            let result = routine
-                .result
-                .as_ref()
-                .ok_or(DigitalEvalError::InvalidRoutineCall {
-                    routine: id,
-                    detail: "a task was called as a function",
-                })?;
-            let value = context.load(id, result)?;
+            let value = match &routine.result {
+                Some(result) => context.load(id, result)?,
+                None if routine.kind
+                    == crate::canonical_ir::digital::DigitalRoutineKind::VoidFunction =>
+                {
+                    DigitalScalar::Effect
+                }
+                None => {
+                    return Err(DigitalEvalError::InvalidRoutineCall {
+                        routine: id,
+                        detail: "a task was called as a function",
+                    });
+                }
+            };
             if copy_out {
                 let mut outputs = std::mem::take(&mut context.scratch.routine_outputs);
                 outputs.clear();

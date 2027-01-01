@@ -1204,8 +1204,11 @@ fn wide_automatic_function_outputs_survive_nested_calls_and_a_later_iteration() 
 #[test]
 fn void_functions_run_synchronously_with_copy_out_and_no_result_storage() {
     let source = r#"module m;
-    logic [3:0] x, before_call, after_call, returned;
+    logic [3:0] x, before_call, after_call, returned, copied;
     function void empty_fn; endfunction : empty_fn
+    function void write_result(output logic [3:0] dest);
+        dest=4'ha;
+    endfunction
     function automatic void increment(inout logic [3:0] d, input logic early);
         d=d+1;
         if (early) return;
@@ -1222,11 +1225,12 @@ fn void_functions_run_synchronously_with_copy_out_and_no_result_storage() {
         increment(x,1'b1);
         after_call=x;
         returned=next(x);
+        write_result(copied);
     end
 endmodule"#;
     assert_eq!(
-        execute(source, ["before_call", "after_call", "returned"]),
-        ["0100", "0101", "1000"]
+        execute(source, ["before_call", "after_call", "returned", "copied"]),
+        ["0100", "0101", "1000", "1010"]
     );
     let plan = VerilogACompiler::default()
         .prepare_testbench_roots(&[("call.sv".into(), source.into())], SystemVerilog, None)
@@ -1236,14 +1240,14 @@ endmodule"#;
     let decoded: rspice_veriloga::canonical_ir::digital::CanonicalDigitalPlan =
         serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
     decoded.validate().unwrap();
-    assert_eq!(decoded.routines.len(), 3);
+    assert_eq!(decoded.routines.len(), 4);
     assert_eq!(
         decoded
             .routines
             .iter()
             .filter(|r| r.result.is_none())
             .count(),
-        2
+        3
     );
 }
 
