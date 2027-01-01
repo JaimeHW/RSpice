@@ -536,10 +536,10 @@ impl Parser<'_> {
         } else {
             None
         };
-        // Icarus accepts `wire real` in Verilog-AMS mode. A single
-        // driver and the same resolution as plain wreal are required.
+        // In Icarus's extended type mode, a plain wire real also uses
+        // the single-driver resolution of wreal in SystemVerilog.
         if self.check(TokenKind::Real) {
-            if module.language == SourceLanguage::SystemVerilog {
+            if module.language == SourceLanguage::SystemVerilog && !self.icarus_real_wire {
                 return Err(self.invalid_sv_real_net());
             }
             if !plain_wire || strength.is_some() {

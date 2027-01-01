@@ -532,6 +532,7 @@ impl VerilogACompiler {
             .selecting_delays(self.options.delay_select)
             .with_default_time_scale(self.options.default_time_scale)
             .allowing_icarus_extensions(self.options.icarus_extensions)
+            .allowing_icarus_real_wire(self.options.icarus_real_wire)
             .parse_all()
             .map(|mut file| {
                 if self.options.icarus_parameter_widths {
@@ -639,6 +640,9 @@ pub struct CompilerOptions {
     /// Widen untyped parameter sums, differences and products in the
     /// Icarus default dialect. Strict expression widths leave this off.
     pub icarus_parameter_widths: bool,
+    /// Accept plain single-driver `wire real` in Icarus's extended
+    /// SystemVerilog dialect. Independent of expression width rules.
+    pub icarus_real_wire: bool,
     /// Maximum same-module ancestors allowed in digital hierarchy. An
     /// explicit limit never relaxes the ordinary cycle and resource checks.
     pub recursive_module_limit: Option<u32>,

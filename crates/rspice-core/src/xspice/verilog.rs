@@ -817,6 +817,8 @@ pub struct HdlTestbenchOptions {
     pub icarus_extensions: bool,
     /// Icarus default arithmetic widths for untyped parameter declarations.
     pub icarus_parameter_widths: bool,
+    /// Accept an Icarus single-driver `wire real` in SystemVerilog.
+    pub icarus_real_wire: bool,
     /// Limit repeated instantiation by counting same-module ancestors.
     /// None leaves cycle and resource checks at their ordinary bounds.
     pub recursive_module_limit: Option<u32>,
@@ -844,6 +846,7 @@ impl Default for HdlTestbenchOptions {
             tick_ceiling: None,
             icarus_extensions: false,
             icarus_parameter_widths: false,
+            icarus_real_wire: false,
             recursive_module_limit: None,
             default_time_scale: None,
         }
@@ -1032,6 +1035,7 @@ fn prepare_testbench(
         delay_select: compiler_delay_select(options.delay_select),
         icarus_extensions: options.icarus_extensions,
         icarus_parameter_widths: options.icarus_parameter_widths,
+        icarus_real_wire: options.icarus_real_wire,
         recursive_module_limit: options.recursive_module_limit,
         default_time_scale: options.default_time_scale,
         ..CompilerOptions::default()

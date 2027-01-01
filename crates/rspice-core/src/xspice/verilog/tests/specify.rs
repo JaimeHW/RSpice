@@ -8,6 +8,93 @@
 
 use super::*;
 
+/// IEEE 1364-2005 §§14.2.5, 14.3.3 and 14.4. Both inputs change
+/// $clog2 from 4 to 5. Only result bit 0 changes. Its parallel path
+/// source is unchanged for 10 -> 20, so the previous delay has elapsed.
+/// For 10 -> 21 that source changes at 5. Every full path sees a change
+/// at 5. A separate scalar source makes the bit-0 timing observable even
+/// on Icarus 13, which delays both vector paths until tick 6.
+#[test]
+fn parallel_clog2_paths_time_only_the_corresponding_source_bit() {
+    let source = r#"`timescale 1ns/1ns
+module paths(input [31:0] a, output [31:0] p, f, n);
+  assign p=$clog2(a);
+  assign f=$clog2(a);
+  assign n=$clog2(a);
+  specify (a => p) = 1; (a *> f) = 1; endspecify
+endmodule
+module bit_zero(input [30:0] hi, input lo, output q);
+  assign q=$clog2({hi,lo});
+  specify (lo => q) = 1; endspecify
+endmodule
+module tb;
+  reg [31:0] a, b;
+  wire [31:0] p, f, n, pp, ff, nn;
+  wire q, qq;
+  paths d0(a,p,f,n), d1(b,pp,ff,nn);
+  bit_zero s0(a[31:1],a[0],q), s1(b[31:1],b[0],qq);
+  initial begin
+    $monitor("%0t %0d %0d %0d %0d %b %0d %0d %0d %0d %b", $time, a,p,f,n,q,b,pp,ff,nn,qq);
+    a=10; b=10;
+    #5 a=20; b=21;
+  end
+endmodule"#;
+    let expected = "\
+0 10 x x 4 x 10 x x 4 x
+1 10 4 4 4 0 10 4 4 4 0
+5 20 5 4 5 1 21 4 4 5 0
+6 20 5 5 5 1 21 5 5 5 1
+";
+    for systemverilog in [false, true] {
+        for strict in [false, true] {
+            for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+                let options = HdlTestbenchOptions {
+                    source_language: systemverilog.then_some(SourceLanguage::SystemVerilog),
+                    verilog_mode: true,
+                    icarus_extensions: true,
+                    icarus_real_wire: systemverilog,
+                    icarus_parameter_widths: !strict,
+                    schedule,
+                    ..Default::default()
+                };
+                let report = testbench(&[("paths.v", source)], &options);
+                assert_eq!(stdout(&report), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn real_wires_require_the_separate_icarus_type_extension_in_systemverilog() {
+    let source = r#"module delay(input wire real a, output wire real b);
+    assign #2 b = a;
+endmodule
+module top;
+    wire real x,y;
+    assign x = 1.25;
+    delay d(x,y);
+    initial #3 $display("%.2f",y);
+endmodule"#;
+    let run = |source: &str, icarus_real_wire, icarus_extensions| {
+        run_digital_testbench(
+            &[("delay.sv".into(), source.into())],
+            &HdlTestbenchOptions {
+                source_language: Some(SourceLanguage::SystemVerilog),
+                icarus_real_wire,
+                icarus_extensions,
+                ..Default::default()
+            },
+        )
+    };
+    for misc in [true, false] {
+        assert_eq!(stdout(&run(source, true, misc).unwrap()), "1.25\n");
+        let error = run(source, false, misc).unwrap_err().to_string();
+        assert!(error.contains("nettype"), "{error}");
+        let resolved = source.replace("input wire real", "input tri real");
+        assert!(run(&resolved, true, misc).is_err());
+    }
+}
+
 const DISTRIBUTED_AND_SEVERAL_PATHS: &str = r#"`timescale 1ns/1ns
 module buf_p(output y, input a);
   assign y = a;

@@ -114,6 +114,7 @@ pub struct Parser<'a> {
     named_arguments: NamedArguments,
     last_routine_default: Option<u32>,
     icarus_extensions: bool,
+    icarus_real_wire: bool,
 }
 
 /// Exact declaration provenance avoids interpreting an escaped module
@@ -172,6 +173,7 @@ impl<'a> Parser<'a> {
             named_arguments: Default::default(),
             last_routine_default: None,
             icarus_extensions: false,
+            icarus_real_wire: false,
         }
     }
 
@@ -188,6 +190,11 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn allowing_icarus_extensions(mut self, enabled: bool) -> Self {
         self.icarus_extensions = enabled;
+        self
+    }
+
+    pub(crate) fn allowing_icarus_real_wire(mut self, enabled: bool) -> Self {
+        self.icarus_real_wire = enabled;
         self
     }
 
@@ -2449,15 +2456,26 @@ impl<'a> Parser<'a> {
             }
             self.pos = saved;
         }
-        let explicit_net =
-            if self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::Wire) {
-                self.parse_port_storage_type()
+        let explicit_net = if self.language == SourceLanguage::SystemVerilog
+            && self.check(TokenKind::Wire)
+        {
+            let plain_wire = self.current().text.as_deref() == Some("wire");
+            let net = self.parse_port_storage_type();
+            if self.check(TokenKind::Real) {
+                if !self.icarus_real_wire {
+                    return Err(self.invalid_sv_real_net());
+                }
+                if !plain_wire {
+                    return Err(self.unsupported_current("a real net port other than a plain wire"));
+                }
+                self.advance();
+                Some(PortNetType::Wreal(WrealResolution::Single))
             } else {
-                None
-            };
-        if explicit_net.is_some() && self.check(TokenKind::Real) {
-            return Err(self.invalid_sv_real_net());
-        }
+                net
+            }
+        } else {
+            None
+        };
         let nettype = self.parse_named_net_or_port_type()?;
         let (net_type, discipline) = if nettype.is_some() {
             (Some(explicit_net.unwrap_or(PortNetType::Nettype)), None)
