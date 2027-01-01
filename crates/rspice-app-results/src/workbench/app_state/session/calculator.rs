@@ -466,7 +466,7 @@ impl PlotInto {
         match self {
             Self::Pane => "Into the pane of its unit",
             Self::ActivePane => "Into the active pane",
-            Self::NewStrip => "Into a new strip",
+            Self::NewStrip => "Into a new pane",
         }
     }
 }
