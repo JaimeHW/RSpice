@@ -1033,15 +1033,7 @@ fn cancelling_a_simulation_workflow_never_invokes_its_commit() {
         panic!("a cancelled dialog commits nothing");
     }
     let mut harness = SimulateTestHost::harness();
-    let draft = DesignVariableImportDraft {
-        source_name: "sheet.csv".to_owned(),
-        headers: Vec::new(),
-        cells: Vec::new(),
-        binding: Vec::new(),
-        rows: Vec::new(),
-        sheet_refusal: None,
-        validation_error: None,
-    };
+    let draft = DesignVariableImportDraft::new("sheet.csv", Vec::new(), Vec::new(), Vec::new());
     harness.state.simulation_workflow = Some(SimulationWorkflowDialog::DesignVariableImport(
         draft.clone(),
     ));

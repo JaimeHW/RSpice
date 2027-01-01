@@ -1372,7 +1372,7 @@ fn spec_sheet_import_answers_without_a_dialog() {
     sweep.press(import);
     assert_eq!(
         take_pickers_opened(),
-        ["Design variable spec sheet"],
+        ["Design variables"],
         "the press did not reach the picker seam, so on a desktop build it reached a dialog"
     );
     assert_eq!(

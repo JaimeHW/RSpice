@@ -1,16 +1,16 @@
 //! Importing design variables from a CSV sheet, and exporting them to one.
 //!
 //! A sheet is read once and then shown: which of its columns feeds which
-//! field, what each row would become, and which rows cannot be added and why,
-//! each named by its line. Every row clears the checks a typed variable clears
-//! (`DesignVariable::new_defect`), so a file is no laxer way in. A sheet is
-//! read whatever its length, to what the machine's memory holds.
+//! field, what each row adds or changes, and which rows cannot be imported and
+//! why, each named by its line. Every row clears the checks a typed variable
+//! clears (`DesignVariable::new_defect`), so a file is no laxer way in. A
+//! sheet is read whatever its length, to what the machine's memory holds.
 //!
-//! The ticked rows land together or none does, and a ticked row that cannot
-//! land stops the import rather than being dropped from it: what lands is what
-//! was on screen. Export writes every variable in the columns the import
-//! reads, so a sheet exported and imported again gives back the same
-//! variables.
+//! A row whose name a variable of its scope has already updates that variable
+//! with the columns the sheet has; the rest of it stays. The rows that are on
+//! land together, as one step of Undo. Export writes every variable in the
+//! columns the import reads, so a sheet exported, edited and imported again
+//! changes what was edited and nothing else.
 
 use rspice_formats::csv_sheet::{CsvSheet, CsvSheetError, decode_csv_sheet};
 use rspice_vocabulary::property::deck_number_spelling;
@@ -28,7 +28,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::{
     DesignVariableDraft, DesignVariableImportDraft, DesignVariableImportRow,
-    SimulationWorkflowDialog, VariableImportRefusal,
+    SimulationWorkflowDialog, VariableImportEffect, VariableImportRefusal,
 };
 
 use super::workflows::{
@@ -101,8 +101,8 @@ fn sheet_bytes() -> usize {
 }
 
 /// What the picker offers, and how a refused import names the file.
-const SPEC_SHEET: FileKind = FileKind {
-    label: "Design variable spec sheet",
+const IMPORT_SHEET: FileKind = FileKind {
+    label: "Design variables",
     extensions: &["csv"],
     subject: "The sheet",
     fallback_name: "the sheet",
@@ -126,14 +126,15 @@ fn export_id() -> egui::Id {
     egui::Id::new("simulation.variables.export")
 }
 
-/// The columns a spec sheet may name.
+/// The columns a sheet may name.
 ///
 /// A header row binds each column to a field, so the order they appear in the
 /// file is not load-bearing. Only the name and the value are required: the
-/// rest fall back to their defaults, which is what makes a two-column sheet a
-/// complete import rather than a partial one. A row with no quantity is a
-/// plain number, because the quantity is a label. A row with no scope is the
-/// test's own, as every row of a sheet written before the scope column was.
+/// rest fall back to what the variable has, or to their defaults for a new
+/// one, which is what makes a two-column sheet a complete import rather than a
+/// partial one. A new row with no quantity is a plain number, because the
+/// quantity is a label. A row with no scope is the test's own, as every row of
+/// a sheet written before the scope column was.
 const COLUMNS: [&str; 8] = [
     "name",
     "quantity",
@@ -164,9 +165,9 @@ const ALIASES: [(&str, usize); 1] = [("expression", EXPRESSION)];
 ///
 /// The click only starts the pick — a browser cannot hand back a file
 /// synchronously — so the sheet itself arrives at [`poll_pending_import`],
-/// which opens the guided dialog on it rather than adopting it outright.
+/// which opens the guided dialog on it rather than importing it outright.
 pub(super) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
-    if let Err(error) = file_exchange::open_file(ctx, exchange_id(), SPEC_SHEET, sheet_bytes()) {
+    if let Err(error) = file_exchange::open_file(ctx, exchange_id(), IMPORT_SHEET, sheet_bytes()) {
         refuse(
             cx,
             &VariableImportRefusal::Schema {
@@ -177,7 +178,7 @@ pub(super) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
     }
 }
 
-/// Open the guided import on a spec sheet the picker has finished reading.
+/// Open the guided import on a sheet the picker has finished reading.
 pub(super) fn poll_pending_import(
     ctx: &egui::Context,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -410,9 +411,33 @@ pub fn import_draft_for_sheet(
         }
         // A sheet that cannot be read at all still opens the dialog, because
         // the dialog is where the reason is shown. It opens with nothing to
-        // adopt and the refusal on screen.
+        // import and the refusal on screen.
         Err(refusal) => DesignVariableImportDraft::refused(file_name, refusal),
     }
+}
+
+/// The variables the project and the test hold, by scope and lower-case name:
+/// the plan compares names so, and a sheet of ten thousand rows is then read
+/// in one pass. A shared name and one of the test's own may match, as the
+/// test's value wins in the test.
+type Held<'m> = std::collections::HashMap<(bool, String), &'m DesignVariable>;
+
+fn held_variables(model: &Model, plan_id: SimulationPlanId) -> Held<'_> {
+    let own = model
+        .workspace
+        .content
+        .plan_data(plan_id)
+        .map_or(&[][..], |payload| payload.design_variables.as_slice());
+    let mut held = Held::new();
+    for (shared, variables) in [
+        (false, own),
+        (true, model.sim_setup.shared_variables.as_slice()),
+    ] {
+        for variable in variables {
+            held.insert((shared, variable.name.to_ascii_lowercase()), variable);
+        }
+    }
+    held
 }
 
 /// Resolve every row against the mapping the dialog is showing.
@@ -420,18 +445,7 @@ pub fn import_draft_for_sheet(
 /// Called when a choice changes, never per frame: five hundred rows is several
 /// hundred quantity parses, and a dialog resolving them at frame rate would do
 /// so for as long as it stayed open.
-///
-/// Ticks are preserved across a re-resolve where the row is still adoptable, so
-/// correcting one column's binding does not discard a selection made over the
-/// rest of the sheet.
 fn resolve_rows(model: &Model, plan_id: SimulationPlanId, draft: &mut DesignVariableImportDraft) {
-    let previously_declined = draft
-        .rows
-        .iter()
-        .filter(|row| !row.accepted)
-        .map(|row| row.line)
-        .collect::<std::collections::HashSet<_>>();
-
     let missing = REQUIRED
         .iter()
         .filter(|column| draft.binding.get(**column).copied().flatten().is_none())
@@ -442,8 +456,8 @@ fn resolve_rows(model: &Model, plan_id: SimulationPlanId, draft: &mut DesignVari
         draft.sheet_refusal = Some(schema(
             1,
             format!(
-                "no column is bound to {}; every row needs {}",
-                missing.join(", "),
+                "no column of the sheet is chosen for {}; every row needs {}",
+                missing.join(" or "),
                 if missing.len() == 1 { "it" } else { "them" }
             ),
         ));
@@ -456,148 +470,157 @@ fn resolve_rows(model: &Model, plan_id: SimulationPlanId, draft: &mut DesignVari
         binding[column] = *field;
     }
 
-    let mut rows = Vec::with_capacity(draft.cells.len());
-    for (line, cells) in &draft.cells {
-        let resolved = draft_from_row(cells, &binding);
-        let (row_draft, shared, refusal) = match resolved {
-            Ok((row_draft, shared)) => {
-                let refusal = design_variable_from_draft_categorized(&row_draft)
-                    .err()
-                    .map(|(defect, detail)| {
-                        refusal_for_defect(defect, *line, &row_draft.name, detail)
-                    });
-                (row_draft, shared, refusal)
-            }
-            Err(refusal) => (
-                DesignVariableDraft::default(),
-                false,
-                Some(refusal.at_line(*line)),
-            ),
-        };
-        let name = refusal
-            .as_ref()
-            .and_then(VariableImportRefusal::subject)
-            .unwrap_or(row_draft.name.as_str())
-            .to_owned();
-        let adoptable = refusal.is_none();
-        rows.push(DesignVariableImportRow {
-            line: *line,
-            name,
-            draft: row_draft,
-            shared,
-            refusal,
-            accepted: adoptable && !previously_declined.contains(line),
-        });
-    }
-    draft.rows = rows;
-    mark_collisions(model, plan_id, draft);
+    let held = held_variables(model, plan_id);
+    draft.rows = draft
+        .cells
+        .iter()
+        .map(|(line, cells)| resolve_row(*line, cells, &binding, &held))
+        .collect();
+    mark_rows(draft);
 }
 
-/// Mark the ticked rows that cannot be added because a name is already taken.
-///
-/// Collisions are a property of the *selection*, not of the sheet: unticking
-/// one of two rows sharing a name resolves the other. So this is recomputed
-/// whenever a tick changes, and only ticked rows are considered.
-fn mark_collisions(
-    model: &Model,
-    plan_id: SimulationPlanId,
-    draft: &mut DesignVariableImportDraft,
-) {
-    // Keyed by the scope and the lower-case name, as the plan compares names,
-    // so a sheet of ten thousand rows is checked in one pass rather than row
-    // against row. A shared name and one of the test's own may match: the
-    // test's value then wins in the test.
-    let keyed = |shared: bool, variables: &[DesignVariable]| {
-        variables
-            .iter()
-            .map(|variable| {
-                (
-                    (shared, variable.name.to_ascii_lowercase()),
-                    variable.name.clone(),
-                )
-            })
-            .collect::<Vec<_>>()
+/// One row of the sheet as a variable: what importing it does, or why it
+/// cannot be imported.
+fn resolve_row(
+    line: u64,
+    cells: &[String],
+    binding: &[Option<usize>; COLUMNS.len()],
+    held: &Held<'_>,
+) -> DesignVariableImportRow {
+    let mut effect = VariableImportEffect::Adds;
+    let (row_draft, shared, refusal) = match draft_from_row(cells, binding, held) {
+        Ok((row_draft, shared)) => {
+            let refusal = match design_variable_from_draft_categorized(&row_draft) {
+                Ok(variable) => {
+                    if let Some(before) = held.get(&(shared, variable.name.to_ascii_lowercase())) {
+                        effect = changes(before, &variable)
+                            .map_or(VariableImportEffect::Keeps, VariableImportEffect::Updates);
+                    }
+                    None
+                }
+                Err((defect, detail)) => {
+                    Some(refusal_for_defect(defect, line, &row_draft.name, detail))
+                }
+            };
+            (row_draft, shared, refusal)
+        }
+        Err(refusal) => (
+            DesignVariableDraft::default(),
+            false,
+            Some(refusal.at_line(line)),
+        ),
     };
-    let own = model
-        .workspace
-        .content
-        .plan_data(plan_id)
-        .map_or(&[][..], |payload| payload.design_variables.as_slice());
-    let owned = keyed(false, own)
-        .into_iter()
-        .chain(keyed(true, &model.sim_setup.shared_variables))
-        .collect::<std::collections::HashMap<_, _>>();
+    let name = refusal
+        .as_ref()
+        .and_then(VariableImportRefusal::subject)
+        .unwrap_or(row_draft.name.as_str())
+        .to_owned();
+    DesignVariableImportRow {
+        line,
+        name,
+        draft: row_draft,
+        shared,
+        effect,
+        refusal,
+        accepted: false,
+    }
+}
 
+/// What taking `row` in the place of `before` changes, in words: "1.8 to 1.2
+/// and its range". `None` where it changes nothing.
+fn changes(before: &DesignVariable, row: &DesignVariable) -> Option<String> {
+    let mut changed = Vec::new();
+    if before.expression != row.expression {
+        changed.push(format!("{} to {}", before.expression, row.expression));
+    }
+    for (differs, words) in [
+        (before.quantity != row.quantity, "its quantity"),
+        (before.allowed_range != row.allowed_range, "its range"),
+        (
+            before.tunable != row.tunable,
+            "whether the optimizer may tune it",
+        ),
+        (before.description != row.description, "its description"),
+    ] {
+        if differs {
+            changed.push(words.to_owned());
+        }
+    }
+    let last = changed.pop()?;
+    Some(if changed.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", changed.join(", "))
+    })
+}
+
+/// Say of every row whether it is on: it can be imported, the reader has not
+/// switched it off, and no earlier row that is on has its name. What that
+/// says of one row depends on the others, so it is said again whenever one is
+/// switched.
+fn mark_rows(draft: &mut DesignVariableImportDraft) {
+    use std::collections::hash_map::Entry;
+
+    let mut taken = std::collections::HashMap::<(bool, String), u64>::new();
     for row in &mut draft.rows {
         if matches!(row.refusal, Some(VariableImportRefusal::Collision { .. })) {
             row.refusal = None;
         }
-    }
-
-    let mut taken = std::collections::HashMap::<(bool, String), String>::new();
-    for row in &mut draft.rows {
-        if row.refusal.is_some() || !row.accepted {
+        row.accepted = row.can_be_imported() && !draft.switched_off.contains(&row.line);
+        if !row.accepted {
             continue;
         }
-        let name = row.name.clone();
-        let key = (row.shared, name.to_ascii_lowercase());
-        if let Some(existing) = owned.get(&key) {
-            let detail = if row.shared {
-                format!("the project already shares a variable named '{existing}'")
-            } else {
-                format!("this test already owns a design variable named '{existing}'")
-            };
-            row.refusal = Some(VariableImportRefusal::Collision {
-                line: row.line,
-                subject: name,
-                detail,
-            });
-            continue;
-        }
-        if let Some(earlier) = taken.get(&key) {
-            row.refusal = Some(VariableImportRefusal::Collision {
-                line: row.line,
-                subject: name,
-                detail: format!("an earlier ticked row already names '{earlier}'"),
-            });
-            continue;
-        }
-        taken.insert(key, name);
-    }
-
-    // A refused row cannot be adopted, and the table disables its tick, so
-    // leaving it ticked would show a selection the control cannot express and
-    // the commit will not honour.
-    for row in &mut draft.rows {
-        if row.refusal.is_some() {
-            row.accepted = false;
+        match taken.entry((row.shared, row.name.to_ascii_lowercase())) {
+            Entry::Vacant(free) => {
+                free.insert(row.line);
+            }
+            Entry::Occupied(earlier) => {
+                row.accepted = false;
+                row.refusal = Some(VariableImportRefusal::Collision {
+                    line: row.line,
+                    subject: row.name.clone(),
+                    detail: format!("line {} is on and has the same name", earlier.get()),
+                });
+            }
         }
     }
 }
 
-/// Why the import cannot be applied as it currently stands.
-///
-/// A ticked row that carries a refusal disables the commit rather than being
-/// quietly left out. Dropping it would break the one promise this import makes:
-/// what lands is exactly what was on screen, or nothing does.
+/// Why nothing can be imported as the dialog stands.
 fn import_refusal(draft: &DesignVariableImportDraft) -> Option<String> {
     if let Some(refusal) = &draft.sheet_refusal {
         return Some(refusal.message());
     }
-    if let Some(row) = draft
+    if draft.accepted_count() > 0 {
+        return None;
+    }
+    let words = if draft
         .rows
         .iter()
-        .find(|row| row.accepted && !row.is_adoptable())
+        .any(DesignVariableImportRow::can_be_imported)
     {
-        return row.refusal.as_ref().map(VariableImportRefusal::message);
-    }
-    if draft.accepted_count() == 0 {
-        return Some(
-            "No rows are selected. Tick at least one row, or cancel the import.".to_owned(),
-        );
-    }
-    None
+        "No row is switched on."
+    } else if draft.rows.iter().all(|row| row.refusal.is_none()) {
+        "The variables have everything this sheet states already."
+    } else {
+        "No row of this sheet can be imported."
+    };
+    Some(words.to_owned())
 }
+
+/// What the dialog's button does: "Import 12 variables".
+fn import_label(rows: usize) -> String {
+    match rows {
+        0 => "Import variables".to_owned(),
+        1 => "Import 1 variable".to_owned(),
+        rows => format!("Import {rows} variables"),
+    }
+}
+
+/// What the mapping asks of a sheet's columns.
+const COLUMN_RULE: &str = "Every row must fill a column marked required. Where the sheet has no \
+                           column for another field, a variable keeps what it has and a new one \
+                           takes the default.";
 
 /// The guided design-variable import.
 pub(super) fn design_variable_import_dialog(
@@ -614,80 +637,76 @@ pub(super) fn design_variable_import_dialog(
     let mut changed = false;
     draft.validation_error = import_refusal(&draft);
     let enabled = draft.validation_error.is_none();
-    let adoptable = draft.rows.iter().filter(|row| row.is_adoptable()).count();
+    let importable = draft
+        .rows
+        .iter()
+        .filter(|row| row.can_be_imported())
+        .count();
     let total = draft.rows.len();
     let accepted = draft.accepted_count();
 
-    let choice = Dialog::new("Import spec sheet", "Adopt selected rows")
-    .description(
-        "Bind the sheet's columns to the fields they supply, review what each row would become, \
-         and adopt the rows you keep. The rows you keep are added together: if any of them is \
-         refused, none is.",
-    )
-    .size(DialogSize::SimulationWorkflow)
-    .flush_body()
-    .ghost("Cancel")
-    .primary_enabled(enabled)
-    .primary_on_enter(false)
-    .show(ctx, |ui| {
-        // The refusal first. It is the one thing that decides whether the
-        // primary control does anything, and under a tall left column it sat
-        // below the fold of the body it governs.
-        workflow_validation_message(ui, draft.validation_error.as_deref());
-        workflow_split_over(
-            ui,
-            &mut draft,
-            |ui, draft| {
-                workflow_setting_row(ui, "Source", "The sheet this import is reading.", |ui| {
-                    ui.label(
-                        egui::RichText::new(&draft.source_name)
-                            .font(theme::mono(tokens::FS_0, FontWeight::Regular)),
+    let choice = Dialog::new("Import variables", import_label(accepted))
+        .description(
+            "Choose the column of the sheet that fills each field, and the rows to import. A row \
+         whose name a variable has already updates that variable. The import is one step of Undo.",
+        )
+        .size(DialogSize::SimulationWorkflow)
+        .flush_body()
+        .ghost("Cancel")
+        .primary_enabled(enabled)
+        .primary_on_enter(false)
+        .show(ctx, |ui| {
+            // The refusal first. It is the one thing that decides whether the
+            // primary control does anything, and under a tall left column it sat
+            // below the fold of the body it governs.
+            workflow_validation_message(ui, draft.validation_error.as_deref());
+            workflow_split_over(
+                ui,
+                &mut draft,
+                |ui, draft| {
+                    workflow_setting_row(ui, "Source", "The sheet this import is reading.", |ui| {
+                        ui.label(
+                            egui::RichText::new(&draft.source_name)
+                                .font(theme::mono(tokens::FS_0, FontWeight::Regular)),
+                        );
+                    });
+                    workflow_section_heading(ui, "Column mapping");
+                    if draft.headers.is_empty() {
+                        import_note(ui, "This sheet has no header row.");
+                    } else {
+                        changed |= mapping_rows(ui, draft);
+                        import_note(
+                            ui,
+                            &match unread_columns(draft) {
+                                Some(unread) => format!(
+                                    "{COLUMN_RULE} These columns of the sheet are not imported: \
+                                 {unread}."
+                                ),
+                                None => COLUMN_RULE.to_owned(),
+                            },
+                        );
+                    }
+                },
+                |ui, draft| {
+                    workflow_section_heading(
+                        ui,
+                        &format!("Rows \u{00b7} {importable} of {total} can be imported"),
                     );
-                });
-                workflow_section_heading(ui, "Column mapping");
-                if draft.headers.is_empty() {
-                    import_note(ui, "This sheet has no header row to bind.");
-                } else {
-                    changed |= mapping_rows(ui, draft);
+                    if draft.rows.is_empty() {
+                        import_note(ui, "No row can be read yet, for the reason given above.");
+                    } else {
+                        row_table(ui, draft);
+                    }
                     import_note(
                         ui,
-                        &match unread_columns(draft) {
-                            Some(unread) => format!(
-                                "A column marked required must be supplied by every row; an \
-                                 optional column the sheet does not have takes its default. \
-                                 Nothing is reading {unread} — those columns are in the sheet \
-                                 and are not being imported.",
-                            ),
-                            None => "A column marked required must be supplied by every row; an \
-                                     optional column the sheet does not have takes its default."
-                                .to_owned(),
-                        },
+                        &format!(
+                            "{accepted} of {total} row{} switched on.",
+                            if total == 1 { "" } else { "s" }
+                        ),
                     );
-                }
-            },
-            |ui, draft| {
-                workflow_section_heading(
-                    ui,
-                    &format!("Rows \u{00b7} {adoptable} of {total} adoptable"),
-                );
-                if draft.rows.is_empty() {
-                    import_note(
-                        ui,
-                        "Nothing resolves from this sheet yet. The refusal above says why.",
-                    );
-                } else if row_table(ui, draft) {
-                    mark_collisions(cx.model, plan_id, draft);
-                }
-                import_note(
-                    ui,
-                    &format!(
-                        "{accepted} of {total} row{} selected.",
-                        if total == 1 { "" } else { "s" }
-                    ),
-                );
-            },
-        );
-    });
+                },
+            );
+        });
 
     if changed {
         resolve_rows(cx.model, plan_id, &mut draft);
@@ -792,10 +811,35 @@ fn row_table_height(ui: &Ui) -> f32 {
     (ui.clip_rect().bottom() - ui.cursor().top() - NOTE_RESERVE).max(MINIMUM)
 }
 
-/// One line per sheet row: what it would become, or why it cannot be adopted.
-fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
-    let mut ticks_changed = false;
+/// A switch for every row, over one line per sheet row: what importing it
+/// adds or changes, or why it cannot be imported.
+fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) {
+    let mut switched = None;
     let tokens = Tokens::get(ui.ctx());
+    let small = |words: &str| {
+        egui::RichText::new(words)
+            .font(theme::sans(tokens::FS_MICRO, FontWeight::Regular))
+            .color(tokens.color.text_dim)
+    };
+    ui.horizontal(|ui| {
+        let mut importable = draft
+            .rows
+            .iter()
+            .filter(|row| row.can_be_imported())
+            .peekable();
+        let any = importable.peek().is_some();
+        let mut every = any && importable.all(|row| row.accepted);
+        if ui
+            .add_enabled_ui(any, |ui| {
+                super::page_kit::switch_cell(ui, "Import every row", &mut every)
+            })
+            .inner
+            .changed()
+        {
+            switched = Some((None, every));
+        }
+        ui.label(small("Every row"));
+    });
     // The height is given to the pane rather than to the scroll area alone:
     // the split hands each pane a `Ui` of no height at all, so a scroll area
     // asked only for a maximum collapsed to two rows whatever that maximum
@@ -809,22 +853,20 @@ fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show_rows(ui, row_height, total, |ui, shown| {
-                for row in &mut draft.rows[shown] {
+                for row in &draft.rows[shown] {
                     ui.horizontal(|ui| {
-                        let adoptable = row.is_adoptable();
                         let mut accepted = row.accepted;
-                        // Named for the sheet line it adopts: a column of
+                        // Named for the sheet line it imports: a column of
                         // switches that publish nothing cannot be told apart.
-                        let name = format!("Adopt line {} \u{b7} {}", row.line, row.name);
+                        let name = format!("Import line {} \u{b7} {}", row.line, row.name);
                         if ui
-                            .add_enabled_ui(adoptable, |ui| {
+                            .add_enabled_ui(row.can_be_imported(), |ui| {
                                 super::page_kit::switch_cell(ui, &name, &mut accepted)
                             })
                             .inner
                             .changed()
                         {
-                            row.accepted = accepted;
-                            ticks_changed = true;
+                            switched = Some((Some(row.line), accepted));
                         }
                         ui.label(
                             egui::RichText::new(format!("{:>4}", row.line))
@@ -835,12 +877,12 @@ fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
                             egui::RichText::new(&row.name)
                                 .font(theme::mono(tokens::FS_0, FontWeight::Medium)),
                         );
+                        // Which variable an update changes: a shared one
+                        // reaches the other tests too.
                         if row.shared {
-                            ui.label(
-                                egui::RichText::new("All tests")
-                                    .font(theme::sans(tokens::FS_MICRO, FontWeight::Regular))
-                                    .color(tokens.color.text_dim),
-                            );
+                            ui.label(small("All tests"));
+                        } else if matches!(row.effect, VariableImportEffect::Updates(_)) {
+                            ui.label(small("This test"));
                         }
                         // The last cell takes the room the row has left and no
                         // more. A refusal detail is a sentence, and an egui row
@@ -875,25 +917,38 @@ fn row_table(ui: &mut Ui, draft: &mut DesignVariableImportDraft) -> bool {
                                 .on_hover_text(refusal.detail());
                             }
                             None => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&row.draft.expression)
+                                let value = row.draft.expression.as_str();
+                                let (text, hover) = match &row.effect {
+                                    VariableImportEffect::Adds => (
+                                        egui::RichText::new(value)
                                             .font(theme::mono(
                                                 tokens::FS_MICRO,
                                                 FontWeight::Regular,
                                             ))
                                             .color(tokens.color.text_dim),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&row.draft.expression);
+                                        value.to_owned(),
+                                    ),
+                                    VariableImportEffect::Updates(changed) => {
+                                        let words = format!("updates {changed}");
+                                        (small(&words), words)
+                                    }
+                                    VariableImportEffect::Keeps => {
+                                        let words = format!("{value}, as it is now");
+                                        (small(&words), words)
+                                    }
+                                };
+                                ui.add(egui::Label::new(text).truncate())
+                                    .on_hover_text(hover);
                             }
                         }
                     });
                 }
             });
     });
-    ticks_changed
+    if let Some((line, on)) = switched {
+        draft.switch(line, on);
+        mark_rows(draft);
+    }
 }
 
 fn import_note(ui: &mut Ui, text: &str) {
@@ -905,14 +960,34 @@ fn import_note(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Adopt the ticked rows as one step of Undo.
+/// Put each of `rows` among `held`: in the place, and with the identity, of
+/// the variable that has its name, or at the end where none has.
+fn put_by_name(held: &mut Vec<DesignVariable>, rows: Vec<DesignVariable>) -> Result<(), String> {
+    let mut places = held
+        .iter()
+        .enumerate()
+        .map(|(place, variable)| (variable.name.to_ascii_lowercase(), place))
+        .collect::<std::collections::HashMap<_, _>>();
+    for mut variable in rows {
+        let key = variable.name.to_ascii_lowercase();
+        if let Some(&place) = places.get(&key) {
+            let before = &mut held[place];
+            variable.id = before.id;
+            variable.revision = before.revision.next().map_err(|error| error.to_string())?;
+            *before = variable;
+        } else {
+            places.insert(key, held.len());
+            held.push(variable);
+        }
+    }
+    Ok(())
+}
+
+/// Import the rows that are on as one step of Undo.
 fn commit_selected_rows(
     cx: &mut Cx<'_, SimulateFeature>,
     draft: &DesignVariableImportDraft,
 ) -> Result<String, String> {
-    // The same question the primary control is disabled on, asked again here.
-    // The control is a courtesy; this is the guarantee, and it is what stops a
-    // ticked row that cannot land from being quietly left out of the batch.
     if let Some(refusal) = import_refusal(draft) {
         return Err(refusal);
     }
@@ -925,11 +1000,13 @@ fn commit_selected_rows(
 
     let mut variables = Vec::new();
     let mut shared = Vec::new();
+    let mut updated = 0_usize;
     for row in draft.accepted_rows() {
         let variable =
             design_variable_from_draft_categorized(&row.draft).map_err(|(defect, detail)| {
                 refusal_for_defect(defect, row.line, &row.name, detail).message()
             })?;
+        updated += usize::from(matches!(row.effect, VariableImportEffect::Updates(_)));
         if row.shared {
             shared.push(variable);
         } else {
@@ -937,23 +1014,26 @@ fn commit_selected_rows(
         }
     }
     let count = variables.len() + shared.len();
-    let source_name = draft.source_name.clone();
-    let detail = format!(
-        "Imported {count} design variable{} from {source_name}.",
-        if count == 1 { "" } else { "s" }
-    );
+    let counted = format!("{count} variable{}", if count == 1 { "" } else { "s" });
+    let source_name = &draft.source_name;
+    let detail = if updated == 0 {
+        format!("Imported {counted} from {source_name}.")
+    } else if updated == count {
+        format!("Updated {counted} from {source_name}.")
+    } else {
+        format!(
+            "Imported {counted} from {source_name}: {} new and {updated} updated.",
+            count - updated
+        )
+    };
     if !shared.is_empty() {
         // The shared rows reach every test: the import is one step of the
         // tests list, the test's own rows with them.
-        let description = format!(
-            "importing {count} variable{} from {source_name}",
-            if count == 1 { "" } else { "s" }
-        );
+        let description = format!("importing {counted} from {source_name}");
         cx.model
             .edit_variables(plan_id, &description, move |held, own| {
-                held.extend(shared);
-                own.extend(variables);
-                Ok(())
+                put_by_name(held, shared)?;
+                put_by_name(own, variables)
             })?;
         crate::workbench::simulate::invalidate_preflight(cx);
         cx.model.record_plan_receipt(detail.clone());
@@ -965,10 +1045,8 @@ fn commit_selected_rows(
         SimulationPage::Variables,
         &detail,
         move |workspace, plan_id| {
-            workspace
-                .content
-                .add_design_variables(plan_id, variables)
-                .map_err(|error| error.to_string())
+            let payload = workspace.content.ensure_active_plan_data(plan_id);
+            put_by_name(&mut payload.design_variables, variables)
         },
     );
 
@@ -992,9 +1070,16 @@ fn same_column(column: &str, header: &str) -> bool {
 }
 
 /// A sheet row as a variable's draft, and whether its scope is every test.
+///
+/// Where one of `held` has the name in that scope, the row is that variable
+/// with what the sheet states put in: a column the sheet does not have keeps
+/// what the variable has, and so does an empty quantity or tunable cell, which
+/// states nothing. An empty description or range cell clears it, as an export
+/// writes a variable that has none.
 fn draft_from_row(
     row: &[String],
     columns: &[Option<usize>; COLUMNS.len()],
+    held: &Held<'_>,
 ) -> Result<(DesignVariableDraft, bool), VariableImportRefusal> {
     let cell = |column: usize| {
         columns[column]
@@ -1026,28 +1111,49 @@ fn draft_from_row(
     let unknown_option = |detail: String| schema(0, format!("{name}: {detail}"));
     let shared =
         enumerated("scope", cell(SCOPE), &SCOPE_CHOICES, Some(0)).map_err(unknown_option)? == 1;
+    let before = held.get(&(shared, name.to_ascii_lowercase())).copied();
+    let range = before.and_then(|before| before.allowed_range.as_ref());
+    let bound = |column: usize, kept: Option<&String>| match (columns[column], kept) {
+        (None, Some(kept)) => kept.clone(),
+        _ => deck_number_spelling(cell(column)),
+    };
+    let quantity = before.and_then(|before| {
+        DesignVariableQuantity::ALL
+            .iter()
+            .position(|quantity| *quantity == before.quantity)
+    });
     let draft = DesignVariableDraft {
-        name: name.to_owned(),
+        name: before
+            .map_or(name, |before| before.name.as_str())
+            .to_owned(),
         expression: deck_number_spelling(expression),
         quantity: enumerated(
             "quantity",
             cell(QUANTITY),
             &quantity_choices(),
-            Some(unlabelled()),
+            Some(quantity.unwrap_or_else(unlabelled)),
         )
         .map_err(unknown_option)?,
-        description: cell(DESCRIPTION).to_owned(),
+        description: match (columns[DESCRIPTION], before) {
+            (None, Some(before)) => before.description.clone(),
+            _ => cell(DESCRIPTION).to_owned(),
+        },
         allowed_range: allowed_range(
-            &deck_number_spelling(cell(MINIMUM)),
-            &deck_number_spelling(cell(MAXIMUM)),
+            &bound(MINIMUM, range.map(|range| &range.minimum)),
+            &bound(MAXIMUM, range.map(|range| &range.maximum)),
         )
         .map_err(|detail| VariableImportRefusal::Bounds {
             line: 0,
             subject: name.to_owned(),
             detail,
         })?,
-        tunable: enumerated("tunable", cell(TUNABLE), &TUNABLE_CHOICES, Some(0))
-            .map_err(unknown_option)?
+        tunable: enumerated(
+            "tunable",
+            cell(TUNABLE),
+            &TUNABLE_CHOICES,
+            Some(usize::from(before.is_some_and(|before| before.tunable))),
+        )
+        .map_err(unknown_option)?
             == 1,
     };
     Ok((draft, shared))
@@ -1310,14 +1416,6 @@ pub(crate) mod tests {
     fn every_kind_of_refusal_is_reachable_from_a_sheet() {
         let mut harness = SimulateTestHost::harness();
         let plan_id = plan(&harness.model);
-        let seed = open(
-            &harness.model,
-            &mut harness.state,
-            plan_id,
-            "name,quantity,expression\nRLOAD,Resistance,10 kohm\n",
-        );
-        commit_selected_rows(&mut harness.cx(), &seed).expect("the plan owns RLOAD");
-
         // A sheet that fails four ways at once reports all four, in place.
         let draft = open(
             &harness.model,
@@ -1327,6 +1425,7 @@ pub(crate) mod tests {
              1BAD NAME,Resistance,50 ohm,,\n\
              RTERM,Resistance,not a resistance,,\n\
              RBIAS,Resistance,50 ohm,1 kohm,1 Mohm\n\
+             RLOAD,Resistance,10 kohm,,\n\
              rload,Resistance,22 kohm,,\n",
         );
 
@@ -1336,11 +1435,12 @@ pub(crate) mod tests {
                 Some("identifier"),
                 Some("dimension"),
                 Some("bounds"),
+                None,
                 Some("collision"),
             ]
         );
-        // A refused row is never offered for adoption.
-        assert_eq!(draft.accepted_count(), 0);
+        // A refused row is never on.
+        assert_eq!(draft.accepted_count(), 1);
         // Each refusal names the line it came from and what it is about.
         assert_eq!(
             draft.rows[1]
@@ -1370,11 +1470,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// The import promises that what lands is exactly what was on screen, or
-    /// nothing does. A ticked row that cannot be adopted therefore stops the
-    /// whole import rather than being quietly dropped from it.
+    /// A refused row is off, switching it on leaves it so, and the import
+    /// takes the rest.
     #[test]
-    fn a_ticked_row_that_cannot_be_adopted_blocks_the_whole_import() {
+    fn a_refused_row_cannot_be_switched_on() {
         let mut harness = SimulateTestHost::harness();
         let plan_id = plan(&harness.model);
         let mut draft = open(
@@ -1385,27 +1484,22 @@ pub(crate) mod tests {
              RGOOD,Resistance,50 ohm\n\
              RBAD,Resistance,not a resistance\n",
         );
+        draft.switch(None, true);
+        mark_rows(&mut draft);
         assert_eq!(row_ids(&draft), [None, Some("dimension")]);
+        assert_eq!(draft.accepted_count(), 1);
+        commit_selected_rows(&mut harness.cx(), &draft).expect("the row that reads lands");
+        assert_eq!(registry(&harness, plan_id), ["RGOOD"]);
 
-        // Ticking the refused row is something an operator can only do on
-        // purpose; the import must then refuse rather than adopt only RGOOD.
-        draft.rows[1].accepted = true;
-        let refusal = import_refusal(&draft).expect("a ticked refused row blocks the import");
-        assert!(refusal.starts_with("Line 3, RBAD: "), "{refusal}");
-
-        let before = serde_json::to_value(&harness.model.workspace).expect("workspace serializes");
+        draft.switch(None, false);
+        mark_rows(&mut draft);
         assert!(commit_selected_rows(&mut harness.cx(), &draft).is_err());
-        assert_eq!(
-            serde_json::to_value(&harness.model.workspace).expect("workspace still serializes"),
-            before,
-            "a refused import must not move the workspace"
-        );
     }
 
-    /// A collision is a property of the selection, not of the sheet: two rows
-    /// may share a name as long as only one of them is being adopted.
+    /// Two rows may share a name as long as only one of them is on: the later
+    /// one comes on when the earlier is switched off.
     #[test]
-    fn unticking_one_of_two_rows_sharing_a_name_clears_the_collision() {
+    fn switching_off_one_of_two_rows_sharing_a_name_brings_the_other_on() {
         let mut harness = SimulateTestHost::harness();
         let plan_id = plan(&harness.model);
         let mut draft = open(
@@ -1418,16 +1512,111 @@ pub(crate) mod tests {
         );
         assert_eq!(row_ids(&draft), [None, Some("collision")]);
 
-        // Give up the first row and take the second instead. The collision was
-        // never a fact about the sheet; it was a fact about taking both.
-        draft.rows[0].accepted = false;
-        draft.rows[1].accepted = true;
-        mark_collisions(&harness.model, plan_id, &mut draft);
+        draft.switch(Some(2), false);
+        mark_rows(&mut draft);
 
         assert_eq!(row_ids(&draft), [None, None]);
-        assert_eq!(draft.accepted_count(), 1);
-        commit_selected_rows(&mut harness.cx(), &draft).expect("one of the two adopts");
-        assert_eq!(registry(&harness, plan_id), ["RLOAD"]);
+        assert_eq!(
+            draft
+                .accepted_rows()
+                .map(|row| row.line)
+                .collect::<Vec<_>>(),
+            [3]
+        );
+        commit_selected_rows(&mut harness.cx(), &draft).expect("one of the two lands");
+        assert_eq!(stored(&harness, plan_id)[0].expression, "22 kohm");
+    }
+
+    /// A row whose name exists in its scope updates that variable, with the
+    /// columns the sheet has: the value it had and the one it gets are shown,
+    /// whichever rows are on, and updates and additions land as one step that
+    /// keeps the variables' identities.
+    #[test]
+    fn a_row_whose_name_exists_updates_that_variable() {
+        let mut harness = SimulateTestHost::harness();
+        let plan_id = plan(&harness.model);
+        let first = open(
+            &harness.model,
+            &mut harness.state,
+            plan_id,
+            "name,quantity,value,minimum,maximum,tunable,description,scope\n\
+             VDD,Voltage,1.8,,,,,all tests\n\
+             RLOAD,Resistance,10k,1k,1Meg,yes,Output load,this test\n\
+             W1,,4u,,,,,this test\n",
+        );
+        commit_selected_rows(&mut harness.cx(), &first).expect("the first sheet lands");
+        let before = (
+            harness.model.sim_setup.shared_variables.clone(),
+            stored(&harness, plan_id),
+        );
+
+        let mut draft = open(
+            &harness.model,
+            &mut harness.state,
+            plan_id,
+            "name,value,scope\n\
+             vdd,1.2,all tests\n\
+             RLOAD,22k,this test\n\
+             W1,4u,this test\n\
+             W2,8u,this test\n\
+             RLOAD,5,all tests\n",
+        );
+        let effects = [
+            VariableImportEffect::Updates("1.8 to 1.2".to_owned()),
+            VariableImportEffect::Updates("10k to 22k".to_owned()),
+            VariableImportEffect::Keeps,
+            VariableImportEffect::Adds,
+            VariableImportEffect::Adds,
+        ];
+        for line in [6, 5] {
+            assert_eq!(
+                draft
+                    .rows
+                    .iter()
+                    .map(|row| row.effect.clone())
+                    .collect::<Vec<_>>(),
+                effects
+            );
+            draft.switch(Some(line), line == 5);
+            mark_rows(&mut draft);
+        }
+        assert_eq!(
+            draft
+                .accepted_rows()
+                .map(|row| row.line)
+                .collect::<Vec<_>>(),
+            [2, 3, 5],
+            "a row that changes nothing is off, and so is the one switched off"
+        );
+        let said = commit_selected_rows(&mut harness.cx(), &draft).expect("the rows land");
+        assert_eq!(
+            said,
+            "Imported 3 variables from spec.csv: 1 new and 2 updated."
+        );
+
+        let shared = &harness.model.sim_setup.shared_variables;
+        assert_eq!(
+            (shared[0].id, shared[0].expression.as_str()),
+            (before.0[0].id, "1.2")
+        );
+        assert_eq!(shared[0].name, "VDD", "the variable keeps its name");
+        let own = stored(&harness, plan_id);
+        assert_eq!(own.len(), 3);
+        let expected = DesignVariable {
+            expression: "22k".to_owned(),
+            revision: own[0].revision,
+            ..before.1[0].clone()
+        };
+        assert_eq!(own[0], expected, "the rest of it stays");
+        assert_ne!(own[0].revision, before.1[0].revision);
+
+        harness
+            .model
+            .undo_simulation_setup()
+            .expect("a step to take back")
+            .expect("the import is taken back");
+        assert_eq!(harness.model.sim_setup.shared_variables, before.0);
+        assert_eq!(stored(&harness, plan_id), before.1);
     }
 
     /// A column the import does not recognize does not refuse the sheet,
@@ -1472,6 +1661,11 @@ pub(crate) mod tests {
 
         assert_eq!(row_ids(&draft), [None]);
         assert_eq!(draft.rows[0].draft.allowed_range, "1 kohm \u{2026} 1 Mohm");
+        assert_eq!(
+            draft.accepted_count(),
+            1,
+            "a row that was off only because it did not read comes on"
+        );
     }
 
     /// A voltage written as a plain number, and a row with no quantity at
@@ -1712,34 +1906,6 @@ pub(crate) mod tests {
             .expect("the import is undone");
         assert!(again.model.sim_setup.shared_variables.is_empty());
         assert!(stored(&again, again_plan).is_empty(), "one step took both");
-    }
-
-    /// A shared row whose name the project shares already is refused, and
-    /// says so.
-    #[test]
-    fn a_shared_row_the_project_shares_already_is_refused() {
-        let mut harness = SimulateTestHost::harness();
-        let plan_id = plan(&harness.model);
-        let first = open(
-            &harness.model,
-            &mut harness.state,
-            plan_id,
-            "name,value,scope\nVDD,1.8,shared\n",
-        );
-        commit_selected_rows(&mut harness.cx(), &first).expect("the first sheet adopts");
-        let again = open(
-            &harness.model,
-            &mut harness.state,
-            plan_id,
-            "name,value,scope\nvdd,1.2,shared\n",
-        );
-        assert_eq!(
-            again.rows[0]
-                .refusal
-                .as_ref()
-                .map(VariableImportRefusal::detail),
-            Some("the project already shares a variable named 'VDD'")
-        );
     }
 
     /// A sheet is read whatever its length: ten thousand rows preview and

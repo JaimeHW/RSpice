@@ -29,15 +29,7 @@ fn a_committed_simulation_workflow_answers_on_the_status_bar() {
     finish_workflow_choice(
         &mut crate::workbench::features::cx(&mut app),
         DialogChoice::Primary,
-        DesignVariableImportDraft {
-            source_name: "sheet.csv".to_owned(),
-            headers: Vec::new(),
-            cells: Vec::new(),
-            binding: Vec::new(),
-            rows: Vec::new(),
-            sheet_refusal: None,
-            validation_error: None,
-        },
+        DesignVariableImportDraft::new("sheet.csv", Vec::new(), Vec::new(), Vec::new()),
         commit,
     );
     app.state.drain_notices(&egui::Context::default());

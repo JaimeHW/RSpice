@@ -28,7 +28,7 @@ pub enum SimulationWorkflowDialog {
     RunSetup(RunSetupDraft),
 }
 
-/// Why a spec-sheet import, or one row of it, cannot be adopted.
+/// Why an import of variables, or one row of it, cannot be taken.
 ///
 /// Every row carries its own, so a sheet with forty rows and three different
 /// problems reports all three where they are. The set is deliberately small:
@@ -57,7 +57,7 @@ pub enum VariableImportRefusal {
         subject: String,
         detail: String,
     },
-    /// A name the plan already owns, or one this sheet uses twice.
+    /// A name an earlier row that is on has too.
     Collision {
         line: u64,
         subject: String,
@@ -164,7 +164,19 @@ impl VariableImportRefusal {
     }
 }
 
-/// One spec-sheet row, resolved against the mapping the dialog is showing.
+/// What importing a row does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariableImportEffect {
+    /// The variable is new.
+    Adds,
+    /// A variable has the name already and takes what the row states: what
+    /// that changes, in words, as in "1.8 to 1.2 and its range".
+    Updates(String),
+    /// A variable has the name and all the row states already.
+    Keeps,
+}
+
+/// One row of the sheet, resolved against the mapping the dialog is showing.
 ///
 /// A refused row is kept rather than dropped. An import that silently omitted
 /// the rows it could not read would leave the engineer comparing counts to work
@@ -182,22 +194,24 @@ pub struct DesignVariableImportRow {
     /// Whether the row's scope is every test: it joins the project's shared
     /// variables rather than the test's own.
     pub shared: bool,
-    /// Why this row cannot be adopted, if it cannot.
+    /// What importing the row does, where nothing refuses it.
+    pub effect: VariableImportEffect,
+    /// Why this row cannot be imported, if it cannot.
     pub refusal: Option<VariableImportRefusal>,
-    /// Whether the operator has this row ticked. A refused row is never ticked
-    /// and cannot be.
+    /// Whether the row is on: it can be imported, and the reader has not
+    /// switched it off.
     pub accepted: bool,
 }
 
 impl DesignVariableImportRow {
-    /// Whether this row is one the sheet can contribute at all.
+    /// Whether the row reads and changes something.
     #[must_use]
-    pub const fn is_adoptable(&self) -> bool {
-        self.refusal.is_none()
+    pub fn can_be_imported(&self) -> bool {
+        self.refusal.is_none() && self.effect != VariableImportEffect::Keeps
     }
 }
 
-/// A spec sheet part-way through being imported.
+/// A sheet of variables part-way through being imported.
 ///
 /// The sheet is read once and kept as cells. Everything the dialog offers —
 /// which column feeds which field and which rows to take —
@@ -224,8 +238,11 @@ pub struct DesignVariableImportDraft {
     pub binding: Vec<Option<usize>>,
     /// The resolved rows, in file order.
     pub rows: Vec<DesignVariableImportRow>,
+    /// The lines the reader switched off. A row that is off for another
+    /// reason is not among them, so it comes on once it can be imported.
+    pub switched_off: std::collections::HashSet<u64>,
     /// A refusal about the sheet itself rather than any row of it. While this
-    /// is set there is nothing to preview and nothing to adopt.
+    /// is set there is nothing to preview and nothing to import.
     pub sheet_refusal: Option<VariableImportRefusal>,
     pub validation_error: Option<String>,
 }
@@ -249,6 +266,7 @@ impl DesignVariableImportDraft {
             cells,
             binding,
             rows: Vec::new(),
+            switched_off: std::collections::HashSet::new(),
             sheet_refusal: None,
             validation_error: None,
         }
@@ -263,26 +281,38 @@ impl DesignVariableImportDraft {
             cells: Vec::new(),
             binding: Vec::new(),
             rows: Vec::new(),
+            switched_off: std::collections::HashSet::new(),
             sheet_refusal: Some(refusal),
             validation_error: None,
         }
     }
 
-    /// The rows the operator has ticked.
-    ///
-    /// Deliberately *not* filtered by whether a row can be adopted. Filtering
-    /// here is how a ticked row that cannot land gets dropped without anyone
-    /// being told, which is the one thing this import must never do: what lands
-    /// is what was on screen, or nothing does. A ticked row that is refused
-    /// stops the commit instead, and the surface says which row and why.
+    /// The rows that are on: what the import takes.
     pub fn accepted_rows(&self) -> impl Iterator<Item = &DesignVariableImportRow> {
         self.rows.iter().filter(|row| row.accepted)
     }
 
-    /// How many rows are ticked.
+    /// How many rows are on.
     #[must_use]
     pub fn accepted_count(&self) -> usize {
         self.accepted_rows().count()
+    }
+
+    /// Switch the row of `line` on or off, or every row where `line` is
+    /// `None`. The rows follow once they are marked again.
+    pub fn switch(&mut self, line: Option<u64>, on: bool) {
+        match (line, on) {
+            (Some(line), true) => {
+                self.switched_off.remove(&line);
+            }
+            (Some(line), false) => {
+                self.switched_off.insert(line);
+            }
+            (None, true) => self.switched_off.clear(),
+            (None, false) => self
+                .switched_off
+                .extend(self.cells.iter().map(|(line, _)| *line)),
+        }
     }
 }
 
@@ -301,7 +331,7 @@ pub struct RunSetupDraft {
     pub all: bool,
 }
 
-/// One spec-sheet row as the import reads it, before it is a variable.
+/// One row of the sheet as the import reads it, before it is a variable.
 #[derive(Debug, Clone, Default)]
 pub struct DesignVariableDraft {
     pub name: String,
