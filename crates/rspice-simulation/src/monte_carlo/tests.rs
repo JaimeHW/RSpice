@@ -74,9 +74,9 @@ fn trial(setup: &MonteCarloSetup, number: u64) -> [f64; 3] {
 /// that a device uses; a Monte Carlo with neither is one trial run again.
 #[test]
 fn monte_carlo_trials_vary_by_a_drawn_row_or_a_written_spread() {
-    let varies = |setup: &MonteCarloSetup, deck: &str| {
+    let nothing = |setup: &MonteCarloSetup, deck: &str| {
         let netlist = rspice_core::Netlist::parse(deck).expect("the deck parses");
-        super::varies(
+        super::nothing_varies(
             setup,
             &netlist,
             rspice_core::ResourceLimits::default(),
@@ -84,6 +84,7 @@ fn monte_carlo_trials_vary_by_a_drawn_row_or_a_written_spread() {
         )
         .expect("the deck's spreads read")
     };
+    let varies = |setup: &MonteCarloSetup, deck: &str| nothing(setup, deck).is_none();
     assert!(varies(&setup(Variation::Both), DECK));
     let none = MonteCarloSetup {
         parameters: Vec::new(),
@@ -106,6 +107,18 @@ fn monte_carlo_trials_vary_by_a_drawn_row_or_a_written_spread() {
         assert_ne!(deck, DECK);
         assert!(varies(&none, &deck), "{spread}");
     }
+    // A part's tolerance is drawn with the mismatch, never by trials of
+    // process alone; the same trials draw a random value.
+    let of_process = MonteCarloSetup {
+        parameters: Vec::new(),
+        ..setup(Variation::Process)
+    };
+    assert_eq!(nothing(&of_process, DECK), Some(NOTHING_VARIES[0]));
+    let part = DECK.replace(".param rt=1k", ".param rt=1k\n.tolerance rt 0.05 uniform");
+    assert_eq!(nothing(&of_process, &part), Some(NOTHING_VARIES[1]));
+    let both = part.replace("d is=1e-14", "d is={agauss(1e-14,1e-15,3)}");
+    assert_ne!(both, part);
+    assert_eq!(nothing(&of_process, &both), None);
     // A spread no device uses changes no trial.
     let unused = DECK.replace(".param rt=1k", ".param rt=1k other={agauss(1,0.1,3)}");
     assert!(!varies(&none, &unused));

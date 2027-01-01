@@ -569,12 +569,12 @@ fn preparation_issue(
 /// What the preparation said of the run and went on past: `message`, with the
 /// page that changes it where it names one.
 pub(crate) fn prepared_advisory(message: String) -> PreflightAdvisory {
-    let remediation = (message == rspice_simulation::monte_carlo::NOTHING_VARIES).then_some(
-        PreflightRemediation::RunSet {
+    let remediation = rspice_simulation::monte_carlo::NOTHING_VARIES
+        .contains(&message.as_str())
+        .then_some(PreflightRemediation::RunSet {
             dimension: None,
             mode: rspice_simulation_contract::run_set::RunMode::MonteCarlo,
-        },
-    );
+        });
     PreflightAdvisory {
         remediation,
         ..PreflightAdvisory::from(message)

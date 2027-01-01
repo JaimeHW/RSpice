@@ -194,16 +194,41 @@ pub fn trial_lines(setup: &MonteCarloSetup, trial: u64) -> Result<String, String
 /// random functions read their nominal value there.
 pub const NOMINAL_LINES: &str = ".options rspice_statistics=nominal";
 
-/// What the check and the run say of a Monte Carlo that [`varies`] nothing.
-pub const NOTHING_VARIES: &str = "Nothing varies in this Monte Carlo, so every trial will give \
-     the same values. Add a parameter on the Monte Carlo page, or give a part a tolerance.";
+/// What the check and the run say of a Monte Carlo whose trials cannot differ:
+/// that nothing varies, or that only the parts would and the run draws no
+/// mismatch. The Monte Carlo page changes either.
+pub const NOTHING_VARIES: [&str; 2] = [
+    "Nothing varies in this Monte Carlo, so every trial will give the same values. Add a \
+     parameter on the Monte Carlo page, or give a part a tolerance.",
+    "Nothing varies in this Monte Carlo, so every trial will give the same values. Choose \
+     Mismatch or Both as its Variation to vary the parts by their tolerances.",
+];
+
+/// Which of [`NOTHING_VARIES`] the check says of `setup` on `netlist`, if any.
+pub(crate) fn nothing_varies(
+    setup: &MonteCarloSetup,
+    netlist: &rspice_core::Netlist,
+    limits: rspice_core::ResourceLimits,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<Option<&'static str>, rspice_core::SimulationError> {
+    let parts = &netlist.options.part_tolerances;
+    let parts_stand = !setup.variation.draws_mismatch() && parts.iter().any(|p| p.relative > 0.0);
+    let differ = if parts_stand {
+        let mut drawn = netlist.clone();
+        drawn.options.part_tolerances.clear();
+        varies(setup, &drawn, limits, abort)?
+    } else {
+        varies(setup, netlist, limits, abort)?
+    };
+    Ok((!differ).then_some(NOTHING_VARIES[usize::from(parts_stand)]))
+}
 
 /// Whether the trials of `setup` on `netlist` can differ: the trials draw one
 /// of the setup's rows, or the circuit writes a spread that its devices use,
 /// as a part's tolerance, a model file's statistics, `DEV=` on a card or
 /// `agauss` in a value. The circuit is read once more only where the trials
 /// draw no row.
-pub(crate) fn varies(
+fn varies(
     setup: &MonteCarloSetup,
     netlist: &rspice_core::Netlist,
     limits: rspice_core::ResourceLimits,

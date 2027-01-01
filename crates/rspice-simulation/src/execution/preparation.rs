@@ -842,15 +842,14 @@ where
     let monte_carlo = run_set.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo;
     // A circuit whose spreads cannot be read is the trials' own to refuse.
     if monte_carlo
-        && crate::monte_carlo::varies(
+        && let Ok(Some(nothing)) = crate::monte_carlo::nothing_varies(
             &run_set.monte_carlo,
             &hierarchy.parsed,
             inputs.execution_limits(),
             abort,
         )
-        .is_ok_and(|varies| !varies)
     {
-        advisories.push(crate::monte_carlo::NOTHING_VARIES.to_owned());
+        advisories.push(nothing.to_owned());
     }
     PreparationError::check_abort(abort)?;
     let touchstone_export = touchstone_export_policy(
