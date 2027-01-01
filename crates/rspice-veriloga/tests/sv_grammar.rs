@@ -278,18 +278,25 @@ fn dynamic_storage_and_interface_features_get_specific_refusals() {
     }
     files.write(
         "links.sv",
-        "interface c; clocking cb; endclocking endinterface
-        module m; virtual interface c link; endmodule",
+        "interface c; clocking cb; endclocking endinterface module m; endmodule",
     );
-    let errors = files.refusals_with(&compiler(), &["links.sv"], "m");
-    for word in ["clocking", "virtual"] {
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == "VA-PARSE-SV-OUTSIDE-SUBSET" && e.message.contains(word)),
-            "{errors:?}"
-        );
-    }
+    let missing_event = files.refusal(&["links.sv"], "m");
+    assert_eq!(missing_event.code, "VA-PARSE-EXPECTED");
+    assert!(missing_event.message.contains("'@'"), "{missing_event:?}");
+    let interface = "interface c; logic clk, data;
+        clocking cb @(posedge clk); input data; endclocking endinterface";
+    files.write(
+        "clock.sv",
+        &format!("{interface} module m; c link(); endmodule"),
+    );
+    files.compiles(&["clock.sv"], "m");
+    files.write(
+        "virtual.sv",
+        &format!("{interface} module m; virtual interface c link; endmodule"),
+    );
+    let error = files.refusal(&["virtual.sv"], "m");
+    assert_eq!(error.code, "VA-PARSE-SV-OUTSIDE-SUBSET", "{error:?}");
+    assert!(error.message.contains("virtual"), "{error:?}");
 }
 
 #[test]
