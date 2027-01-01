@@ -4,14 +4,14 @@
 # test	list	class	lane	outcome	detail
 addsr	vlg	passed	L1	pass	PASSED
 addwide	vlg	passed	L1	pass	PASSED
-always3.1.10A	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.10A	vlg	ce	L3	pass	language error: ivltests/always3.1.10A.v:41: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an...
 always3.1.11A	vlg	passed	L1	pass	PASSED
 always3.1.11B	vlg	passed	L1	pass	PASSED
 always3.1.12A	vlg	passed	L3	pass	PASSED
 always3.1.12B	vlg	passed	L3	pass	PASSED
 always3.1.12C	vlg	passed	L3	pass	PASSED
-always3.1.1A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.1B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.1A	vlg	ce	L1	pass	language error: ivltests/always3.1.1A.v:30: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.1B	vlg	ce	L1	pass	language error: ivltests/always3.1.1B.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.1C	vlg	passed	L1	pass	PASSED
 always3.1.1D	vlg	passed	L1	pass	PASSED
 always3.1.1E	vlg	passed	L6	pass	PASSED
@@ -21,28 +21,28 @@ always3.1.1H	vlg	passed	L3	pass	PASSED
 always3.1.1I	vlg	passed	L1	pass	PASSED
 always3.1.1J	vlg	passed	L1	pass	PASSED
 always3.1.1K	vlg	passed	L3	pass	PASSED
-always3.1.2A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2C	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2D	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2E	vlg	ce	L6	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2F	vlg	ce	L6	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2G	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2H	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.2I	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.3A	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.3B	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.2A	vlg	ce	L1	pass	language error: ivltests/always3.1.2A.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2B	vlg	ce	L1	pass	language error: ivltests/always3.1.2B.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2C	vlg	ce	L1	pass	language error: ivltests/always3.1.2C.v:41: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2D	vlg	ce	L1	pass	language error: ivltests/always3.1.2D.v:40: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2E	vlg	ce	L6	pass	language error: ivltests/always3.1.2E.v:41: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2F	vlg	ce	L6	pass	language error: ivltests/always3.1.2F.v:41: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2G	vlg	ce	L3	pass	language error: ivltests/always3.1.2G.v:46: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2H	vlg	ce	L3	pass	language error: ivltests/always3.1.2H.v:46: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.2I	vlg	ce	L1	pass	language error: ivltests/always3.1.2I.v:56: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.3A	vlg	ce	L1	pass	language error: ivltests/always3.1.3A.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.3B	vlg	ce	L1	pass	language error: ivltests/always3.1.3B.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.3B2	vlg	passed	L1	pass	PASSED
-always3.1.3C	vlg	ce	L1	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.3D	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3C	vlg	ce	L1	pass	language error: ivltests/always3.1.3C.v:35: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.3D	vlg	ce	L4	pass	language error: ivltests/always3.1.3D.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.3D2	vlg	passed	L4	pass	PASSED
-always3.1.3E	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3E	vlg	ce	L4	pass	language error: ivltests/always3.1.3E.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.3E2	vlg	passed	L4	pass	PASSED
-always3.1.3F	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3F	vlg	ce	L4	pass	language error: ivltests/always3.1.3F.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.3F2	vlg	passed	L4	pass	PASSED
-always3.1.3G	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.3H	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.3J	vlg	ce	L4	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.3G	vlg	ce	L4	pass	language error: ivltests/always3.1.3G.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.3H	vlg	ce	L4	pass	language error: ivltests/always3.1.3H.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.3J	vlg	ce	L4	pass	language error: ivltests/always3.1.3J.v:38: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.4A	vlg	passed	L1	pass	PASSED
 always3.1.4B	vlg	passed	L1	pass	PASSED
 always3.1.4C	vlg	passed	L1	pass	PASSED
@@ -67,23 +67,23 @@ always3.1.7B	vlg	passed	L1	pass	PASSED
 always3.1.7C	vlg	passed	L1	pass	PASSED
 always3.1.7D	vlg	passed	L1	pass	PASSED
 always3.1.8A	vlg	passed	L3	pass	PASSED
-always3.1.9A	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
-always3.1.9B	vlg	ce	L3	refused:always	Unsupported feature: `always` process has no timing control, so it never suspends and simulation time cannot advance; add an event control such as `@(posedge cl...
+always3.1.9A	vlg	ce	L3	pass	language error: ivltests/always3.1.9A.v:40: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
+always3.1.9B	vlg	ce	L3	pass	language error: ivltests/always3.1.9B.v:33: [VA-SEM-INVALID-EXPRESSION] `always` process has no timing control, so it never suspends and simulation time cannot advance; add an ...
 always3.1.9C	vlg	passed	L3	pass	PASSED
 always3.1.9D	vlg	passed	L3	pass	PASSED
 always_star_array_lval	vlg	gold	L1	pass	matches the gold file
 andnot1	vlg	passed	-	excluded:systemverilog:ref	
 arith-unknown	vlg	passed	L1	pass	PASSED
 array4	vlg	passed	L1	pass	PASSED
-array5	vlg	ce	L1	pass	language error: Invalid expression: a part select of `a` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becaus...
+array5	vlg	ce	L1	pass	language error: ivltests/array5.v:14: [VA-SEM-INVALID-EXPRESSION] A part select of `a` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part selec...
 array6	vlg	passed	L1	pass	PASSED
 array7	vlg	passed	L1	pass	PASSED
 array_lval_select1	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 array_lval_select2	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select3b	vlg	ce	L4	refused:assign	Unsupported feature: a `assign` names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 does not allow either as its target
+array_lval_select3b	vlg	ce	L4	refused:assign	ivltests/array_lval_select3b.v:10: [VA-SEM-UNSUPPORTED-FEATURE] The `assign` statement names `array1`, a memory or one of its words; IEEE 1364-2005 section 9.3 ...
 array_lval_select3c	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 array_lval_select4a	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-array_lval_select4b	vlg	ce	L4	pass	language error: Invalid expression: the array index of `array1` must be a constant in a procedural `force` target
+array_lval_select4b	vlg	ce	L4	pass	language error: ivltests/array_lval_select4b.v:10: [VA-SEM-INVALID-EXPRESSION] The array index of `array1` must be a constant in a procedural `force` target.
 array_lval_select5	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 array_lval_select6	vlg	passed	L1	pass	PASSED
 array_packed_2d	vlg	gold	L1	pass	matches the gold file
@@ -119,15 +119,15 @@ attrib07_func_call	vlg	passed	L3	pass	PASSED
 attrib08_mod_inst	vlg	passed	L1	pass	PASSED
 attrib09_case	vlg	passed	L1	pass	PASSED
 attrib_expr	vlg	passed	L4	pass	PASSED
-automatic_error1	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: `auto_task.local` names an item of automatic task `auto_task`; IEEE 1364-2005 sections 10.2.3 and 10.4.1 forbid a hi...
-automatic_error10	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error2	vlg	ce	L3	pass	language error: Invalid expression: a nonblocking assignment cannot write `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error3	vlg	ce	L4	pass	language error: Invalid expression: a nonblocking assignment event control cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error5	vlg	ce	L3	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error6	vlg	ce	L4	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error7	vlg	ce	L3	pass	language error: Invalid expression: a procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error8	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
-automatic_error9	vlg	ce	L4	pass	language error: Invalid expression: a `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2005 section 10.2.1)
+automatic_error1	vlg	ce	L4	pass	language error: ivltests/automatic_error1.v:11: [VA-SEM-INVALID-EXPRESSION] `auto_task.local` names an item of automatic task `auto_task`; IEEE 1364-2005 sections 10.2.3 and 10...
+automatic_error10	vlg	ce	L4	pass	language error: ivltests/automatic_error10.v:10: [VA-SEM-INVALID-EXPRESSION] A `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-...
+automatic_error2	vlg	ce	L3	pass	language error: ivltests/automatic_error2.v:8: [VA-SEM-INVALID-EXPRESSION] A nonblocking assignment cannot write `local`, a variable of the automatic task `auto_task` (IEEE 136...
+automatic_error3	vlg	ce	L4	pass	language error: ivltests/automatic_error3.v:11: [VA-SEM-INVALID-EXPRESSION] A nonblocking assignment event control cannot use `local`, a variable of the automatic task `auto_ta...
+automatic_error5	vlg	ce	L3	pass	language error: ivltests/automatic_error5.v:10: [VA-SEM-INVALID-EXPRESSION] A procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task`...
+automatic_error6	vlg	ce	L4	pass	language error: ivltests/automatic_error6.v:10: [VA-SEM-INVALID-EXPRESSION] A procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task`...
+automatic_error7	vlg	ce	L3	pass	language error: ivltests/automatic_error7.v:10: [VA-SEM-INVALID-EXPRESSION] A procedural `assign` or `deassign` cannot use `local`, a variable of the automatic task `auto_task`...
+automatic_error8	vlg	ce	L4	pass	language error: ivltests/automatic_error8.v:10: [VA-SEM-INVALID-EXPRESSION] A `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2...
+automatic_error9	vlg	ce	L4	pass	language error: ivltests/automatic_error9.v:10: [VA-SEM-INVALID-EXPRESSION] A `force` or `release` cannot use `local`, a variable of the automatic task `auto_task` (IEEE 1364-2...
 automatic_events	vlg	gold	L3	pass	matches the gold file
 automatic_events2	vlg	gold	L3	pass	matches the gold file
 automatic_events3	vlg	gold	L3	pass	matches the gold file
@@ -147,12 +147,12 @@ br1008	vlg	gold	L1	pass	matches the gold file
 br1015a	vlg	ce	-	excluded:systemverilog:^=	
 br1019	vlg	passed	L4	pass	PASSED
 br1027	vlg	passed	L3	pass	PASSED
-br1027a	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'a'
-br1027c	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
-br1027e	vlg	ce	L3	pass	language error: Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'integer'
+br1027a	vlg	ce	L3	pass	language error: ivltests/br1027a.v:3: [VA-PARSE-EXPECTED] Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'a'
+br1027c	vlg	ce	L3	pass	language error: ivltests/br1027c.v:3: [VA-PARSE-EXPECTED] Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'in...
+br1027e	vlg	ce	L3	pass	language error: ivltests/br1027e.v:3: [VA-PARSE-EXPECTED] Expected `input`, `output` or `inout` before a routine argument declaration (IEEE 1364-2005 section 10.2.1), found 'in...
 br1029a	vlg	gold	L1	deviation	IEEE 1364-2005 §4.8.2: a real converts to an integer by rounding, so %0d of -0.4 prints 0; Icarus prints -0 (line 7, the only difference)
 br1029b	vlg	gold	L3	deviation	IEEE 1364-2005 §4.8.2: a real converts to an integer by rounding, so %0d of -0.4 prints 0; Icarus prints -0 (line 7, the only difference)
-br1029c	vlg	ce	L1	refused:$signed	Unsupported feature: `$signed` takes one integral argument
+br1029c	vlg	ce	L1	pass	language error: ivltests/br1029c.v:3: [VA-SEM-INVALID-EXPRESSION] `$signed` takes one integral argument.
 br605a	vlg	passed	-	excluded:icarus-override	
 br605b	vlg	passed	-	excluded:icarus-override	
 br916a	vlg	gold	L1	deviation	IEEE 1364-2005 §17.1.2: `$strobe` takes any expression, so `value + 1` prints 2 3 at the end of the step; the gold is Icarus's refusal of the expression as unsupported (SORRY)
@@ -162,7 +162,7 @@ br918b	vlg	passed	L7	pass	PASSED
 br918c	vlg	passed	L7	pass	PASSED
 br918d	vlg	passed	L7	pass	PASSED
 br919	vlg	passed	L1	pass	PASSED
-br924	vlg	ce	L3	refused:feature	Unsupported feature: call to `func1` inside a discrete-domain expression is not supported yet
+br924	vlg	ce	L3	refused:feature	ivltests/br924.v:14: [VA-SEM-UNSUPPORTED-FEATURE] A call to `func1` inside a discrete-domain expression is not supported yet; assign the call's value to a varia...
 br930	vlg	co	-	excluded:systemverilog:type	
 br931	vlg	passed	L3	pass	PASSED
 br935	vlg	passed	L3	pass	PASSED
@@ -176,40 +176,40 @@ br960b	vlg	gold	-	excluded:sdf-annotate
 br960c	vlg	gold	-	excluded:sdf-annotate	
 br960d	vlg	gold	-	excluded:sdf-annotate	
 br961	vlg	passed	L3	pass	PASSED
-br961a	vlg	ce	L3	refused:reg	Unsupported feature: `reg` vector bounds must be compile-time constants within the supported signed 64-bit index range
+br961a	vlg	ce	L3	refused:reg	ivltests/br961a.v:6: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `reg` vector must be constants that fit a signed 64-bit integer.
 br965	vlg	passed	L1	pass	PASSED
 br967	vlg	passed	L1	pass	PASSED
 br968	vlg	passed	L1	pass	PASSED
 br971	vlg	passed	-	excluded:icarus-override	
 br972	vlg	passed	L1	pass	PASSED
 br977	vlg	passed	L1	pass	PASSED
-br982	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 1
-br982a	vlg	ce	L3	pass	language error: Invalid expression: `simple_func` takes 1 argument and is given 2
-br982b	vlg	ce	L3	pass	language error: Invalid expression: `simple_task` takes 2 arguments and is given 3
+br982	vlg	ce	L3	pass	language error: ivltests/br982.v:12: [VA-SEM-INVALID-EXPRESSION] `simple_task` takes 2 arguments and is given 1.
+br982a	vlg	ce	L3	pass	language error: ivltests/br982a.v:11: [VA-SEM-INVALID-EXPRESSION] `simple_func` takes 1 argument and is given 2.
+br982b	vlg	ce	L3	pass	language error: ivltests/br982b.v:12: [VA-SEM-INVALID-EXPRESSION] `simple_task` takes 2 arguments and is given 3.
 br988	vlg	passed	L4	pass	PASSED
 br990	vlg	passed	L4	pass	PASSED
 br991a	vlg	passed	L1	racy	passes in source order only; no PASSED line (1 output lines)
 br999	vlg	passed	L1	pass	PASSED
 br_gh103	vlg	passed	L1	pass	PASSED
 br_gh11	vlg	co	L1	pass	compiled
-br_gh1117	vlg	ce	L1	refused:generate-region	Unsupported generate region: IEEE 1364-2005 section 12.4 nests generate constructs directly, without reopening a region
-br_gh1173	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: port 'id_3' cannot be used as a hierarchical scope
-br_gh1174a	vlg	ce	L1	refused:else	Unsupported module item: else
-br_gh1174b	vlg	ce	L1	pass	language error: cannot contribute to `id_8`, which is a Parameter of the continuous-domain module and is not a discrete-domain assignment target
-br_gh1175a	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
-br_gh1175b	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 input symbols for 1 inputs
-br_gh1175c	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
-br_gh1175d	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with a state that is not one symbol
-br_gh1175e	vlg	ce	L7	pass	language error: Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an output that is not one symbol
-br_gh1175f	vlg	ce	L7	pass	language error: Duplicate primitive declaration: 'id_0'
+br_gh1117	vlg	ce	L1	pass	language error: ivltests/br_gh1117.v:10: [VA-PARSE-EXPECTED] Expected a generate item without reopening a region (IEEE 1364-2005 section 12.4), found a nested generate region
+br_gh1173	vlg	ce	L4	pass	language error: ivltests/br_gh1173.v:9: [VA-SEM-INVALID-EXPRESSION] Port 'id_3' cannot be used as a hierarchical scope.
+br_gh1174a	vlg	ce	L1	refused:else	ivltests/br_gh1174a.v:14: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported module item: else
+br_gh1174b	vlg	ce	L1	pass	language error: ivltests/br_gh1174b.v:10: [VA-SEM-INVALID-CONTRIBUTION] cannot contribute to `id_8`, which is a Parameter of the continuous-domain module and is not a discrete-...
+br_gh1175a	vlg	ce	L7	pass	language error: ivltests/br_gh1175a.v:3: [VA-PARSE-EXPECTED] Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 inp...
+br_gh1175b	vlg	ce	L7	pass	language error: ivltests/br_gh1175b.v:3: [VA-PARSE-EXPECTED] Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with 6 inp...
+br_gh1175c	vlg	ce	L7	pass	language error: ivltests/br_gh1175c.v:3: [VA-PARSE-EXPECTED] Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an ou...
+br_gh1175d	vlg	ce	L7	pass	language error: ivltests/br_gh1175d.v:3: [VA-PARSE-EXPECTED] Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with a sta...
+br_gh1175e	vlg	ce	L7	pass	language error: ivltests/br_gh1175e.v:3: [VA-PARSE-EXPECTED] Expected a table row of primitive `id_0` in the form IEEE 1364-2005 section 8.1.4 gives one, found a row with an ou...
+br_gh1175f	vlg	ce	L7	pass	language error: ivltests/br_gh1175f.v:7: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate primitive declaration: 'id_0'
 br_gh1178a	vlg	ce	-	excluded:systemverilog:logic	
 br_gh1178b	vlg	passed	-	excluded:systemverilog:logic	
 br_gh1178c	vlg	passed	-	excluded:systemverilog:logic	
 br_gh1182	vlg	ce	-	excluded:systemverilog:logic	
 br_gh12	vlg	passed	L1	pass	PASSED
-br_gh1225a	vlg	ce	L1	refused:module-item	Unsupported module item: '-'
-br_gh1225b	vlg	ce	L1	refused:module-item	Unsupported module item: gv
-br_gh1225c	vlg	ce	L1	refused:module-item	Unsupported module item: gv1
+br_gh1225a	vlg	ce	L1	pass	language error: ivltests/br_gh1225a.v:5: [VA-PARSE-EXPECTED] Expected an update of `gv2`, found an update of `gv1`; IEEE 1364-2005 section 12.4.1 advances the loop's own genvar...
+br_gh1225b	vlg	ce	L1	refused:module-item	ivltests/br_gh1225b.v:5: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported module item: ';'
+br_gh1225c	vlg	ce	L1	pass	language error: ivltests/br_gh1225c.v:3: [VA-PARSE-INVALID-PARAMETER] The generate loop gives genvar the value -1 twice; each pass must give it a new value.
 br_gh1237	vlg	passed	L1	pass	PASSED
 br_gh127a	vlg	gold	L1	pass	matches the gold file
 br_gh127b	vlg	gold	L1	pass	matches the gold file
@@ -219,13 +219,13 @@ br_gh127e	vlg	gold	L1	pass	matches the gold file
 br_gh127f	vlg	gold	L1	pass	matches the gold file
 br_gh13	vlg	passed	L1	pass	PASSED
 br_gh14	vlg	passed	L1	pass	PASSED
-br_gh142	vlg	ce	L1	pass	language error: Undeclared symbol: 'b'
+br_gh142	vlg	ce	L1	pass	language error: ivltests/br_gh142.v:6: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'b'
 br_gh15	vlg	passed	L1	pass	PASSED
-br_gh152	vlg	ce	L1	pass	language error: Expected ')', found 'n1'
-br_gh156	vlg	gold	L5	deviation	IEEE 1364-2005 §§18.2.3.5, 18.2.3.7 and 19.8: the VCD reports 64 bits per real, Icarus reports 1, and with no timescale directive RSpice uses 1 ns where Icarus uses 1 s. All identifiers, ticks and dumped values match.
-br_gh157	vlg	ce	L4	pass	language error: Invalid expression: `defparam dut.x` assigns `x`, a `localparam` of module `dut`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
+br_gh152	vlg	ce	L1	pass	language error: ivltests/br_gh152.v:4: [VA-PARSE-EXPECTED] Expected ')', found 'n1'
+br_gh156	vlg	gold	L5	pass	work/br_gh156.vcd matches the gold file
+br_gh157	vlg	ce	L4	pass	language error: ivltests/br_gh157.v:13: [VA-SEM-INVALID-EXPRESSION] `defparam dut.x` assigns `x`, a `localparam` of module `dut`; IEEE 1364-2005 section 12.2 lets no override r...
 br_gh162	vlg	passed	L1	pass	PASSED
-br_gh163	vlg	ce	L3	pass	language error: Expected ';', found 'i'
+br_gh163	vlg	ce	L3	pass	language error: ivltests/br_gh163.v:3: [VA-PARSE-EXPECTED] Expected ';', found 'i'
 br_gh18	vlg	passed	L1	pass	PASSED
 br_gh19	vlg	passed	L1	pass	PASSED
 br_gh198	vlg	gold	L1	pass	matches the gold file
@@ -237,9 +237,9 @@ br_gh209	vlg	gold	L5	pass	work/br_gh209.dat matches the gold file
 br_gh22	vlg	passed	L1	pass	PASSED
 br_gh244a	vlg	passed	L1	pass	PASSED
 br_gh244b	vlg	passed	L1	pass	PASSED
-br_gh25a	vlg	ce	L3	pass	language error: Unexpected token: 'function'
-br_gh25b	vlg	ce	L3	refused:task	Verilog-AMS digital construct not yet supported: `task`
-br_gh26	vlg	ce	L1	pass	language error: Port 'b' has no direction declaration; IEEE 1364-2005 section 12.3.3 declares each port as input, output or inout
+br_gh25a	vlg	ce	L3	pass	language error: ivltests/br_gh25a.v:5: [VA-PARSE-UNEXPECTED-TOKEN] Unexpected token: 'function'
+br_gh25b	vlg	ce	L3	refused:task	ivltests/br_gh25b.v:5: [VA-PARSE-UNSUPPORTED-AMS-DIGITAL] Verilog-AMS digital construct not yet supported: `task`
+br_gh26	vlg	ce	L1	pass	language error: ivltests/br_gh26.v:12: [VA-SEM-PORT-WITHOUT-DIRECTION] Port 'b' has no direction declaration; IEEE 1364-2005 section 12.3.3 declares each port as input, output ...
 br_gh277a	vlg	passed	L4	pass	PASSED
 br_gh28	vlg	passed	L1	pass	PASSED
 br_gh283a	vlg	passed	L1	pass	PASSED
@@ -268,8 +268,8 @@ br_gh531	vlg	gold	-	excluded:systemverilog:|=
 br_gh533	vlg	ce	-	excluded:systemverilog-systf:$bits	
 br_gh567	vlg	gold	-	excluded:flag-g2001	
 br_gh6	vlg	passed	L1	pass	PASSED
-br_gh60a	vlg	ce	L1	pass	language error: Invalid number literal: 0'b0: '0'b0' has a zero width
-br_gh62	vlg	ce	L4	pass	language error: Invalid expression: array `memory` requires 1 unpacked indices before an optional packed selection
+br_gh60a	vlg	ce	L1	pass	language error: ivltests/br_gh60a.v:6: [VA-LEX-INVALID-NUMBER] Invalid number literal: 0'b0: '0'b0' has a zero width
+br_gh62	vlg	ce	L4	pass	language error: ivltests/br_gh62.v:13: [VA-SEM-INVALID-EXPRESSION] Array `memory` needs 1 unpacked indices before any packed selection.
 br_gh621	vlg	passed	L4	pass	PASSED
 br_gh632	vlg	passed	L1	pass	PASSED
 br_gh632b	vlg	passed	-	excluded:flag-S	
@@ -282,14 +282,14 @@ br_gh782d	vlg	passed	L4	pass	PASSED
 br_gh782e	vlg	passed	L4	pass	PASSED
 br_gh782f	vlg	passed	L7	pass	PASSED
 br_gh788	vlg	gold	-	excluded:flag-gno-io-range-error	
-br_gh79	vlg	ce	L1	pass	language error: Invalid number literal: 4'b_: '4'b_' is missing digits after its base
+br_gh79	vlg	ce	L1	pass	language error: ivltests/br_gh79.v:6: [VA-LEX-INVALID-NUMBER] Invalid number literal: 4'b_: '4'b_' is missing digits after its base
 br_gh793	vlg	passed	L6	pass	PASSED
 br_gh8	vlg	passed	L1	pass	PASSED
 br_gh827	vlg	gold	L1	pass	matches the gold file
 br_gh889	vlg	gold	-	excluded:sdf-annotate	
 br_gh9	vlg	passed	L1	pass	PASSED
-br_gh956a	vlg	ce	L1	pass	language error: the output port `o` of instance `top.i1.i` is continuous and drives `x`, a variable; IEEE 1364-2005 section 12.3.9.2 connects an output or inout port to a net, ...
-br_gh956b	vlg	ce	L7	pass	language error: cannot contribute to `y`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `always` process
+br_gh956a	vlg	ce	L1	pass	language error: ivltests/br_gh956a.v:7: [VA-SEM-INVALID-CONTRIBUTION] the output port `o` of instance `top.i1.i` is continuous and drives `x`, a variable; IEEE 1364-2005 sectio...
+br_gh956b	vlg	ce	L7	pass	language error: ivltests/br_gh956b.v:3: [VA-SEM-INVALID-CONTRIBUTION] cannot contribute to `y`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or wr...
 br_gh99a	vlg	passed	L1	pass	PASSED
 br_gh99b	vlg	passed	L1	pass	PASSED
 br_gh99d	vlg	passed	L1	pass	PASSED
@@ -309,7 +309,7 @@ br_gh99s	vlg	passed	L7	pass	PASSED
 br_gh99t	vlg	passed	L7	pass	PASSED
 br_gh99u	vlg	passed	L7	pass	PASSED
 br_ml20150315	vlg	gold	L1	pass	matches the gold file
-br_ml20150321	vlg	ce	L1	pass	language error: Undeclared symbol: 'undeclared'
+br_ml20150321	vlg	ce	L1	pass	language error: ivltests/br_ml20150321.v:13: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'undeclared'
 br_ml20190806a	vlg	passed	L7	pass	PASSED
 br_ml20190806b	vlg	passed	L7	pass	PASSED
 br_ml20190814	vlg	gold	-	excluded:sdf-annotate	
@@ -338,26 +338,26 @@ casez3.10C	vlg	passed	L1	pass	PASSED
 casez3.10D	vlg	passed	L1	pass	PASSED
 casez3.10E	vlg	passed	L1	pass	PASSED
 cast_int	vlg	passed	L1	pass	PASSED
-check_constant_1	vlg	ce	L1	pass	language error: Undeclared symbol: 'Value1'
-check_constant_10	vlg	ce	L1	refused:feature	Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_11	vlg	ce	L1	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
-check_constant_12	vlg	ce	L1	pass	language error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becau...
-check_constant_13	vlg	ce	L1	pass	language error: Invalid expression: a part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, becau...
-check_constant_14	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_15	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_16	vlg	ce	L1	refused:feature	Unsupported feature: a bit or part select must have constant bounds representable as signed 64-bit integers
-check_constant_17	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_18	vlg	ce	L1	pass	language error: Invalid expression: packed array part-select bounds must be constant signed 64-bit integers
-check_constant_19	vlg	ce	L1	pass	language error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, beca...
-check_constant_2	vlg	ce	L4	pass	language error: Invalid expression: `Value2` is not a constant; IEEE 1364-2005 section 12.2 makes a parameter value a constant expression, which a net or variable is not
-check_constant_20	vlg	ce	L1	pass	language error: Invalid expression: a part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of a part select constant expressions, beca...
+check_constant_1	vlg	ce	L1	pass	language error: ivltests/check_constant_1.v:5: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'Value1'
+check_constant_10	vlg	ce	L1	refused:feature	ivltests/check_constant_10.v:7: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `unpacked array Array` vector must be constants that fit a signed 64-bit integer.
+check_constant_11	vlg	ce	L1	refused:feature	ivltests/check_constant_11.v:9: [VA-SEM-UNSUPPORTED-FEATURE] A bit or part select must have constant bounds representable as signed 64-bit integers.
+check_constant_12	vlg	ce	L1	pass	language error: ivltests/check_constant_12.v:10: [VA-SEM-INVALID-EXPRESSION] A part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of ...
+check_constant_13	vlg	ce	L1	pass	language error: ivltests/check_constant_13.v:10: [VA-SEM-INVALID-EXPRESSION] A part select of `In` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of ...
+check_constant_14	vlg	ce	L1	pass	language error: ivltests/check_constant_14.v:10: [VA-SEM-INVALID-EXPRESSION] The bounds of a packed array part-select must be constants that fit a signed 64-bit integer.
+check_constant_15	vlg	ce	L1	pass	language error: ivltests/check_constant_15.v:10: [VA-SEM-INVALID-EXPRESSION] The bounds of a packed array part-select must be constants that fit a signed 64-bit integer.
+check_constant_16	vlg	ce	L1	refused:feature	ivltests/check_constant_16.v:10: [VA-SEM-UNSUPPORTED-FEATURE] A bit or part select must have constant bounds representable as signed 64-bit integers.
+check_constant_17	vlg	ce	L1	pass	language error: ivltests/check_constant_17.v:14: [VA-SEM-INVALID-EXPRESSION] The bounds of a packed array part-select must be constants that fit a signed 64-bit integer.
+check_constant_18	vlg	ce	L1	pass	language error: ivltests/check_constant_18.v:14: [VA-SEM-INVALID-EXPRESSION] The bounds of a packed array part-select must be constants that fit a signed 64-bit integer.
+check_constant_19	vlg	ce	L1	pass	language error: ivltests/check_constant_19.v:14: [VA-SEM-INVALID-EXPRESSION] A part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of...
+check_constant_2	vlg	ce	L4	pass	language error: ivltests/check_constant_2.v:13: [VA-SEM-INVALID-EXPRESSION] `Value2` is not a constant; IEEE 1364-2005 section 12.2 makes a parameter value a constant expressio...
+check_constant_20	vlg	ce	L1	pass	language error: ivltests/check_constant_20.v:14: [VA-SEM-INVALID-EXPRESSION] A part select of `Out` must have constant bounds; IEEE 1364-2005 section 5.2.1 makes both bounds of...
 check_constant_3	vlg	ce	-	excluded:flag-g1995	
-check_constant_4	vlg	ce	L1	pass	language error: Expected a constant expression as the value of attribute `attr` (IEEE 1364-2005 section 3.8), found `N`, a variable or net of the module
-check_constant_5	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_6	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_7	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_8	vlg	ce	L1	refused:wire	Unsupported feature: `wire` vector bounds must be compile-time constants within the supported signed 64-bit index range
-check_constant_9	vlg	ce	L1	refused:feature	Unsupported feature: `unpacked array Array` vector bounds must be compile-time constants within the supported signed 64-bit index range
+check_constant_4	vlg	ce	L1	pass	language error: ivltests/check_constant_4.v:5: [VA-PARSE-EXPECTED] Expected a constant expression as the value of attribute `attr` (IEEE 1364-2005 section 3.8), found `N`, a va...
+check_constant_5	vlg	ce	L1	refused:wire	ivltests/check_constant_5.v:3: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `wire` vector must be constants that fit a signed 64-bit integer.
+check_constant_6	vlg	ce	L1	refused:wire	ivltests/check_constant_6.v:3: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `wire` vector must be constants that fit a signed 64-bit integer.
+check_constant_7	vlg	ce	L1	refused:wire	ivltests/check_constant_7.v:7: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `wire` vector must be constants that fit a signed 64-bit integer.
+check_constant_8	vlg	ce	L1	refused:wire	ivltests/check_constant_8.v:7: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `wire` vector must be constants that fit a signed 64-bit integer.
+check_constant_9	vlg	ce	L1	refused:feature	ivltests/check_constant_9.v:7: [VA-SEM-UNSUPPORTED-FEATURE] The bounds of `unpacked array Array` vector must be constants that fit a signed 64-bit integer.
 cmos	vlg	gold	L7	pass	matches the gold file
 cmpi	vlg	passed	L1	pass	PASSED
 comp1000	vlg	gold	L1	pass	matches the gold file
@@ -369,7 +369,7 @@ complex_lidx	vlg	passed	L4	pass	PASSED
 con_tri	vlg	passed	L1	pass	PASSED
 concat3	vlg	passed	L3	pass	PASSED
 concat4	vlg	passed	L3	pass	PASSED
-concat_zero_wid_fail	vlg	ce	L1	pass	language error: a concatenation with zero total width is invalid
+concat_zero_wid_fail	vlg	ce	L1	pass	language error: ivltests/concat_zero_wid_fail.v:5: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant re...
 concat_zero_wid_fail2	vlg	passed	L1	pass	PASSED
 cond_band	vlg	passed	L1	pass	PASSED
 cond_wide	vlg	passed	L1	pass	PASSED
@@ -399,7 +399,7 @@ constmult	vlg	passed	L1	pass	PASSED
 consttern	vlg	passed	L1	pass	PASSED
 contrib8.1	vlg	passed	L3	pass	PASSED
 contrib8.2	vlg	passed	L4	pass	PASSED
-contrib8.3	vlg	ce	L1	pass	language error: Undefined module: 'MUX_REG_8x8'
+contrib8.3	vlg	ce	L1	pass	language error: ivltests/contrib8.3.v:22: [VA-SEM-UNDEFINED-MODULE] Undefined module: 'MUX_REG_8x8'
 contrib8.4	vlg	passed	L1	pass	PASSED
 contrib8.5	vlg	passed	L1	pass	PASSED
 countdrivers1	vlg	passed	-	excluded:nonstandard-systf:$countdrivers	
@@ -414,7 +414,7 @@ dcomp1	vlg	gold	L3	pass	matches the gold file
 deassign3.4A	vlg	passed	L4	pass	PASSED
 decl_assign1	vlg	passed	L3	pass	PASSED
 def_nettype	vlg	passed	L7	pass	PASSED
-def_nettype_none	vlg	ce	L1	refused:implicit-net-declaration	Unsupported implicit net declaration: `b` requires a net declaration under `default_nettype none`
+def_nettype_none	vlg	ce	L1	pass	language error: ivltests/def_nettype_none.v:16: [VA-PARSE-EXPECTED] Expected an explicit net declaration, found implicit net `b` requires a net declaration under `default_netty...
 define1	vlg	passed	L1	pass	PASSED
 defparam	vlg	passed	L4	pass	PASSED
 defparam2	vlg	gold	L4	pass	matches the gold file
@@ -467,7 +467,7 @@ escape4b	vlg	passed	L4	pass	PASSED
 event2	vlg	passed	L3	pass	PASSED
 event3	vlg	gold	L4	pass	matches the gold file
 event3.15	vlg	passed	L3	pass	PASSED
-event_array	vlg	ce	L3	pass	language error: Invalid expression: `->` triggers a named event; write `-> name`
+event_array	vlg	ce	L3	deviation	Icarus rejects event arrays. Both RSpice schedules match all ten triggers and the tick 11 counter check (1364 §9.7.3).
 event_list	vlg	passed	L3	pass	PASSED
 event_list2	vlg	passed	L1	pass	PASSED
 event_list3	vlg	gold	L1	pass	matches the gold file
@@ -506,7 +506,7 @@ function3.11B	vlg	passed	L3	pass	PASSED
 function3.11C	vlg	passed	L3	pass	PASSED
 function3.11D	vlg	passed	L3	pass	PASSED
 function3.11F	vlg	passed	L3	pass	PASSED
-function4	vlg	ce	L3	pass	language error: Expected at least one input port for function 'test' in Verilog-2005, found no ports
+function4	vlg	ce	L3	pass	language error: ivltests/function4.v:29: [VA-PARSE-EXPECTED] Expected at least one input port for function 'test' in Verilog-2005, found no ports
 function5	vlg	co	L3	pass	compiled
 function6	vlg	passed	L3	pass	PASSED
 function7	vlg	passed	L3	pass	PASSED
@@ -524,7 +524,7 @@ ga_xnor	vlg	passed	L4	pass	PASSED
 ga_xor	vlg	passed	L4	pass	PASSED
 galan	vlg	passed	L1	pass	PASSED
 gate_connect1	vlg	passed	L1	pass	PASSED
-gate_connect2	vlg	ce	L4	refused:buf	Unsupported `buf` gate array: a 32-bit terminal on an array of 1 instances; IEEE 1364-2005 section 7.1.6 requires one bit or one bit per instance
+gate_connect2	vlg	ce	L4	refused:buf	ivltests/gate_connect2.v:10: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported `buf` gate array: a 32-bit terminal on an array of 1 instances; IEEE 1364-2005 section...
 gen_case_opt1	vlg	passed	L1	pass	PASSED
 gen_case_opt2	vlg	passed	L1	pass	PASSED
 gen_case_opt3	vlg	passed	L1	pass	PASSED
@@ -538,7 +538,7 @@ generate_specparam	vlg	ce	-	excluded:flag-g2005-sv
 genloop	vlg	passed	L1	pass	PASSED
 genvar_scopes	vlg	passed	L1	pass	PASSED
 hello1	vlg	passed	L1	pass	PASSED
-hier_ref_error	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: `missing` is not declared in task `my_task`
+hier_ref_error	vlg	ce	L4	pass	language error: ivltests/hier_ref_error.v:10: [VA-SEM-INVALID-EXPRESSION] `missing` is not declared in task `my_task`.
 hierspace	vlg	passed	L4	pass	PASSED
 idiv1	vlg	passed	L1	pass	PASSED
 idiv2	vlg	passed	L3	pass	PASSED
@@ -547,11 +547,11 @@ ifdef1	vlg	passed	L1	pass	PASSED
 ifdef2	vlg	passed	L1	pass	PASSED
 ifdef3	vlg	passed	L1	pass	PASSED
 ifdef4	vlg	passed	L1	pass	PASSED
-ifdef_fail	vlg	ce	L1	pass	language error: line 0: Unclosed conditional (1 `endif missing)
+ifdef_fail	vlg	ce	L1	pass	language error: ivltests/ifdef_fail.v:3:1: `ifdef requires a macro name
 include1	vlg	passed	L1	pass	PASSED
 include2	vlg	passed	L1	pass	PASSED
 include3	vlg	passed	L1	pass	PASSED
-indef_width_concat	vlg	ce	L1	pass	language error: Invalid expression: the unsized constant `2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.14 allows no unsized constant number in one
+indef_width_concat	vlg	ce	L1	pass	language error: ivltests/indef_width_concat.v:4: [VA-SEM-INVALID-EXPRESSION] The unsized constant `2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.14 allows no ...
 initmod	vlg	gold	L4	pass	matches the gold file
 initmod2	vlg	gold	L1	pass	matches the gold file
 inout	vlg	passed	L1	pass	PASSED
@@ -611,38 +611,38 @@ mixed_width_case	vlg	passed	L3	pass	PASSED
 modparam	vlg	passed	L1	pass	PASSED
 module3.12A	vlg	passed	L1	pass	PASSED
 module3.12B	vlg	passed	L1	pass	PASSED
-module_inout_port_list_def	vlg	ce	L1	pass	language error: Invalid port declaration
-module_inout_port_type	vlg	ce	L3	pass	language error: Invalid port declaration
-module_input_port_list_def	vlg	ce	L4	pass	language error: Invalid port declaration
-module_input_port_type	vlg	ce	L3	pass	language error: Invalid port declaration
-module_nonansi_fail1	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail10	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail11	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail12	vlg	ce	L1	pass	language error: Expected ';', found 'x'
-module_nonansi_fail13	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail2	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail3	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail4	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail5	vlg	ce	L1	pass	language error: Expected ';', found 'x'
-module_nonansi_fail6	vlg	ce	L1	pass	language error: Invalid port declaration
-module_nonansi_fail7	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail8	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
-module_nonansi_fail9	vlg	ce	L1	pass	language error: Duplicate symbol: 'x' already defined
+module_inout_port_list_def	vlg	ce	L1	pass	language error: ivltests/module_inout_port_list_def.v:5: [VA-PARSE-INVALID-PORT] Invalid port declaration
+module_inout_port_type	vlg	ce	L3	pass	language error: ivltests/module_inout_port_type.v:6: [VA-PARSE-INVALID-PORT] Invalid port declaration
+module_input_port_list_def	vlg	ce	L4	pass	language error: ivltests/module_input_port_list_def.v:5: [VA-PARSE-INVALID-PORT] Invalid port declaration
+module_input_port_type	vlg	ce	L3	pass	language error: ivltests/module_input_port_type.v:6: [VA-PARSE-INVALID-PORT] Invalid port declaration
+module_nonansi_fail1	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail1.v:6: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail10	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail10.v:6: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail11	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail11.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail12	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail12.v:6: [VA-PARSE-EXPECTED] Expected ';', found 'x'
+module_nonansi_fail13	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail13.v:6: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail2	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail2.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail3	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail3.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail4	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail4.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail5	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail5.v:6: [VA-PARSE-EXPECTED] Expected ';', found 'x'
+module_nonansi_fail6	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail6.v:6: [VA-PARSE-INVALID-PORT] Invalid port declaration
+module_nonansi_fail7	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail7.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail8	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail8.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+module_nonansi_fail9	vlg	ce	L1	pass	language error: ivltests/module_nonansi_fail9.v:6: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
 module_nonansi_integer1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_integer2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_integer_fail	vlg	ce	L1	pass	language error: Port 'x' is declared with range [31:0] and redeclared as an `integer`, which has no range; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declar...
+module_nonansi_integer_fail	vlg	ce	L1	pass	language error: ivltests/module_nonansi_integer_fail.v:8: [VA-SEM-PORT-RANGE-MISMATCH] Port 'x' is declared with range [31:0] and redeclared as an `integer`, which has no range...
 module_nonansi_time1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_time2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_time_fail	vlg	ce	L3	pass	language error: Expected a port `x` declared without a range, as a `time` declaration of it requires (IEEE 1364-2005 section 12.3.3), found a ranged port declaration
+module_nonansi_time_fail	vlg	ce	L3	pass	language error: ivltests/module_nonansi_time_fail.v:7: [VA-PARSE-EXPECTED] Expected a port `x` declared without a range, as a `time` declaration of it requires (IEEE 1364-2005 ...
 module_nonansi_vec1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 module_nonansi_vec2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-module_nonansi_vec_fail1	vlg	ce	L1	pass	language error: Port 'x' is declared with range [3:0] and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
-module_nonansi_vec_fail2	vlg	ce	L1	pass	language error: Port 'x' is declared without a range and redeclared with range [7:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
-module_nonansi_vec_fail3	vlg	ce	L1	pass	language error: Port 'x' is declared with range [7:0] and redeclared without a range; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
+module_nonansi_vec_fail1	vlg	ce	L1	pass	language error: ivltests/module_nonansi_vec_fail1.v:7: [VA-SEM-PORT-RANGE-MISMATCH] Port 'x' is declared with range [3:0] and redeclared with range [7:0]; IEEE 1364-2005 sectio...
+module_nonansi_vec_fail2	vlg	ce	L1	pass	language error: ivltests/module_nonansi_vec_fail2.v:7: [VA-SEM-PORT-RANGE-MISMATCH] Port 'x' is declared without a range and redeclared with range [7:0]; IEEE 1364-2005 section...
+module_nonansi_vec_fail3	vlg	ce	L1	pass	language error: ivltests/module_nonansi_vec_fail3.v:7: [VA-SEM-PORT-RANGE-MISMATCH] Port 'x' is declared with range [7:0] and redeclared without a range; IEEE 1364-2005 section...
 module_output_port_list_def	vlg	passed	L4	pass	PASSED
 module_output_port_var1	vlg	passed	L3	pass	PASSED
 module_output_port_var2	vlg	passed	L3	pass	PASSED
-module_port_range_mismatch	vlg	ce	L1	pass	language error: Port 'x' is declared with range [1:0] and redeclared with range [3:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
+module_port_range_mismatch	vlg	ce	L1	pass	language error: ivltests/module_port_range_mismatch.v:6: [VA-SEM-PORT-RANGE-MISMATCH] Port 'x' is declared with range [1:0] and redeclared with range [3:0]; IEEE 1364-2005 sect...
 modulus	vlg	passed	L1	pass	PASSED
 modulus2	vlg	passed	L1	pass	PASSED
 monitor	vlg	gold	L1	pass	matches the gold file
@@ -655,7 +655,7 @@ multi_bit_strength	vlg	gold	L7	pass	matches the gold file
 multi_driver_delay	vlg	passed	L6	pass	PASSED
 multiply_large	vlg	passed	L1	pass	PASSED
 muxtest	vlg	passed	L1	pass	PASSED
-named_event_no_edges	vlg	ce	L3	pass	language error: Invalid expression: `my_event` is a named event, which has no edges; write `@my_event`
+named_event_no_edges	vlg	ce	L3	pass	language error: ivltests/named_event_no_edges.v:6: [VA-SEM-INVALID-EXPRESSION] `my_event` is a named event, which has no edges.
 nb_assign	vlg	passed	-	excluded:systemverilog:var	
 nb_delay	vlg	passed	L1	pass	PASSED
 nb_ec_concat	vlg	passed	L4	deviation	IEEE 1364-2005 §11.6.4: an event-controlled nonblocking update goes to the nonblocking region; Icarus applies it when `-> e` fires, and each check after a trigger expects that
@@ -668,12 +668,12 @@ nested_func	vlg	gold	L3	pass	matches the gold file
 nested_impl_event1	vlg	gold	L1	pass	matches the gold file
 nested_impl_event2	vlg	gold	L1	pass	matches the gold file
 no_if_statement	vlg	ce	-	excluded:systemverilog:var	
-no_timescale_in_module	vlg	ce	L1	refused:module-item	Unsupported module item: __rspice_timescale
+no_timescale_in_module	vlg	ce	L1	refused:module-item	ivltests/no_timescale_in_module.v:3: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported module item: __rspice_timescale
 npmos	vlg	passed	L7	pass	PASSED
 npmos2	vlg	passed	L7	pass	PASSED
 onehot	vlg	passed	L5	pass	PASSED
 p_monta	vlg	passed	L3	pass	PASSED
-par_mismatch	vlg	ce	L6	pass	language error: Invalid expression: module path source `in` has 1 bit(s) and destination `out` 8; IEEE 1364-2005 section 14.2.5 joins a parallel connection (`=>`) only between ...
+par_mismatch	vlg	ce	L6	pass	language error: ivltests/par_mismatch.v:21: [VA-SEM-INVALID-EXPRESSION] Module path source `in` has 1 bit(s) and destination `out` 8; IEEE 1364-2005 section 14.2.5 joins a para...
 param-extend	vlg	passed	L1	pass	PASSED
 param_add	vlg	passed	L1	pass	PASSED
 param_and	vlg	passed	L1	pass	PASSED
@@ -696,27 +696,27 @@ param_test2	vlg	gold	L1	pass	matches the gold file
 param_test4	vlg	passed	L1	pass	PASSED
 param_times	vlg	passed	L1	pass	PASSED
 parameter_1bit	vlg	passed	-	excluded:systemverilog-systf:$bits	
-parameter_in_generate1	vlg	ce	L1	refused:parameter	Unsupported generate block: parameter declaration (use localparam); VAMS-2023 6.6 excludes module-interface declarations from a generate block
-parameter_no_default	vlg	ce	L4	pass	language error: Expected a value for parameter `A`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_omit1	vlg	ce	L4	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'A'
-parameter_omit2	vlg	ce	L4	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'integer'
-parameter_omit3	vlg	ce	L4	pass	language error: Expected a value for parameter `integer`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_omit_invalid1	vlg	ce	L1	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found '['
-parameter_omit_invalid2	vlg	ce	L1	pass	language error: Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), found 'signed'
-parameter_omit_invalid3	vlg	ce	L1	pass	language error: Expected a value for parameter `signed`; IEEE 1364-2005 A.2.4 gives every parameter assignment one, found none
-parameter_override_invalid1	vlg	ce	L4	pass	language error: Undeclared symbol: 'Z'
-parameter_override_invalid2	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.Z`: module `a` declares no parameter `Z`
-parameter_override_invalid3	vlg	ce	L4	pass	language error: Undeclared symbol: 'A'
-parameter_override_invalid4	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.A` assigns `A`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
-parameter_override_invalid5	vlg	ce	L4	pass	language error: Undeclared symbol: 'B'
-parameter_override_invalid6	vlg	ce	L4	pass	language error: Invalid expression: `defparam i_a.B` assigns `B`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 lets no override reach a local parameter
+parameter_in_generate1	vlg	ce	L1	refused:parameter	ivltests/parameter_in_generate1.v:10: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported generate block: parameter declaration (use localparam); VAMS-2023 6.6 exclude...
+parameter_no_default	vlg	ce	L4	pass	language error: ivltests/parameter_no_default.v:5: [VA-PARSE-EXPECTED] Expected a value for parameter `A`, found none
+parameter_omit1	vlg	ce	L4	pass	language error: ivltests/parameter_omit1.v:5: [VA-PARSE-EXPECTED] Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), fou...
+parameter_omit2	vlg	ce	L4	pass	language error: ivltests/parameter_omit2.v:5: [VA-PARSE-EXPECTED] Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1.3), fou...
+parameter_omit3	vlg	ce	L4	pass	language error: ivltests/parameter_omit3.v:5: [VA-PARSE-EXPECTED] Expected a value for parameter `integer`, found none
+parameter_omit_invalid1	vlg	ce	L1	pass	language error: ivltests/parameter_omit_invalid1.v:4: [VA-PARSE-EXPECTED] Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1...
+parameter_omit_invalid2	vlg	ce	L1	pass	language error: ivltests/parameter_omit_invalid2.v:4: [VA-PARSE-EXPECTED] Expected `parameter`, which opens each declaration of a module parameter port list (IEEE 1364-2005 A.1...
+parameter_omit_invalid3	vlg	ce	L1	pass	language error: ivltests/parameter_omit_invalid3.v:4: [VA-PARSE-EXPECTED] Expected a value for parameter `signed`, found none
+parameter_override_invalid1	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid1.v:16: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'Z'
+parameter_override_invalid2	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid2.v:19: [VA-SEM-INVALID-EXPRESSION] `defparam i_a.Z`: module `a` declares no parameter `Z`.
+parameter_override_invalid3	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid3.v:14: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'A'
+parameter_override_invalid4	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid4.v:15: [VA-SEM-INVALID-EXPRESSION] `defparam i_a.A` assigns `A`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 l...
+parameter_override_invalid5	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid5.v:19: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'B'
+parameter_override_invalid6	vlg	ce	L4	pass	language error: ivltests/parameter_override_invalid6.v:18: [VA-SEM-INVALID-EXPRESSION] `defparam i_a.B` assigns `B`, a `localparam` of module `a`; IEEE 1364-2005 section 12.2 l...
 patch1268	vlg	passed	L1	pass	PASSED
 pca1	vlg	passed	L1	pass	PASSED
 pic	vlg	gold	L5	racy	IEEE 1364-2005 §11.4.2: at the reset edge two `always @(posedge clk)` processes write `portb` and `portc`, and active events run in any order, so `portc` and `portb` change, and print, in either order at time 50; Icarus wakes the last waiter first and prints `portc` first; the rest of the output matches the gold
 port-test2	vlg	passed	L1	pass	PASSED
-port-test3	vlg	ce	L1	pass	language error: Port 'data' is declared both `inout` and `reg`; IEEE 1364-2005 section 12.3.3 lets only an output port be a variable
-port-test4a	vlg	ce	L1	pass	language error: Duplicate symbol: 'a' already defined
-port-test4b	vlg	ce	L1	pass	language error: Duplicate symbol: 'b' already defined
+port-test3	vlg	ce	L1	pass	language error: ivltests/port-test3.v:16: [VA-SEM-VARIABLE-INPUT-PORT] Port 'data' is declared both `inout` and `reg`; IEEE 1364-2005 section 12.3.3 lets only an output port be...
+port-test4a	vlg	ce	L1	pass	language error: ivltests/port-test4a.v:14: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'a' already defined
+port-test4b	vlg	ce	L1	pass	language error: ivltests/port-test4b.v:16: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'b' already defined
 port-test5	vlg	passed	L1	pass	PASSED
 port-test6	vlg	passed	L1	pass	PASSED
 port-test7	vlg	passed	L1	pass	PASSED
@@ -751,7 +751,7 @@ pr1353345b	vlg	passed	L4	pass	PASSED
 pr136	vlg	passed	L1	pass	PASSED
 pr1367855	vlg	passed	L1	pass	PASSED
 pr1380261	vlg	passed	L1	pass	PASSED
-pr1403406	vlg	gold	L1	deviation	IEEE 1364-2005 §19.8 sets no time scale for a module no `timescale covers: RSpice's is 1 ns / 1 ns, Icarus's 1 s / 1 s (its +timescale+ default), lines 1 and 3, the only differences
+pr1403406	vlg	gold	L1	pass	matches the gold file
 pr1403406a	vlg	gold	-	excluded:flag-fivltests/pr1403406-1.cf	
 pr1403406b	vlg	gold	-	excluded:flag-fivltests/pr1403406-1.cf	
 pr142	vlg	passed	L3	pass	PASSED
@@ -854,17 +854,17 @@ pr1702593	vlg	gold	L1	pass	matches the gold file
 pr1703120	vlg	gold	L1	pass	matches the gold file
 pr1703346	vlg	passed	L7	pass	PASSED
 pr1703959	vlg	passed	L7	pass	PASSED
-pr1704013	vlg	ce	L1	pass	language error: Port 'a' is declared without a range and redeclared with range [1:0]; IEEE 1364-2005 section 12.3.3 makes the ranges of a port's two declarations identical
-pr1704726a	vlg	ce	L6	refused:generate-scope	Unsupported generate scope: block name 'task_blk' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
+pr1704013	vlg	ce	L1	pass	language error: ivltests/pr1704013.v:14: [VA-SEM-PORT-RANGE-MISMATCH] Port 'a' is declared without a range and redeclared with range [1:0]; IEEE 1364-2005 section 12.3.3 makes ...
+pr1704726a	vlg	ce	L6	pass	language error: ivltests/pr1704726a.v:64: [VA-PARSE-EXPECTED] Expected a unique generate scope name, found block name 'task_blk' conflicts with another declaration in this scop...
 pr1704726b	vlg	passed	L4	pass	PASSED
-pr1704726c	vlg	ce	L3	refused:generate-scope	Unsupported generate scope: block name 'name_gl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
-pr1704726d	vlg	ce	L3	refused:generate-scope	Unsupported generate scope: block name 'name6_sgl' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)
+pr1704726c	vlg	ce	L3	pass	language error: ivltests/pr1704726c.v:226: [VA-PARSE-EXPECTED] Expected a unique generate scope name, found block name 'name_gl' conflicts with another declaration in this scop...
+pr1704726d	vlg	ce	L3	pass	language error: ivltests/pr1704726d.v:53: [VA-PARSE-EXPECTED] Expected a unique generate scope name, found block name 'name6_sgl' conflicts with another declaration in this sco...
 pr1705027	vlg	co	L4	pass	compiled
 pr1716276	vlg	passed	L4	pass	PASSED
 pr1717361	vlg	passed	L1	pass	PASSED
 pr1719055	vlg	gold	L1	pass	matches the gold file
 pr1723367	vlg	gold	-	excluded:flag-gno-io-range-error	
-pr1735724	vlg	ce	L1	refused:feature	Unsupported feature: slice of unpacked array `out` requires whole-array value lowering
+pr1735724	vlg	ce	L1	refused:feature	ivltests/pr1735724.v:7: [VA-SEM-UNSUPPORTED-FEATURE] A slice of the unpacked array `out` cannot be used as a value yet; read the elements one at a time.
 pr1735822	vlg	passed	L4	pass	PASSED
 pr1735836	vlg	gold	L4	pass	matches the gold file
 pr1740476b	vlg	passed	L1	pass	PASSED
@@ -879,7 +879,7 @@ pr1755593	vlg	passed	L7	pass	PASSED
 pr1755629	vlg	passed	L1	pass	PASSED
 pr1758122	vlg	gold	-	excluded:flag-g2001-noconfig	
 pr1758135	vlg	gold	L1	pass	matches the gold file
-pr1763333	vlg	ce	L1	pass	language error: Invalid expression
+pr1763333	vlg	ce	L1	pass	language error: ivltests/pr1763333.v:3: [VA-PARSE-INVALID-EXPRESSION] Invalid expression
 pr1770199	vlg	gold	L7	pass	matches the gold file
 pr1776485	vlg	passed	L1	pass	PASSED
 pr1777103	vlg	passed	L1	pass	PASSED
@@ -911,8 +911,8 @@ pr1830834	vlg	gold	L4	deviation	IEEE 1364-2005 §17.1.2: `$strobe` takes any exp
 pr1831724	vlg	gold	L1	pass	matches the gold file
 pr1832097a	vlg	passed	L4	pass	PASSED
 pr1832097b	vlg	passed	L4	pass	PASSED
-pr1833024	vlg	ce	L7	refused:tran	Unsupported `tran` gate output: an expression; a gate drives a net, so its output terminal must be a name or a bit select of one
-pr1833754	vlg	ce	L1	pass	language error: Expected a block name the module's scope does not already declare (IEEE 1364-2005 section 12.7), found `block1`, the name of a generate block of the module
+pr1833024	vlg	ce	L7	refused:tran	ivltests/pr1833024.v:32: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported `tran` gate output: an expression; a gate drives a net, so its output terminal must be a n...
+pr1833754	vlg	ce	L1	pass	language error: ivltests/pr1833754.v:16: [VA-PARSE-EXPECTED] Expected a block name the module's scope does not already declare (IEEE 1364-2005 section 12.7), found `block1`, th...
 pr1841300	vlg	gold	-	excluded:flag-gno-io-range-error	
 pr1845683	vlg	gold	L1	pass	matches the gold file
 pr1851310	vlg	gold	L1	pass	matches the gold file
@@ -952,8 +952,8 @@ pr1903324	vlg	passed	L4	pass	PASSED
 pr1903343	vlg	gold	L3	pass	matches the gold file
 pr1903520	vlg	passed	L1	pass	PASSED
 pr1907192	vlg	passed	L4	pass	PASSED
-pr1909940	vlg	ce	L1	pass	language error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of i...
-pr1909940b	vlg	ce	L1	pass	language error: Invalid expression: `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of i...
+pr1909940	vlg	ce	L1	pass	language error: ivltests/pr1909940.v:4: [VA-SEM-INVALID-EXPRESSION] `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, an...
+pr1909940b	vlg	ce	L1	pass	language error: ivltests/pr1909940b.v:4: [VA-SEM-INVALID-EXPRESSION] `in` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, a...
 pr1912843	vlg	passed	L1	pass	PASSED
 pr1913918a	vlg	passed	L1	pass	PASSED
 pr1913918b	vlg	passed	L1	pass	PASSED
@@ -963,12 +963,12 @@ pr1916261	vlg	passed	L1	pass	PASSED
 pr1921332	vlg	co	L7	pass	compiled
 pr1924845	vlg	passed	L1	pass	PASSED
 pr1925356	vlg	passed	L1	pass	PASSED
-pr1925363a	vlg	ce	L1	pass	language error: negative replication count in a continuous assignment
-pr1925363b	vlg	ce	L1	pass	language error: negative replication count in a procedural assignment
+pr1925363a	vlg	ce	L1	pass	language error: ivltests/pr1925363a.v:8: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replication ...
+pr1925363b	vlg	ce	L1	pass	language error: ivltests/pr1925363b.v:9: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replication ...
 pr1932444	vlg	passed	L1	pass	PASSED
 pr1934744	vlg	passed	L4	pass	PASSED
 pr1936363	vlg	gold	L1	pass	matches the gold file
-pr1938138	vlg	ce	L1	pass	language error: Duplicate symbol: 'a' already defined
+pr1938138	vlg	ce	L1	pass	language error: ivltests/pr1938138.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'a' already defined
 pr1939165	vlg	passed	L1	pass	PASSED
 pr1946411	vlg	passed	L1	pass	PASSED
 pr1948110	vlg	passed	L1	pass	PASSED
@@ -988,8 +988,8 @@ pr1960633	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 pr1963240	vlg	gold	L1	pass	matches the gold file
 pr1963960	vlg	passed	L5	pass	PASSED
 pr1963962	vlg	gold	L5	pass	matches the gold file
-pr1971662a	vlg	ce	L1	pass	language error: unknown replication count in a procedural assignment
-pr1971662b	vlg	ce	L1	pass	language error: unknown replication count in a net initializer
+pr1971662a	vlg	ce	L1	pass	language error: ivltests/pr1971662a.v:7: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replication ...
+pr1971662b	vlg	ce	L1	pass	language error: ivltests/pr1971662b.v:4: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replication ...
 pr1978358	vlg	passed	-	excluded:systemverilog:var	
 pr1978358b	vlg	passed	-	excluded:systemverilog:var	
 pr1978358c	vlg	passed	-	excluded:systemverilog:var	
@@ -997,7 +997,7 @@ pr1978358d	vlg	passed	-	excluded:systemverilog:var
 pr1983762	vlg	passed	L1	pass	PASSED
 pr1985582	vlg	gold	L3	pass	matches the gold file
 pr1988302	vlg	passed	L1	pass	PASSED
-pr1988302b	vlg	ce	L1	pass	language error: Invalid expression: hierarchical reference: `a` is not declared in named block `V` of generate block `U[0]` (IEEE 1364-2005 section 12.5)
+pr1988302b	vlg	ce	L1	pass	language error: ivltests/pr1988302b.v:18: [VA-SEM-INVALID-EXPRESSION] `a` is not declared in named block `V` of generate block `U[0]` (IEEE 1364-2005 section 12.5).
 pr1988310	vlg	passed	L4	pass	PASSED
 pr1990029	vlg	passed	L5	pass	testbench gap: no defines (__ICARUS__); PASSED
 pr1990164	vlg	passed	L1	pass	PASSED
@@ -1018,12 +1018,12 @@ pr2029336	vlg	gold	L5	pass	work/pr2029336.out matches the gold file
 pr2030767	vlg	passed	L1	pass	PASSED
 pr2036953	vlg	passed	L1	pass	PASSED
 pr2038048	vlg	passed	L1	pass	PASSED
-pr2039632	vlg	ce	L1	refused:generate-if-condition	Unsupported generate if condition: an expression this compiler cannot fold to a constant; IEEE 1364-2005 section 12.4 elaborates a generate region from constant...
+pr2039632	vlg	ce	L1	refused:generate-if-condition	ivltests/pr2039632.v:3: [VA-PARSE-UNSUPPORTED-CONSTRUCT] Unsupported generate if condition: an expression this compiler cannot fold to a constant; IEEE 1364-200...
 pr2039694	vlg	gold	L4	racy	passes in source order only; differs from the gold file at line 1 (6 lines against 6)
 pr2043324	vlg	passed	L3	pass	PASSED
 pr2043585	vlg	gold	-	excluded:flag-Wsensitivity-entire-array	
-pr2051694	vlg	ce	L1	pass	language error: Undeclared symbol: 'unknown'
-pr2051975	vlg	ce	L1	refused:mixed-named-and-ordered	Unsupported mixed named and ordered module port connections: reset
+pr2051694	vlg	ce	L1	pass	language error: ivltests/pr2051694.v:3: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'unknown'
+pr2051975	vlg	ce	L1	pass	language error: ivltests/pr2051975.v:5: [VA-PARSE-EXPECTED] Expected all ports connected by name or all by order, found mixed named and ordered module port connections
 pr2053944	vlg	gold	L3	pass	matches the gold file
 pr2076363	vlg	passed	L4	pass	PASSED
 pr2076391	vlg	gold	L1	pass	matches the gold file
@@ -1100,9 +1100,9 @@ pr2355304	vlg	passed	L1	pass	PASSED
 pr2355304b	vlg	passed	L1	pass	PASSED
 pr2358264	vlg	passed	L1	pass	PASSED
 pr2358848	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-pr2395378a	vlg	ce	L6	refused:buf	Unsupported `buf` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
-pr2395378b	vlg	ce	L1	pass	language error: Invalid expression
-pr2395378c	vlg	ce	L6	refused:not	Unsupported `not` gate: 1 terminal(s); IEEE 1364-2005 section 7 requires at least 2
+pr2395378a	vlg	ce	L6	pass	language error: ivltests/pr2395378a.v:2: [VA-PARSE-EXPECTED] Expected at least 2 terminals on a `buf` gate (IEEE 1364-2005 section 7), found 1 terminal(s)
+pr2395378b	vlg	ce	L1	pass	language error: ivltests/pr2395378b.v:2: [VA-PARSE-INVALID-EXPRESSION] Invalid expression
+pr2395378c	vlg	ce	L6	pass	language error: ivltests/pr2395378c.v:2: [VA-PARSE-EXPECTED] Expected at least 2 terminals on a `not` gate (IEEE 1364-2005 section 7), found 1 terminal(s)
 pr2395835	vlg	passed	L3	pass	PASSED
 pr2425055a	vlg	passed	L1	pass	PASSED
 pr2425055b	vlg	passed	L1	pass	PASSED
@@ -1120,13 +1120,13 @@ pr245_std	vlg	gold	L4	pass	matches the gold file
 pr2470181a	vlg	passed	L1	pass	PASSED
 pr2470181b	vlg	passed	-	excluded:systemverilog:bit	
 pr2503208	vlg	passed	L1	pass	PASSED
-pr2528915	vlg	ce	L5	pass	language error: Undeclared symbol: 'out_usb_stream'
+pr2528915	vlg	ce	L5	pass	language error: ivltests/pr2528915.v:9: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'out_usb_stream'
 pr2533175	vlg	passed	L3	pass	PASSED
 pr2579479	vlg	passed	L7	pass	PASSED
 pr2580730	vlg	gold	L1	pass	matches the gold file
 pr2593733	vlg	passed	L1	pass	PASSED
 pr2597278	vlg	passed	L1	pass	PASSED
-pr2597278b	vlg	ce	L1	pass	language error: cannot contribute to `icim`, which is a `wire`; IEEE 1364-2005 section 6.2 lets a procedural assignment write only a variable, so declare it `reg` or drive it w...
+pr2597278b	vlg	ce	L1	pass	language error: ivltests/pr2597278b.v:11: [VA-SEM-INVALID-CONTRIBUTION] cannot contribute to `icim`, which is a `wire`; IEEE 1364-2005 section 6.2 lets a procedural assignment ...
 pr2605006	vlg	passed	L1	pass	PASSED
 pr2673846	vlg	passed	L1	pass	PASSED
 pr2688910	vlg	passed	L4	pass	PASSED
@@ -1146,26 +1146,26 @@ pr2725700c	vlg	passed	L7	pass	PASSED
 pr2728032	vlg	passed	L6	pass	PASSED
 pr2728547	vlg	passed	L5	pass	PASSED
 pr2728812a	vlg	passed	L1	pass	PASSED
-pr2728812b	vlg	ce	L1	pass	language error: Circular dependency in digital module hierarchy at instance 'sum.genblk1.s0.genblk1.s0.genblk1.s1': specialization repeats ancestor 'sum.genblk1.s0.genblk1.s0'
-pr2728812c	vlg	ce	L1	pass	language error: Circular dependency in digital module hierarchy at instance 'sum.s0.s0.s1': specialization repeats ancestor 'sum.s0.s0'
+pr2728812b	vlg	ce	L1	pass	language error: ivltests/pr2728812b.v:47: [VA-SEM-CIRCULAR-DEPENDENCY] Circular dependency in digital module hierarchy at instance 'sum.genblk1.s0.genblk1.s0.genblk1.s1': speci...
+pr2728812c	vlg	ce	L1	pass	language error: ivltests/pr2728812c.v:43: [VA-SEM-CIRCULAR-DEPENDENCY] Circular dependency in digital module hierarchy at instance 'sum.s0.s0.s1': specialization repeats ancest...
 pr273	vlg	passed	L1	pass	PASSED
 pr2745281	vlg	passed	L1	pass	PASSED
 pr2781595	vlg	passed	L6	pass	PASSED
 pr2785294	vlg	gold	L1	pass	matches the gold file
 pr2788686	vlg	passed	L3	pass	PASSED
 pr2790236	vlg	passed	L1	pass	PASSED
-pr2792883	vlg	ce	L4	pass	language error: Invalid expression: hierarchical reference: a parameter declaration cannot reference outside its module (IEEE 1364-2005 section 5.2, VAMS-2023 6.7.1)
+pr2792883	vlg	ce	L4	pass	language error: ivltests/pr2792883.v:2: [VA-SEM-INVALID-EXPRESSION] A parameter declaration cannot reference outside its module (IEEE 1364-2005 section 5.2, VAMS-2023 6.7.1).
 pr2792897	vlg	passed	L5	pass	PASSED
-pr2794144	vlg	ce	L1	pass	language error: Expected a primary as the operand of a unary operator (IEEE 1364-2005 A.8.3); parenthesize the reduction, found '|'
+pr2794144	vlg	ce	L1	pass	language error: ivltests/pr2794144.v:8: [VA-PARSE-EXPECTED] Expected a primary as the operand of a unary operator (IEEE 1364-2005 A.8.3); parenthesize the reduction, found '|'
 pr2800985a	vlg	passed	-	excluded:nonstandard-systf:$fputc	
 pr2801134	vlg	passed	L1	pass	PASSED
 pr2801662	vlg	passed	L6	pass	PASSED
-pr2809288	vlg	ce	L1	refused:genvar	Unsupported generate for: a loop over `i`, which is not declared `genvar`; IEEE 1364-2005 section 12.1.3.2 makes the index of a generate loop a genvar
+pr2809288	vlg	ce	L1	pass	language error: ivltests/pr2809288.v:5: [VA-PARSE-EXPECTED] Expected a declared genvar, found a loop over `i`, which is not declared `genvar`; IEEE 1364-2005 section 12.1.3.2 m...
 pr2815398a	vlg	gold	L3	deviation	IEEE 1364-2005 §19.4: nothing predefines `__ICARUS__`, so the test takes its m<=6 branch and leaves res[7] unwritten; Icarus run without the macro prints the same 16 lines
 pr2815398a_std	vlg	passed	L3	deviation	IEEE 1364-2005 §19.4: nothing predefines `__ICARUS__`, so the test takes its m<=6 branch and leaves res[7] unwritten; Icarus run without the macro prints the same 16 lines
 pr2815398b	vlg	gold	L1	pass	testbench gap: no defines (__ICARUS__); matches the gold file
 pr2818823	vlg	passed	L1	pass	PASSED
-pr2823414	vlg	ce	L1	pass	language error: Undeclared symbol: 'fail_at_line_10'
+pr2823414	vlg	ce	L1	pass	language error: ivltests/pr2823414.v:10: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'fail_at_line_10'
 pr2823711	vlg	passed	L1	pass	PASSED
 pr2824189	vlg	passed	-	excluded:systemverilog:var	
 pr2829776	vlg	passed	L6	pass	PASSED
@@ -1179,10 +1179,10 @@ pr2837451	vlg	passed	L1	pass	PASSED
 pr2842185	vlg	passed	L3	pass	PASSED
 pr2842621	vlg	gold	L5	pass	matches the gold file
 pr2842621_std	vlg	passed	L5	pass	PASSED
-pr2848986	vlg	ce	L3	pass	language error: Invalid expression: `evt` is a named event, which has no value to read; wait for it with `@evt` (IEEE 1364-2005 section 9.7.3)
+pr2848986	vlg	ce	L3	pass	language error: ivltests/pr2848986.v:25: [VA-SEM-INVALID-EXPRESSION] `evt` is a named event, which has no value to read; wait for it with `@evt` (IEEE 1364-2005 section 9.7.3).
 pr2849783	vlg	passed	L4	pass	PASSED
 pr2865563	vlg	passed	L1	pass	PASSED
-pr2877564	vlg	ce	L1	pass	language error: Undeclared symbol: 'ASDF'
+pr2877564	vlg	ce	L1	pass	language error: ivltests/pr2877564.v:2: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'ASDF'
 pr2883958	vlg	passed	L6	pass	PASSED
 pr2885048	vlg	passed	L3	pass	PASSED
 pr2890322	vlg	passed	L3	pass	PASSED
@@ -1241,9 +1241,9 @@ pr3054101e	vlg	gold	L4	pass	matches the gold file
 pr3054101f	vlg	gold	L4	pass	matches the gold file
 pr3054101g	vlg	gold	L1	pass	matches the gold file
 pr3054101h	vlg	gold	L1	pass	matches the gold file
-pr3061015a	vlg	ce	L1	pass	language error: Circular dependency in default of parameter 'PARAMB' references itself
-pr3061015b	vlg	ce	L1	refused:feature	Unsupported feature: default of parameter 'PARAMB' references later parameter 'PARAMA'; Verilog-AMS parameter defaults may reference only previously declared pa...
-pr3061015c	vlg	ce	L1	pass	language error: Circular dependency in default of parameter 'PARAMB' references itself
+pr3061015a	vlg	ce	L1	pass	language error: ivltests/pr3061015a.v:3: [VA-SEM-CIRCULAR-DEPENDENCY] Circular dependency in default of parameter 'PARAMB' references itself
+pr3061015b	vlg	ce	L1	refused:feature	ivltests/pr3061015b.v:3: [VA-SEM-UNSUPPORTED-FEATURE] The default of parameter 'PARAMB' reads parameter 'PARAMA', which is declared later; a default may read on...
+pr3061015c	vlg	ce	L1	pass	language error: ivltests/pr3061015c.v:3: [VA-SEM-CIRCULAR-DEPENDENCY] Circular dependency in default of parameter 'PARAMB' references itself
 pr3064375	vlg	gold	L1	racy	passes in source order only; differs from the gold file at line 1 (25 lines against 25)
 pr3064511	vlg	passed	L1	pass	PASSED
 pr307	vlg	passed	L1	pass	PASSED
@@ -1255,15 +1255,15 @@ pr3098439a	vlg	passed	L5	pass	PASSED
 pr3098439b	vlg	passed	L5	pass	PASSED
 pr3103880	vlg	passed	L5	pass	PASSED
 pr3104254	vlg	passed	L1	pass	PASSED
-pr3112073a	vlg	ce	L1	pass	language error: Expected ';', found 'a'
+pr3112073a	vlg	ce	L1	pass	language error: ivltests/pr3112073a.v:2: [VA-PARSE-EXPECTED] Expected ';', found 'a'
 pr312	vlg	passed	L1	pass	PASSED
 pr3149494	vlg	gold	L1	pass	matches the gold file
-pr3190941	vlg	ce	L1	refused:feature	Unsupported feature: port `x` of instance `foo` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and this compiler connects a port to a...
+pr3190941	vlg	ce	L1	refused:feature	ivltests/pr3190941.v:9: [VA-SEM-UNSUPPORTED-FEATURE] Port `x` of instance `foo` is connected to an expression; IEEE 1364-2005 section 12.3.9 permits one, and th...
 pr3190948	vlg	passed	L1	pass	PASSED
 pr3194155	vlg	gold	L7	pass	matches the gold file
 pr3197861	vlg	passed	-	excluded:systemverilog:var	
 pr3197917	vlg	passed	L4	pass	PASSED
-pr3270320	vlg	ce	L3	pass	language error: Undeclared symbol: 'missing'
+pr3270320	vlg	ce	L3	pass	language error: ivltests/pr3270320.v:15: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'missing'
 pr3284821	vlg	passed	L5	pass	PASSED
 pr3292735	vlg	passed	L1	pass	PASSED
 pr3296466a	vlg	passed	L7	pass	PASSED
@@ -1289,7 +1289,7 @@ pr3527022	vlg	passed	L1	pass	PASSED
 pr3527694	vlg	gold	L5	racy	passes in source order only; differs from the gold file at line 1 (9 lines against 9)
 pr3534422	vlg	passed	L1	pass	PASSED
 pr3539372	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
-pr3549328	vlg	ce	L4	pass	language error: Invalid expression: the width of an indexed part-select of `vector` must be a positive constant expression; IEEE 1364-2005 section 5.2.1
+pr3549328	vlg	ce	L4	pass	language error: ivltests/pr3549328.v:13: [VA-SEM-INVALID-EXPRESSION] The width of an indexed part-select of `vector` must be a positive constant expression; IEEE 1364-2005 sect...
 pr355	vlg	passed	L3	pass	PASSED
 pr3557493	vlg	passed	L4	pass	PASSED
 pr3561350	vlg	passed	L1	pass	PASSED
@@ -1301,10 +1301,10 @@ pr3592746	vlg	passed	L3	pass	PASSED
 pr377	vlg	gold	L1	pass	matches the gold file
 pr434	vlg	gold	L1	pass	matches the gold file
 pr445	vlg	passed	L1	pass	PASSED
-pr478	vlg	passed	L1	fail	compile error: line 5:13: legacy `protect directives are unsupported. Provide plain-text source without protection markers.
+pr478	vlg	passed	L1	fail	compile error: ivltests/pr478.v:5:13: legacy `protect directives are unsupported. Provide plain-text source without protection markers.
 pr487	vlg	gold	L1	pass	matches the gold file
 pr492	vlg	gold	L1	pass	matches the gold file
-pr498b	vlg	ce	L4	pass	language error: Invalid expression: `defparam foo`: module `main` declares no parameter `foo`
+pr498b	vlg	ce	L4	pass	language error: ivltests/pr498b.v:23: [VA-SEM-INVALID-EXPRESSION] `defparam foo`: module `main` declares no parameter `foo`.
 pr508	vlg	passed	L3	pass	PASSED
 pr509	vlg	passed	L1	pass	PASSED
 pr509b	vlg	passed	L7	pass	PASSED
@@ -1435,7 +1435,7 @@ readmemh1a	vlg	passed	L5	pass	PASSED
 readmemh2	vlg	passed	L5	pass	PASSED
 readmemh3	vlg	passed	L5	pass	PASSED
 readmemh4	vlg	passed	L5	pass	PASSED
-readmemh5	vlg	ce	L5	refused:feature	Unsupported feature: slice of unpacked array `array` requires whole-array value lowering
+readmemh5	vlg	ce	L5	refused:feature	ivltests/readmemh5.v:35: [VA-SEM-UNSUPPORTED-FEATURE] A slice of the unpacked array `array` cannot be used as a value yet; read the elements one at a time.
 real	vlg	passed	L3	pass	PASSED
 real10	vlg	passed	L1	pass	PASSED
 real11	vlg	passed	L6	pass	PASSED
@@ -1448,21 +1448,21 @@ real9	vlg	passed	L1	pass	PASSED
 real_array_multi_dim	vlg	passed	L1	pass	PASSED
 real_array_store_after_cmp	vlg	passed	L1	pass	PASSED
 real_assign_deassign	vlg	passed	L4	pass	PASSED
-real_concat_invalid2	vlg	ce	L1	pass	language error: Invalid expression: the real value `rpar2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.1 gives no real operand to a concatenation or a replicat...
+real_concat_invalid2	vlg	ce	L1	pass	language error: ivltests/real_concat_invalid2.v:4: [VA-SEM-INVALID-EXPRESSION] The real value `rpar2` is an operand of a concatenation; IEEE 1364-2005 section 5.1.1 gives no re...
 real_delay	vlg	gold	-	excluded:sdf-annotate	
 real_events	vlg	gold	L3	pass	matches the gold file
 real_force_rel	vlg	passed	L4	pass	PASSED
-real_invalid_ops	vlg	ce	L1	pass	language error: Expected ';', found '~'
+real_invalid_ops	vlg	ce	L1	pass	language error: ivltests/real_invalid_ops.v:64: [VA-SEM-INVALID-EXPRESSION] The real value `var1` is an operand of a concatenation; IEEE 1364-2005 section 5.1.1 gives no real o...
 real_logical	vlg	passed	L1	pass	PASSED
 real_reg_force_rel	vlg	passed	L4	pass	PASSED
 recursive_func1	vlg	gold	L3	pass	matches the gold file
 recursive_func_const1	vlg	gold	L3	pass	matches the gold file
 recursive_task	vlg	gold	L3	pass	matches the gold file
-redef_net_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already defined
-redef_reg_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already defined
+redef_net_error	vlg	ce	L1	pass	language error: ivltests/redef_net_error.v:3: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'value' already defined
+redef_reg_error	vlg	ce	L1	pass	language error: ivltests/redef_reg_error.v:3: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'value' already defined
 repeat2	vlg	passed	L1	pass	PASSED
 repeat_expr_probe	vlg	passed	L1	pass	PASSED
-repl_zero_wid_fail	vlg	ce	L1	pass	language error: zero replication cannot stand alone on the right-hand side
+repl_zero_wid_fail	vlg	ce	L1	pass	language error: ivltests/repl_zero_wid_fail.v:5: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant repl...
 repl_zero_wid_pass	vlg	passed	L1	pass	PASSED
 resetall	vlg	gold	-	excluded:flag-Wtimescale	
 resetall2	vlg	gold	-	excluded:flag-Wtimescale	
@@ -1607,36 +1607,36 @@ task_inpad	vlg	passed	L3	pass	PASSED
 task_iotypes	vlg	passed	L3	pass	PASSED
 task_iotypes2	vlg	passed	L3	pass	PASSED
 task_mem	vlg	passed	L3	pass	PASSED
-task_nonansi_fail1	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail10	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail11	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail2	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail3	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail4	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail5	vlg	ce	L3	pass	language error: Invalid expression: `t` takes 1 argument and is given 0
-task_nonansi_fail6	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail7	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_fail8	vlg	ce	L3	pass	language error: Invalid expression: `t` takes 1 argument and is given 0
-task_nonansi_fail9	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_fail1	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail1.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail10	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail10.v:10: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail11	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail11.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail2	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail2.v:9: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail3	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail3.v:9: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail4	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail4.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail5	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail5.v:13: [VA-SEM-INVALID-EXPRESSION] `t` takes 1 argument and is given 0.
+task_nonansi_fail6	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail6.v:9: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail7	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail7.v:8: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
+task_nonansi_fail8	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail8.v:12: [VA-SEM-INVALID-EXPRESSION] `t` takes 1 argument and is given 0.
+task_nonansi_fail9	vlg	ce	L3	pass	language error: ivltests/task_nonansi_fail9.v:7: [VA-SEM-DUPLICATE-SYMBOL] Duplicate symbol: 'x' already defined
 task_nonansi_integer1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_integer2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_integer_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_integer_fail	vlg	ce	L3	pass	language error: ivltests/task_nonansi_integer_fail.v:10: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
 task_nonansi_real1	vlg	passed	L3	pass	PASSED
 task_nonansi_real2	vlg	passed	L3	pass	PASSED
-task_nonansi_real_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_real_fail	vlg	ce	L3	pass	language error: ivltests/task_nonansi_real_fail.v:8: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
 task_nonansi_time1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_time2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_time_fail	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_time_fail	vlg	ce	L3	pass	language error: ivltests/task_nonansi_time_fail.v:9: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
 task_nonansi_vec1	vlg	passed	-	excluded:systemverilog-systf:$bits	
 task_nonansi_vec2	vlg	passed	-	excluded:systemverilog-systf:$bits	
-task_nonansi_vec_fail1	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_vec_fail2	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
-task_nonansi_vec_fail3	vlg	ce	L3	pass	language error: Duplicate symbol: 'x' already defined
+task_nonansi_vec_fail1	vlg	ce	L3	pass	language error: ivltests/task_nonansi_vec_fail1.v:9: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
+task_nonansi_vec_fail2	vlg	ce	L3	pass	language error: ivltests/task_nonansi_vec_fail2.v:9: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
+task_nonansi_vec_fail3	vlg	ce	L3	pass	language error: ivltests/task_nonansi_vec_fail3.v:9: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
 task_noop	vlg	passed	L3	pass	PASSED
 task_noop2	vlg	co	L3	pass	compiled
 task_omemw2	vlg	passed	L3	pass	PASSED
 task_omemw3	vlg	co	L3	pass	compiled
-task_port_range_mismatch	vlg	ce	L3	pass	language error: Expected 'endtask', found '$display'
+task_port_range_mismatch	vlg	ce	L3	pass	language error: ivltests/task_port_range_mismatch.v:8: [VA-PARSE-DUPLICATE-DECLARATION] Duplicate non-ANSI routine port (incompatible packed dimensions) declaration: 'x'
 task_port_size	vlg	passed	L3	pass	PASSED
 task_scope	vlg	passed	L4	pass	PASSED
 tern1	vlg	passed	L1	pass	PASSED
@@ -1671,7 +1671,7 @@ timeform1	vlg	gold	L1	pass	matches the gold file
 timeform2	vlg	gold	L3	pass	matches the gold file
 timescale1	vlg	passed	L1	pass	PASSED
 timescale2	vlg	passed	L1	pass	PASSED
-timescale3	vlg	ce	L1	pass	language error: line 3: time units and precision must be powers of ten from 1 fs to 100 s, with precision no coarser than the time unit
+timescale3	vlg	ce	L1	pass	language error: ivltests/timescale3.v:3:1: time units and precision must be powers of ten from 1 fs to 100 s, with precision no coarser than the time unit
 tran	vlg	gold	L7	pass	matches the gold file
 tran-keeper	vlg	passed	L7	pass	PASSED
 tranif0	vlg	gold	L7	pass	matches the gold file
@@ -1687,7 +1687,7 @@ types1	vlg	passed	L1	pass	PASSED
 udp_bufg	vlg	passed	L7	pass	PASSED
 udp_bufg2	vlg	passed	L7	pass	PASSED
 udp_bx	vlg	gold	L7	pass	matches the gold file
-udp_delay_fail	vlg	ce	L7	refused:instance-of-primitive	Unsupported instance `q1` of primitive `mux2`: a named delay, or more than a rise and a fall delay, on a primitive instance (IEEE 1364-2005 section 8.6)
+udp_delay_fail	vlg	ce	L7	pass	language error: ivltests/udp_delay_fail.v:6: [VA-PARSE-EXPECTED] Expected at most a rise and a fall delay on instance `q1` of primitive `mux2` (IEEE 1364-2005 section 8.6), fou...
 udp_dff	vlg	passed	L7	pass	PASSED
 udp_dff_std	vlg	passed	L7	pass	PASSED
 udp_eval_arg	vlg	passed	L7	pass	PASSED
@@ -1715,25 +1715,25 @@ unary_xnor1	vlg	passed	L1	pass	PASSED
 unary_xnor2	vlg	passed	L1	pass	PASSED
 unary_xor	vlg	passed	L1	pass	PASSED
 uncon_drive	vlg	passed	L4	pass	PASSED
-undef	vlg	gold	L1	fail	compile error: line 23:8: undefined macro `a (did you mean `b?)
+undef	vlg	gold	L1	fail	compile error: ivltests/undef.v:23:8: undefined macro `a (did you mean `b?)
 undef_lval_select	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undef_lval_select2	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undef_lval_select3a	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-undef_lval_select3b	vlg	ce	L4	pass	language error: Invalid expression: the bit select of `vec` must be a constant in a procedural `assign` target
-undef_lval_select3c	vlg	ce	L4	pass	language error: Invalid expression: the base index or width of `vec` must be a constant in a procedural `assign` target
+undef_lval_select3b	vlg	ce	L4	pass	language error: ivltests/undef_lval_select3b.v:7: [VA-SEM-INVALID-EXPRESSION] The bit select of `vec` must be a constant in a procedural `assign` target.
+undef_lval_select3c	vlg	ce	L4	pass	language error: ivltests/undef_lval_select3c.v:7: [VA-SEM-INVALID-EXPRESSION] The base index or width of `vec` must be a constant in a procedural `assign` target.
 undef_lval_select4a	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
-undef_lval_select4b	vlg	ce	L4	pass	language error: Invalid expression: the bit select of `vec` must be a constant in a procedural `force` target
-undef_lval_select4c	vlg	ce	L4	pass	language error: Invalid expression: the base index or width of `vec` must be a constant in a procedural `force` target
+undef_lval_select4b	vlg	ce	L4	pass	language error: ivltests/undef_lval_select4b.v:7: [VA-SEM-INVALID-EXPRESSION] The bit select of `vec` must be a constant in a procedural `force` target.
+undef_lval_select4c	vlg	ce	L4	pass	language error: ivltests/undef_lval_select4c.v:7: [VA-SEM-INVALID-EXPRESSION] The base index or width of `vec` must be a constant in a procedural `force` target.
 undef_lval_select5	vlg	passed	L4	pass	testbench gap: no defines (__ICARUS__); PASSED
 undefined_shift	vlg	passed	L1	pass	PASSED
-unnamed_block_var_decl	vlg	ce	L1	pass	language error: Expected a statement: an unnamed `begin` block declares nothing (IEEE 1364-2005 section 9.8.1), found 'integer'
-unnamed_fork_var_decl	vlg	ce	L3	pass	language error: Expected a statement: an unnamed `fork` block declares nothing (IEEE 1364-2005 section 9.8.2), found 'integer'
+unnamed_block_var_decl	vlg	ce	L1	pass	language error: ivltests/unnamed_block_var_decl.v:8: [VA-PARSE-EXPECTED] Expected a statement: an unnamed `begin` block declares nothing (IEEE 1364-2005 section 9.8.1), found '...
+unnamed_fork_var_decl	vlg	ce	L3	pass	language error: ivltests/unnamed_fork_var_decl.v:7: [VA-PARSE-EXPECTED] Expected a statement: an unnamed `fork` block declares nothing (IEEE 1364-2005 section 9.8.2), found 'in...
 urand_r	vlg	gold	-	excluded:systemverilog:var	
 urand_r2	vlg	gold	-	excluded:systemverilog:var	
 urand_r3	vlg	gold	-	excluded:systemverilog:var	
 uwire	vlg	passed	L1	pass	PASSED
 uwire2	vlg	passed	L1	pass	PASSED
-uwire_fail	vlg	ce	L1	pass	language error: `two` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
+uwire_fail	vlg	ce	L1	pass	language error: ivltests/uwire_fail.v:5: [VA-SEM-INVALID-CONTRIBUTION] `two` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver o...
 vardly	vlg	passed	L1	pass	PASSED
 varlsfht	vlg	passed	L1	pass	PASSED
 varlsfht1	vlg	passed	L1	pass	PASSED
@@ -1741,7 +1741,7 @@ varlsfht2	vlg	passed	L3	pass	PASSED
 varrshft	vlg	passed	L1	pass	PASSED
 varrshft1	vlg	passed	L1	pass	PASSED
 varrshft2	vlg	passed	L3	pass	PASSED
-vcd-dup	vlg	gold	L5	deviation	IEEE 1364-2005 §18.2: the dump has the gold's scopes, variables, shared identifier codes and every value change, laid out where the clause leaves the order to the tool: Icarus lists `c2` before `c1` in each scope in its link order, so the codes after them and the lines of each value block, written by code, follow; it orders a time step by its callbacks; and the design, with no `timescale`, has Icarus's 1 s unit where RSpice's is 1 ns
+vcd-dup	vlg	gold	L5	pass	work/vcd-dup.vcd matches the gold file
 vector	vlg	gold	L1	pass	matches the gold file
 verify_two_var_delays	vlg	passed	L6	pass	PASSED
 vvp_scalar_value	vlg	passed	L7	pass	PASSED
@@ -1770,7 +1770,7 @@ xnor_test	vlg	passed	L1	pass	PASSED
 z1	vlg	passed	L1	pass	PASSED
 z2	vlg	passed	L1	pass	PASSED
 zero_repl	vlg	passed	L1	pass	PASSED
-zero_repl_fail	vlg	ce	L1	pass	language error: a nested replicated concatenation cannot have zero total width
+zero_repl_fail	vlg	ce	L1	pass	language error: ivltests/zero_repl_fail.v:7: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replicat...
 basicexpr	synth	passed	L1	pass	PASSED
 basicexpr2	synth	passed	L1	pass	PASSED
 basicexpr3	synth	passed	L1	pass	PASSED
@@ -1862,7 +1862,7 @@ br_gh1097	vvp	passed	-	excluded:flag-g2009
 br_gh1099a	vvp	passed	L1	pass	PASSED
 br_gh1099b	vvp	passed	L1	pass	PASSED
 br_gh1099c	vvp	passed	L1	pass	PASSED
-br_gh1104	vvp	ce	L1	pass	language error: line 1: Include file not found: non-existant.v
+br_gh1104	vvp	ce	L1	pass	language error: ivltests/br_gh1104_src2.v:1:1: Include file not found: non-existant.v
 br_gh1122	vvp	passed	L7	pass	PASSED
 br_gh1143a	vvp	passed	-	excluded:flag-g2012	
 br_gh1143b	vvp	passed	-	excluded:flag-g2012	
@@ -1894,7 +1894,7 @@ br_gh383d	vvp	gold	-	excluded:flag-g2012
 br_gh440	vvp	ce	-	excluded:flag-g2009	
 br_gh483a	vvp	passed	-	excluded:systemverilog-systf:$bits	
 br_gh483b	vvp	passed	-	excluded:systemverilog-systf:$bits	
-br_gh552	vvp	ce	L1	pass	language error: Expected ';', found '~'
+br_gh552	vvp	ce	L1	pass	language error: ivltests/br_gh552.v:8: [VA-PARSE-EXPECTED] Expected a standard binary operator, found binary NAND (requires Icarus extensions)
 br_gh687	vvp	gold	-	excluded:flag-g2009	
 br_gh703	vvp	passed	-	excluded:flag-g2009	
 br_gh710a	vvp	gold	-	excluded:flag-g2009	
@@ -1913,7 +1913,7 @@ cast_real_invalid1	vvp	ce	-	excluded:flag-g2005-sv
 cast_real_invalid2	vvp	ce	-	excluded:flag-g2005-sv	
 cast_real_invalid3	vvp	ce	-	excluded:flag-g2005-sv	
 cast_real_invalid4	vvp	ce	-	excluded:flag-g2005-sv	
-comment1	vvp	ce	L1	deviation	IEEE 1364-2005 §3.3: a block comment ends at the first `*/`, so a `/*` inside one is comment text and the program is legal; Icarus refuses it as a possible nested comment
+comment1	vvp	ce	L1	pass	language error: ivltests/comment1.v:2:1: Possible nested comment in Icarus mode
 constfunc16	vvp	passed	-	excluded:flag-g2009	
 constfunc17	vvp	passed	-	excluded:flag-g2009	
 constfunc18	vvp	passed	-	excluded:flag-g2009	
@@ -1923,14 +1923,14 @@ constfunc4_ams	vvp	passed	-	excluded:flag-gverilog-ams
 constfunc6_ams	vvp	passed	-	excluded:nonstandard-systf:$abs	
 constfunccall1	vvp	passed	L3	pass	PASSED
 constfunccall2	vvp	passed	-	excluded:flag-g2009	
-constfunccall3	vvp	ce	L4	pass	language error: Invalid expression: hierarchical reference: constant function `f2` contains a hierarchical reference (IEEE 1364-2005 section 10.4.5)
-decl_before_use1	vvp	ce	L1	pass	language error: Invalid expression: `v` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
-decl_before_use2	vvp	ce	L1	pass	language error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
-decl_before_use3	vvp	ce	L3	pass	language error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
-decl_before_use4	vvp	ce	L3	pass	language error: Invalid expression: the named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets implicitly)
-decl_before_use5	vvp	ce	L1	pass	language error: Invalid expression: `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a net, and only where no declaration of it...
+constfunccall3	vvp	ce	L4	pass	language error: ivltests/constfunccall3.v:21: [VA-SEM-INVALID-EXPRESSION] Constant function `f2` contains a hierarchical reference (IEEE 1364-2005 section 10.4.5).
+decl_before_use1	vvp	ce	L1	pass	language error: ivltests/decl_before_use1.v:4: [VA-SEM-INVALID-EXPRESSION] `v` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a n...
+decl_before_use2	vvp	ce	L1	pass	language error: ivltests/decl_before_use2.v:6: [VA-SEM-INVALID-EXPRESSION] `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a n...
+decl_before_use3	vvp	ce	L3	pass	language error: ivltests/decl_before_use3.v:4: [VA-SEM-INVALID-EXPRESSION] The named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets imp...
+decl_before_use4	vvp	ce	L3	pass	language error: ivltests/decl_before_use4.v:4: [VA-SEM-INVALID-EXPRESSION] The named event `e` is used before its declaration (IEEE 1364-2005 section 4.5 declares only nets imp...
+decl_before_use5	vvp	ce	L1	pass	language error: ivltests/decl_before_use5.v:4: [VA-SEM-INVALID-EXPRESSION] `w` is used before its declaration; IEEE 1364-2005 section 4.5 declares a name implicitly only as a n...
 decl_before_use6	vvp	passed	L3	pass	PASSED
-delayed_sfunc	vvp	gold	L6	pass	matches the gold file
+delayed_sfunc	vvp	gold	L6	deviation	When 10 becomes 20 input bit 0 stays low. The parallel output changes at 5 and the distributed output at 6 (1364 §§14.2.5, 14.3.3).
 dffsynth	vvp	passed	L1	pass	PASSED
 dffsynth-S	vvp	-	-	excluded:type-NI	
 dffsynth10	vvp	passed	-	excluded:flag-S	
@@ -1955,7 +1955,7 @@ fmonitor2	vvp	gold	L5	pass	matches the gold file
 fread-error	vvp	-	-	excluded:type-EF	
 line_directive	vvp	gold	-	excluded:flag-g2009	
 localparam_type	vvp	gold	L3	pass	matches the gold file
-macro_str_esc	vvp	gold	L4	fail	compile error: line 8:46: double-backtick stringification outside a macro definition is unsupported. Use a quoted string or macro quotes in a `define body.
+macro_str_esc	vvp	gold	L4	fail	compile error: ivltests/macro_str_esc.v:8:46: double-backtick stringification outside a macro definition is unsupported. Use a quoted string or macro quotes in a `define body.
 memsynth1	vvp	-	-	excluded:type-NI	
 memsynth2	vvp	passed	L1	pass	PASSED
 memsynth2-synth	vvp	-	-	excluded:type-NI	
@@ -1974,34 +1974,34 @@ memsynth9-synth	vvp	-	-	excluded:type-NI
 mix_reset	vvp	passed	L1	pass	PASSED
 mix_reset-synth	vvp	-	-	excluded:type-NI	
 module_ordered_list1	vvp	passed	-	excluded:flag-g2005-sv	
-module_ordered_list2	vvp	ce	L1	pass	language error: Function 'i_M' expects at most 2 port connections argument(s), got 3
+module_ordered_list2	vvp	ce	L1	pass	language error: ivltests/module_ordered_list2.v:18: [VA-SEM-ARGUMENT-COUNT] Function 'i_M' expects at most 2 port connections argument(s), got 3
 module_port_array1	vvp	passed	-	excluded:flag-g2009	
 module_port_array_init1	vvp	passed	-	excluded:flag-g2005-sv	
 monitor4	vvp	gold	L1	pass	matches the gold file
 non-polymorphic-abs	vvp	passed	-	excluded:nonstandard-systf:$abs	
 param-width	vvp	gold	L4	deviation	IEEE 1364-2005 §5.4.1 and §12.2: a parameter with no type or range takes the width of its final value, so `a + b` of 3-bit values is 3 bits and `c + d` after `defparam c = 2'd2; defparam d = 2'd3;` is 2 bits; Icarus's default gold widens without loss, its strict gold (param-width_std) is this output
-param_test3	vvp	gold	L1	fail	compile error: Invalid expression: instance 'am' of 'm' accepts at most 0 parameter overrides, got 3
+param_test3	vvp	gold	L1	fail	compile error: ivltests/param_test3.v:25: [VA-SEM-INVALID-EXPRESSION] Instance 'am' of 'm' accepts at most 0 parameter overrides, got 3.
 parameter_type	vvp	gold	L3	pass	matches the gold file
-partsel_invalid_idx1	vvp	ce	L1	pass	language error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx2	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx3	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx4	vvp	ce	L1	pass	language error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx5	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
-partsel_invalid_idx6	vvp	ce	L4	pass	language error: Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx1	vvp	ce	L1	pass	language error: ivltests/partsel_invalid_idx1.v:8: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx2	vvp	ce	L4	pass	language error: ivltests/partsel_invalid_idx2.v:8: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx3	vvp	ce	L4	pass	language error: ivltests/partsel_invalid_idx3.v:8: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx4	vvp	ce	L1	pass	language error: ivltests/partsel_invalid_idx4.v:9: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx5	vvp	ce	L4	pass	language error: ivltests/partsel_invalid_idx5.v:9: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
+partsel_invalid_idx6	vvp	ce	L4	pass	language error: ivltests/partsel_invalid_idx6.v:9: [VA-SEM-UNDECLARED-SYMBOL] Undeclared symbol: 'does_not_exist'
 partsel_outside_const	vvp	passed	L4	pass	PASSED
 partsel_outside_expr	vvp	passed	L4	pass	PASSED
-partsel_reversed_idx1	vvp	ce	L1	pass	language error: cannot contribute to `x`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `always` process
-partsel_reversed_idx2	vvp	ce	L1	pass	language error: Expected a part select of 'x' in the declared direction [1:0], found [0:1]
-partsel_reversed_idx3	vvp	ce	L1	pass	language error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left index of a part se...
-partsel_reversed_idx4	vvp	ce	L1	pass	language error: Expected a part select of 'x' in the declared direction [1:0], found [0:1]
-partsel_reversed_idx5	vvp	ce	L1	pass	language error: Invalid expression: part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 section 5.2.1 makes the left index of a part se...
-partsel_reversed_idx6	vvp	ce	L1	pass	language error: Expected a part select of 'x' in the declared direction [1:0], found [0:1]
+partsel_reversed_idx1	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx1.v:8: [VA-SEM-INVALID-CONTRIBUTION] cannot contribute to `x`, which is a `reg`; a continuous `assign` drives a net, so declare it ...
+partsel_reversed_idx2	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx2.v:8: [VA-PARSE-EXPECTED] Expected a part select of 'x' in the declared direction [1:0], found [0:1]
+partsel_reversed_idx3	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx3.v:9: [VA-SEM-INVALID-EXPRESSION] Part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 sec...
+partsel_reversed_idx4	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx4.v:9: [VA-PARSE-EXPECTED] Expected a part select of 'x' in the declared direction [1:0], found [0:1]
+partsel_reversed_idx5	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx5.v:9: [VA-SEM-INVALID-EXPRESSION] Part select `x[0:1]` runs against the direction `x` was declared in, `[1:0]`; IEEE 1364-2005 sec...
+partsel_reversed_idx6	vvp	ce	L1	pass	language error: ivltests/partsel_reversed_idx6.v:10: [VA-PARSE-EXPECTED] Expected a part select of 'x' in the declared direction [1:0], found [0:1]
 pr1388974	vvp	passed	L1	pass	PASSED
 pr1701890	vvp	gold	L3	pass	matches the gold file
 pr1864110a	vvp	gold	L1	pass	matches the gold file
 pr1864110b	vvp	gold	L1	pass	matches the gold file
 pr1864115	vvp	gold	L1	racy	passes in source order only; run-time error: process assign#2 (continuous assign, pr1864115.v:15) could not run: value 0 reached `$bitstoreal` with an `x` or `z` bit; the conversion is defined over an IEEE...
-pr1916261a	vvp	ce	L1	pass	language error: zero replication cannot stand alone in a conditional arm
+pr1916261a	vvp	ce	L1	pass	language error: ivltests/pr1916261a.v:6: [VA-SEM-INVALID-EXPRESSION] A concatenation requires integral operands, a positive bounded width and non-negative constant replication ...
 pr2509349a	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2509349b	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2800985b	vvp	-	-	excluded:type-EF	
@@ -2103,10 +2103,10 @@ task_return_fail1	vvp	ce	-	excluded:flag-g2005-sv
 task_return_fail2	vvp	ce	-	excluded:flag-g2005-sv	
 test_va_math	vvp	gold	-	excluded:flag-mva_math	
 test_vams_math	vvp	gold	-	excluded:flag-gverilog-ams	
-timing_check_delayed_signals	vvp	passed	L6	fail	compile error: Invalid expression: `$setuphold` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`notifier ::= varia...
-timing_check_syntax	vvp	passed	L6	fail	compile error: Invalid expression: `$setup` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a notifier a variable (`notifier ::= variable_...
-uwire_fail2	vvp	ce	L1	pass	language error: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
-uwire_fail3	vvp	ce	L1	pass	language error: `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of each bit, so declare it `wire` to resolve several
+timing_check_delayed_signals	vvp	passed	L6	fail	compile error: ivltests/timing_check_delayed_signals.v:13: [VA-SEM-INVALID-EXPRESSION] `$setuphold` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7....
+timing_check_syntax	vvp	passed	L6	fail	compile error: ivltests/timing_check_syntax.v:14: [VA-SEM-INVALID-EXPRESSION] `$setup` notifier `notifier` is not a variable of module `test`; IEEE 1364-2005 A.7.5.2 makes a n...
+uwire_fail2	vvp	ce	L1	pass	language error: ivltests/uwire_fail2.v:8: [VA-SEM-INVALID-CONTRIBUTION] `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of...
+uwire_fail3	vvp	ce	L1	pass	language error: ivltests/uwire_fail3.v:9: [VA-SEM-INVALID-CONTRIBUTION] `w` is a `uwire` with more than one driver; IEEE 1364-2005 section 4.6.2 permits a `uwire` one driver of...
 va_math	vvp	passed	-	excluded:nonstandard-systf:$abs	
 value_range1	vvp	passed	-	excluded:flag-gverilog-ams	
 value_range2	vvp	passed	-	excluded:flag-gverilog-ams	
