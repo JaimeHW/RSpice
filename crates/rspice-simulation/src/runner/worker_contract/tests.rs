@@ -354,7 +354,7 @@ fn a_transient_sends_its_time_axis_once_and_every_waveform_reads_it_back() {
         waveforms: (0..waveforms)
             .map(|index| WorkerWaveform {
                 name: format!("V(n{index})"),
-                x_values: time.clone(),
+                x_values: time.clone().into(),
                 y_values: vec![index as f64; 3],
                 y_unit: "V".to_string(),
                 is_complex: false,
@@ -431,7 +431,7 @@ fn a_worker_answer_carries_the_code_that_ran_its_request() {
         time: time.clone(),
         waveforms: vec![WorkerWaveform {
             name: "V(out)".to_string(),
-            x_values: time.clone(),
+            x_values: time.clone().into(),
             y_values: vec![0.5, 0.25],
             y_unit: "V".to_string(),
             is_complex: false,
@@ -485,7 +485,7 @@ fn waveforms_on_their_own_axes_each_send_one_and_share_it() {
     let waveform = |name: &str, x: Vec<f64>| WorkerWaveform {
         name: name.to_string(),
         y_values: vec![1.0; x.len()],
-        x_values: x,
+        x_values: x.into(),
         y_unit: "V".to_string(),
         is_complex: false,
         y_imag: None,
@@ -512,9 +512,23 @@ fn waveforms_on_their_own_axes_each_send_one_and_share_it() {
     assert_ne!(x(4), x(0));
     // Three x series and five y series.
     assert_eq!(buffers.len(), 8);
-    let decoded = transport::worker_waveforms_from_transport(sent, &buffers).expect("decodes");
+    let decoded =
+        transport::worker_waveforms_from_transport(sent, &mut TransferBuffers::from(buffers))
+            .expect("decodes");
     assert_eq!(decoded[3].x_values, sweep(4, 1.0));
-    assert_eq!(decoded[4].x_values[0].to_bits(), (-0.0f64).to_bits());
+    assert_eq!(
+        decoded[4].x_values.in_memory().unwrap()[0].to_bits(),
+        (-0.0f64).to_bits()
+    );
+    // The page holds one axis for the waveforms that share it.
+    assert!(rspice_results::waveform::WaveformValues::ptr_eq(
+        &decoded[0].x_values,
+        &decoded[3].x_values
+    ));
+    assert!(!rspice_results::waveform::WaveformValues::ptr_eq(
+        &decoded[0].x_values,
+        &decoded[4].x_values
+    ));
 }
 
 #[test]
@@ -781,7 +795,7 @@ fn worker_transport_carries_pss_device_values_over_the_period() {
     let decoded: WorkerPssOperatingPointTransport =
         serde_json::from_value(encoded).expect("transport parses");
     let restored = decoded
-        .into_operating_point(&buffers)
+        .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
         .expect("the retained point round-trips");
 
     assert_eq!(restored.analysis().result.device_traces, traces);
@@ -1737,7 +1751,7 @@ fn transient_worker_result_round_trips_through_json() {
         time: vec![0.0, 1e-9],
         waveforms: vec![WorkerWaveform {
             name: "V(out)".to_string(),
-            x_values: vec![0.0, 1e-9],
+            x_values: vec![0.0, 1e-9].into(),
             y_values: vec![0.0, 1.0],
             y_unit: "V".to_string(),
             is_complex: false,
@@ -2194,7 +2208,7 @@ fn worker_transport_extracts_transient_waveform_buffers() {
             time: vec![0.0, 1.0],
             waveforms: vec![WorkerWaveform {
                 name: "V(out)".to_string(),
-                x_values: vec![0.0, 1.0],
+                x_values: vec![0.0, 1.0].into(),
                 y_values: vec![0.2, 0.4],
                 y_unit: "V".to_string(),
                 is_complex: false,
@@ -2285,7 +2299,7 @@ fn worker_transport_round_trips_ac_and_noise_buffers() {
             frequencies: vec![1.0, 10.0, 100.0],
             waveforms: vec![WorkerWaveform {
                 name: "V(out)".to_string(),
-                x_values: vec![1.0, 10.0, 100.0],
+                x_values: vec![1.0, 10.0, 100.0].into(),
                 y_values: vec![0.5, 0.25, 0.125],
                 y_unit: String::new(),
                 is_complex: true,
@@ -2547,7 +2561,7 @@ fn worker_transport_round_trips_hb_display_and_retained_state() {
             frequencies: vec![0.0, 1.0, 2.0, 3.0, 4.0],
             waveforms: vec![WorkerWaveform {
                 name: "V(out)".to_owned(),
-                x_values: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+                x_values: vec![0.0, 1.0, 2.0, 3.0, 4.0].into(),
                 y_values: vec![0.1, 0.4, 0.1, 0.02, 0.01],
                 y_unit: String::new(),
                 is_complex: true,
@@ -2596,7 +2610,7 @@ fn worker_transport_preserves_authenticated_hb_identity_and_rejects_identity_tam
         WorkerHbOperatingPointTransport::from_operating_point(produced.clone(), &mut buffers);
     let restored = transport
         .clone()
-        .into_operating_point(&buffers)
+        .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
         .expect("authenticated worker state round-trips");
     assert_eq!(restored, produced);
     assert_eq!(restored.producer_identity(), produced.producer_identity());
@@ -2607,7 +2621,7 @@ fn worker_transport_preserves_authenticated_hb_identity_and_rejects_identity_tam
     let tampered: WorkerHbOperatingPointTransport =
         serde_json::from_value(tampered).expect("structurally valid identity parses");
     let error = tampered
-        .into_operating_point(&buffers)
+        .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
         .expect_err("tampered authenticated state identity must fail closed");
     assert!(
         error.contains("numerical payload does not match"),
@@ -2628,7 +2642,7 @@ fn worker_transport_rejects_missing_or_mismatched_buffers() {
             time: vec![0.0, 1.0],
             waveforms: vec![WorkerWaveform {
                 name: "V(out)".to_string(),
-                x_values: vec![0.0, 1.0],
+                x_values: vec![0.0, 1.0].into(),
                 y_values: vec![0.2, 0.4],
                 y_unit: "V".to_string(),
                 is_complex: false,

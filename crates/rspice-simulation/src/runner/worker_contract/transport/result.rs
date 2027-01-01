@@ -262,9 +262,12 @@ impl WorkerSimulationResultTransport {
         })
     }
 
+    /// The result, its arrays taken out of `buffers`. Its waveforms are read
+    /// first: they share their axes, and what reads an axis after them copies
+    /// it.
     pub(in crate::runner::worker_contract) fn into_result(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<WorkerSimulationResult, String> {
         match self {
             Self::Inline(result) => {
@@ -340,12 +343,12 @@ impl WorkerSimulationResultTransport {
             } => {
                 dc_sweep::validate_dc_transport_coverage(&waveforms, evidence.as_ref())?;
                 Ok(WorkerSimulationResult::DcSweep {
+                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                     evidence: evidence
                         .map(|evidence| evidence.into_evidence(buffers))
                         .transpose()?,
                     sweep_var,
                     sweep_values: sweep_values.into_vec(buffers)?,
-                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                     measurements,
                     checks,
                 })
@@ -361,9 +364,9 @@ impl WorkerSimulationResultTransport {
                 module_variables,
                 checks,
             } => Ok(WorkerSimulationResult::Transient {
+                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 checks,
                 time: time.into_vec(buffers)?,
-                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 measurements,
                 convergence: convergence
                     .map(|quality| {
@@ -419,11 +422,12 @@ impl WorkerSimulationResultTransport {
                 waveforms,
                 response,
             } => {
-                // Bound and validate the complete result before display copies.
+                let waveforms = worker_waveforms_from_transport(waveforms, buffers)?;
+                // Bound and validate the complete result before anything reads it.
                 let response = response.into_response(buffers)?;
                 Ok(WorkerSimulationResult::Qpnoise {
+                    waveforms,
                     frequencies: frequencies.into_vec(buffers)?,
-                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                     response,
                 })
             }
@@ -432,11 +436,12 @@ impl WorkerSimulationResultTransport {
                 waveforms,
                 response,
             } => {
-                // Bound and validate the complete result before display copies.
+                let waveforms = worker_waveforms_from_transport(waveforms, buffers)?;
+                // Bound and validate the complete result before anything reads it.
                 let response = response.into_response(buffers)?;
                 Ok(WorkerSimulationResult::Qpxf {
+                    waveforms,
                     frequencies: frequencies.into_vec(buffers)?,
-                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                     response,
                 })
             }
@@ -445,11 +450,12 @@ impl WorkerSimulationResultTransport {
                 waveforms,
                 response,
             } => {
-                // Bound and validate the complete result before display copies.
+                let waveforms = worker_waveforms_from_transport(waveforms, buffers)?;
+                // Bound and validate the complete result before anything reads it.
                 let response = response.into_response(buffers)?;
                 Ok(WorkerSimulationResult::Qpac {
+                    waveforms,
                     frequencies: frequencies.into_vec(buffers)?,
-                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                     response,
                 })
             }
@@ -459,9 +465,9 @@ impl WorkerSimulationResultTransport {
                 waveforms,
                 operating_point,
             } => Ok(WorkerSimulationResult::Qpss {
+                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 frequencies: frequencies.into_vec(buffers)?,
                 tuples,
-                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 operating_point: operating_point.into_operating_point(buffers)?,
             }),
             Self::Hb {
@@ -470,8 +476,8 @@ impl WorkerSimulationResultTransport {
                 measurements,
                 operating_point,
             } => Ok(WorkerSimulationResult::Hb {
-                frequencies: frequencies.into_vec(buffers)?,
                 waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
+                frequencies: frequencies.into_vec(buffers)?,
                 measurements,
                 operating_point: operating_point.into_operating_point(buffers)?,
             }),
@@ -483,6 +489,7 @@ impl WorkerSimulationResultTransport {
                 reference_impedances_ohm,
                 noise_reference_temperature_kelvin,
             } => Ok(WorkerSimulationResult::Ac {
+                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 convergence: convergence
                     .map(|quality| {
                         quality.into_evidence(WorkerF64Series::len, |series| {
@@ -491,7 +498,6 @@ impl WorkerSimulationResultTransport {
                     })
                     .transpose()?,
                 frequencies: frequencies.into_vec(buffers)?,
-                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 measurements,
                 noise_reference_temperature_kelvin,
                 reference_impedances_ohm: reference_impedances_ohm
@@ -531,9 +537,9 @@ impl WorkerSimulationResultTransport {
                 failed_points,
                 member_measurements,
             } => Ok(WorkerSimulationResult::Parametric {
+                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 target,
                 sweep_values: sweep_values.into_vec(buffers)?,
-                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 failed_points,
                 member_measurements,
             }),
@@ -547,12 +553,12 @@ impl WorkerSimulationResultTransport {
                 num_failures,
                 member_measurements,
             } => Ok(WorkerSimulationResult::Corner {
+                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 x_values: x_values.into_vec(buffers)?,
                 x_label,
                 x_unit,
                 temperatures_c: temperatures_c.into_vec(buffers)?,
                 corner_labels,
-                waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
                 num_failures,
                 member_measurements,
             }),
@@ -574,8 +580,8 @@ impl WorkerSimulationResultTransport {
                     converged,
                 )?;
                 Ok(WorkerSimulationResult::Optimization {
-                    iterations: iterations.into_vec(buffers)?,
                     waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
+                    iterations: iterations.into_vec(buffers)?,
                     best_cost,
                     best_variables,
                     best_objectives,

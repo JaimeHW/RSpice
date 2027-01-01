@@ -2,12 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use rspice_results::waveform::SampledWaveform;
+use rspice_results::waveform::{SampledWaveform, WaveformValues};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerWaveform {
     pub name: String,
-    pub x_values: Vec<f64>,
+    /// The axis, held once for all the waveforms sampled on it.
+    pub x_values: WaveformValues,
     pub y_values: Vec<f64>,
     pub y_unit: String,
     pub is_complex: bool,
@@ -18,7 +19,7 @@ impl From<SampledWaveform> for WorkerWaveform {
     fn from(value: SampledWaveform) -> Self {
         Self {
             name: value.name,
-            x_values: value.x_values.into_vec(),
+            x_values: value.x_values,
             y_values: value.y_values.into_vec(),
             y_unit: value.y_unit,
             is_complex: value.is_complex,
@@ -31,7 +32,7 @@ impl From<WorkerWaveform> for SampledWaveform {
     fn from(value: WorkerWaveform) -> Self {
         Self {
             name: value.name,
-            x_values: value.x_values.into(),
+            x_values: value.x_values,
             y_values: value.y_values.into(),
             y_unit: value.y_unit,
             is_complex: value.is_complex,

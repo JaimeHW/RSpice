@@ -19,7 +19,10 @@ impl WorkerQpxfResultTransport {
             imaginary: WorkerF64Series::from_vec(imaginary, buffers),
         }
     }
-    pub(super) fn into_response(self, buffers: &[Vec<f64>]) -> Result<QpxfAnalysisResult, String> {
+    pub(super) fn into_response(
+        self,
+        buffers: &mut TransferBuffers,
+    ) -> Result<QpxfAnalysisResult, String> {
         if !matches!(self.real, WorkerF64Series::Buffer { .. })
             || !matches!(self.imaginary, WorkerF64Series::Buffer { .. })
             || self.real.len() != self.imaginary.len()

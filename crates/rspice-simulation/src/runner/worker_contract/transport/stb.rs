@@ -55,7 +55,7 @@ impl WorkerCircuitPoles {
         })
     }
 
-    fn into_response(self, buffers: &[Vec<f64>]) -> Result<CircuitPoleEvidence, String> {
+    fn into_response(self, buffers: &mut TransferBuffers) -> Result<CircuitPoleEvidence, String> {
         Ok(match self {
             Self::NotComputed => CircuitPoleEvidence::NotComputed,
             Self::Unavailable { cause } => CircuitPoleEvidence::Unavailable { cause },
@@ -135,7 +135,7 @@ impl WorkerStbResultTransport {
             points: WorkerF64Series::from_vec(values, buffers),
         })
     }
-    pub(super) fn into_response(self, buffers: &[Vec<f64>]) -> Result<StbResult, String> {
+    pub(super) fn into_response(self, buffers: &mut TransferBuffers) -> Result<StbResult, String> {
         if let (
             WorkerCircuitPoles::Available {
                 roots: WorkerF64Series::Buffer { buffer: roots, .. },
@@ -230,7 +230,7 @@ mod tests {
         *roots = transport.points.clone();
         assert!(
             transport
-                .into_response(&buffers)
+                .into_response(&mut TransferBuffers::from(buffers.clone()))
                 .unwrap_err()
                 .contains("distinct buffers")
         );

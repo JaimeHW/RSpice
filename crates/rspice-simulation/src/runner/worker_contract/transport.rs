@@ -117,7 +117,7 @@ pub(super) fn validate_worker_response_before_transport(
                     .map(|trace| rspice_results::dc_sweep::DcTraceView {
                         name: &trace.name,
                         unit: Some(&trace.y_unit),
-                        x: rspice_results::dc_sweep::DcAxis::Samples(&trace.x_values),
+                        x: rspice_results::dc_sweep::DcAxis::Retained(&trace.x_values),
                         sample_count: trace.y_values.len(),
                         complex: trace.is_complex || trace.y_imag.is_some(),
                     }),
@@ -267,7 +267,10 @@ impl WorkerOutcomeTransport {
         })
     }
 
-    pub(super) fn into_outcome(self, buffers: &[Vec<f64>]) -> Result<WorkerOutcome, String> {
+    pub(super) fn into_outcome(
+        self,
+        buffers: &mut TransferBuffers,
+    ) -> Result<WorkerOutcome, String> {
         match self {
             Self::Success(result) => Ok(WorkerOutcome::Success(Box::new(
                 result.into_result(buffers)?,
@@ -277,9 +280,9 @@ impl WorkerOutcomeTransport {
     }
 }
 
-pub(crate) use rspice_simulation_contract::worker_transport::WorkerF64Series;
 #[cfg(all(target_arch = "wasm32", feature = "browser-worker"))]
 pub(crate) use rspice_simulation_contract::worker_transport::checked_worker_request_numeric_total;
+pub(crate) use rspice_simulation_contract::worker_transport::{TransferBuffers, WorkerF64Series};
 
 impl WorkerOpPreviousStateTransport {
     pub(super) fn from_previous_state(
@@ -323,7 +326,7 @@ impl WorkerOpPreviousStateTransport {
 
     pub(super) fn into_previous_state(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<rspice_results::operating_point::OpPreviousState, String> {
         if !matches!(self.solution, WorkerF64Series::Buffer { .. }) {
             return Err(
@@ -520,7 +523,7 @@ impl WorkerPssOperatingPointTransport {
 
     pub(super) fn into_operating_point(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<rspice_core::engine::PssOperatingPoint, String> {
         if self.result_waveforms.len() > 65_536
             || self.result_branch_waveforms.len() > 65_536
@@ -791,7 +794,7 @@ impl WorkerHbOperatingPointTransport {
 
     pub(super) fn into_operating_point(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<rspice_core::engine::HbOperatingPoint, String> {
         if self
             .spectra
@@ -1102,7 +1105,7 @@ impl WorkerOpConfigTransport {
 
     pub(super) fn into_config(
         mut self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<rspice_simulation_contract::config::OpConfig, String> {
         if self.config.previous_state.is_some() {
             return Err(
@@ -1156,8 +1159,9 @@ impl WorkerWaveformTransport {
     ) -> Self {
         Self {
             name: waveform.name,
-            x_values: x_values
-                .unwrap_or_else(|| WorkerF64Series::from_vec(waveform.x_values, buffers)),
+            x_values: x_values.unwrap_or_else(|| {
+                WorkerF64Series::from_vec(waveform.x_values.into_vec(), buffers)
+            }),
             y_values: WorkerF64Series::from_vec(waveform.y_values, buffers),
             y_unit: waveform.y_unit,
             is_complex: waveform.is_complex,
@@ -1167,7 +1171,10 @@ impl WorkerWaveformTransport {
         }
     }
 
-    pub(super) fn into_waveform(self, buffers: &[Vec<f64>]) -> Result<WorkerWaveform, String> {
+    pub(super) fn into_waveform(
+        self,
+        buffers: &mut TransferBuffers,
+    ) -> Result<WorkerWaveform, String> {
         let x_len = self.x_values.len();
         let y_len = self.y_values.len();
         let imag_len = self.y_imag.as_ref().map(WorkerF64Series::len);
@@ -1203,7 +1210,7 @@ impl WorkerWaveformTransport {
 
         Ok(WorkerWaveform {
             name: self.name,
-            x_values: self.x_values.into_vec(buffers)?,
+            x_values: self.x_values.into_shared(buffers)?,
             y_values: self.y_values.into_vec(buffers)?,
             y_unit: self.y_unit,
             is_complex: self.is_complex,
@@ -1234,15 +1241,20 @@ pub(super) fn transport_waveforms(
     waveforms
         .into_iter()
         .map(|waveform| {
+            let axis = waveform.x_values.in_memory().map_or_else(
+                || waveform.x_values.samples(..).collect(),
+                std::borrow::Cow::Borrowed,
+            );
             let shared = axes
                 .iter()
                 .rev()
                 .copied()
-                .find(|&index| same_bits(&buffers[index], &waveform.x_values))
+                .find(|&index| same_bits(&buffers[index], &axis))
                 .map(|buffer| WorkerF64Series::Buffer {
                     buffer,
-                    len: waveform.x_values.len(),
+                    len: axis.len(),
                 });
+            drop(axis);
             let carried = shared.is_some();
             let waveform = WorkerWaveformTransport::from_waveform(waveform, shared, buffers);
             if let WorkerF64Series::Buffer { buffer, .. } = waveform.x_values {
@@ -1268,7 +1280,7 @@ fn same_bits(carried: &[f64], values: &[f64]) -> bool {
 
 pub(super) fn worker_waveforms_from_transport(
     waveforms: Vec<WorkerWaveformTransport>,
-    buffers: &[Vec<f64>],
+    buffers: &mut TransferBuffers,
 ) -> Result<Vec<WorkerWaveform>, String> {
     waveforms
         .into_iter()
@@ -1335,14 +1347,17 @@ mod hb_state_contract_tests {
         let transport =
             WorkerHbOperatingPointTransport::from_operating_point(point.clone(), &mut buffers);
         assert_eq!(
-            transport.clone().into_operating_point(&buffers).unwrap(),
+            transport
+                .clone()
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .unwrap(),
             point
         );
         let mut changed = transport.clone();
         changed.integral_spectra[0].name = "B:OTHER:sdt:0".to_owned();
         assert!(
             changed
-                .into_operating_point(&buffers)
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
                 .unwrap_err()
                 .contains("identity or configuration digest mismatch")
         );
@@ -1361,7 +1376,7 @@ mod hb_state_contract_tests {
         buffers[buffer][0] += 1.0e-9;
         assert!(
             transport
-                .into_operating_point(&buffers)
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
                 .unwrap_err()
                 .contains("integral spectral payload digest mismatch")
         );
@@ -1382,7 +1397,7 @@ mod hb_state_contract_tests {
         identity.mna_branch_spectra[0].branch_name = "VDRIFT".to_owned();
         assert!(
             identity
-                .into_operating_point(&buffers)
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
                 .unwrap_err()
                 .contains("identity or configuration digest mismatch")
         );
@@ -1391,7 +1406,7 @@ mod hb_state_contract_tests {
         config.config.tolerance *= 10.0;
         assert!(
             config
-                .into_operating_point(&buffers)
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
                 .unwrap_err()
                 .contains("identity or configuration digest mismatch")
         );
@@ -1418,7 +1433,9 @@ mod hb_state_contract_tests {
         );
         assert!(transport.mna_branch_spectra.is_empty());
         assert_eq!(
-            transport.into_operating_point(&buffers).unwrap(),
+            transport
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .unwrap(),
             operating_point
         );
     }
@@ -1479,7 +1496,9 @@ mod pss_floquet_contract_tests {
             rspice_core::analysis::FloquetStabilityVerdict::Stable
         );
 
-        let restored = transport.into_operating_point(&buffers).unwrap();
+        let restored = transport
+            .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+            .unwrap();
         assert_eq!(
             restored,
             super::super::tests::retained_pss_operating_point()
@@ -1492,7 +1511,10 @@ mod pss_floquet_contract_tests {
         assert!(transport.producer_identity.is_some());
         assert_eq!(transport.shooting_state_basis, ["C:C1"]);
 
-        let restored = transport.clone().into_operating_point(&buffers).unwrap();
+        let restored = transport
+            .clone()
+            .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+            .unwrap();
         assert_eq!(
             restored.producer_identity(),
             operating_point.producer_identity()
@@ -1501,7 +1523,9 @@ mod pss_floquet_contract_tests {
 
         let mut tampered = buffers;
         tampered.last_mut().unwrap()[0] += 0.25;
-        let error = transport.into_operating_point(&tampered).unwrap_err();
+        let error = transport
+            .into_operating_point(&mut TransferBuffers::from(tampered))
+            .unwrap_err();
         assert!(
             error.contains("numerical payload does not match"),
             "retained shooting-state tamper should fail core authentication: {error}"
@@ -1556,23 +1580,43 @@ mod pss_floquet_contract_tests {
             panic!("fixture must carry qualified evidence")
         };
         certificate.qualification_tolerance = 1.0;
-        assert!(inflated.into_operating_point(&buffers).is_err());
+        assert!(
+            inflated
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .is_err()
+        );
 
         let (mut roots, buffers) = transport();
         roots.analysis_floquet_real = WorkerF64Series::Inline(vec![0.8]);
-        assert!(roots.into_operating_point(&buffers).is_err());
+        assert!(
+            roots
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .is_err()
+        );
 
         let (mut stable, buffers) = transport();
         stable.analysis_is_stable = false;
-        assert!(stable.into_operating_point(&buffers).is_err());
+        assert!(
+            stable
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .is_err()
+        );
 
         let (mut orbit, buffers) = transport();
         orbit.result_floquet_orbit_kind = rspice_core::analysis::FloquetOrbitKind::Autonomous;
-        assert!(orbit.into_operating_point(&buffers).is_err());
+        assert!(
+            orbit
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .is_err()
+        );
 
         let (mut trivial, buffers) = transport();
         trivial.result_trivial_floquet_multiplier_index = Some(usize::MAX);
-        assert!(trivial.into_operating_point(&buffers).is_err());
+        assert!(
+            trivial
+                .into_operating_point(&mut TransferBuffers::from(buffers.clone()))
+                .is_err()
+        );
     }
 
     #[test]

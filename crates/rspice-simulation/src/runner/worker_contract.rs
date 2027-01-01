@@ -282,7 +282,7 @@ impl WorkerRequestTransport {
                 dependency_buffers,
             )
             .map_err(|error| error.to_string())?;
-        restore_worker_request_op_previous_state(&mut request, op_previous_state, &op_buffers)?;
+        restore_worker_request_op_previous_state(&mut request, op_previous_state, op_buffers)?;
         Ok(request)
     }
 }
@@ -354,7 +354,7 @@ fn reject_inline_worker_request_op_previous_state(request: &WorkerRequest) -> Re
 fn restore_worker_request_op_previous_state(
     request: &mut WorkerRequest,
     previous_state: Option<WorkerOpPreviousStateTransport>,
-    buffers: &[Vec<f64>],
+    buffers: Vec<Vec<f64>>,
 ) -> Result<(), String> {
     let expected_buffers = usize::from(previous_state.is_some());
     if buffers.len() != expected_buffers {
@@ -366,7 +366,10 @@ fn restore_worker_request_op_previous_state(
     let config = worker_request_op_config_mut(request);
     match (config, previous_state) {
         (Some(config), Some(previous_state)) => {
-            config.previous_state = Some(previous_state.into_previous_state(buffers)?);
+            config.previous_state = Some(
+                previous_state
+                    .into_previous_state(&mut transport::TransferBuffers::from(buffers))?,
+            );
             config.validate_for_execution()?;
         }
         (Some(config), None) => config.validate_for_execution()?,

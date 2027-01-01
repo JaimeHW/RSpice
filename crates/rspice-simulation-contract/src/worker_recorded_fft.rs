@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::worker_transport::WorkerF64Series;
+use crate::worker_transport::{TransferBuffers, WorkerF64Series};
 use rspice_results::fft::recorded::RecordedFftSpectrum;
 use rspice_results::fft::spectrum::FftSpectrumEvidence;
 
@@ -108,7 +108,7 @@ impl WorkerRecordedFftSpectrumTransport {
 
     pub fn into_spectra(
         transported: Vec<Self>,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<Vec<WorkerRecordedFftSpectrum>, String> {
         let mut spectra = Vec::with_capacity(transported.len());
         for spectrum in transported {

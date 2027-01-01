@@ -26,7 +26,7 @@ impl WorkerQpnoiseResultTransport {
     }
     pub(super) fn into_response(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<QpnoiseAnalysisResult, String> {
         if !matches!(self.values, WorkerF64Series::Buffer { .. }) {
             return Err("QPNOISE requires a dedicated numeric buffer".into());

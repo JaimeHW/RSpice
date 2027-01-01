@@ -10,6 +10,9 @@
 //!
 //! The worker that keeps a browser's results stores is asked through [`ResultsStoreRequest`].
 
+use std::sync::Arc;
+
+use rspice_results::waveform::WaveformValues;
 use serde::{Deserialize, Serialize};
 
 use crate::resource_failure::ResourceFailure;
@@ -57,8 +60,57 @@ pub fn checked_worker_request_numeric_total(
         .ok_or_else(|| "worker request numeric size overflows this platform".to_owned())
 }
 
+/// The arrays that came with a message, until the series that name them take
+/// them out: a result is held once while it is handed over, not once as it
+/// came and once as it is read.
+#[derive(Debug, Default)]
+pub struct TransferBuffers(Vec<Arrived>);
+
+/// One array of [`TransferBuffers`].
+#[derive(Debug)]
+enum Arrived {
+    /// Not read yet.
+    Held(Vec<f64>),
+    /// Read as an axis, which every later reader shares.
+    Shared(Arc<Vec<f64>>),
+    /// Taken out by the series that named it.
+    Taken,
+}
+
+impl From<Vec<Vec<f64>>> for TransferBuffers {
+    fn from(buffers: Vec<Vec<f64>>) -> Self {
+        Self(buffers.into_iter().map(Arrived::Held).collect())
+    }
+}
+
+impl TransferBuffers {
+    /// Array `buffer`, which its series says holds `len` values.
+    fn named(&mut self, buffer: usize, len: usize) -> Result<&mut Arrived, String> {
+        let arrived = self
+            .0
+            .get_mut(buffer)
+            .ok_or_else(|| format!("missing transferable buffer {buffer}"))?;
+        let held = match arrived {
+            Arrived::Held(values) => values.len(),
+            Arrived::Shared(values) => values.len(),
+            Arrived::Taken => {
+                return Err(format!("transferable buffer {buffer} was read twice"));
+            }
+        };
+        if held != len {
+            return Err(format!(
+                "transferable buffer {buffer} has length {held}, expected {len}"
+            ));
+        }
+        Ok(arrived)
+    }
+}
+
 impl WorkerF64Series {
-    pub fn into_convergence_values(self, buffers: &[Vec<f64>]) -> Result<Vec<f64>, String> {
+    pub fn into_convergence_values(
+        self,
+        buffers: &mut TransferBuffers,
+    ) -> Result<Vec<f64>, String> {
         if matches!(self, Self::Inline(_)) {
             return Err("Convergence arrays must use dedicated transfer buffers".to_owned());
         }
@@ -71,22 +123,43 @@ impl WorkerF64Series {
         Self::Buffer { buffer, len }
     }
 
-    pub fn into_vec(self, buffers: &[Vec<f64>]) -> Result<Vec<f64>, String> {
-        match self {
-            Self::Inline(values) => Ok(values),
-            Self::Buffer { buffer, len } => {
-                let values = buffers
-                    .get(buffer)
-                    .ok_or_else(|| format!("missing transferable buffer {buffer}"))?;
-                if values.len() != len {
-                    return Err(format!(
-                        "transferable buffer {buffer} has length {}, expected {len}",
-                        values.len()
-                    ));
-                }
-                Ok(values.clone())
+    /// The values, taken out of `buffers`. Only an axis that waveforms already
+    /// share ([`Self::into_shared`]) is copied, and refused by its size when
+    /// the memory does not hold the copy.
+    pub fn into_vec(self, buffers: &mut TransferBuffers) -> Result<Vec<f64>, String> {
+        let (buffer, len) = match self {
+            Self::Inline(values) => return Ok(values),
+            Self::Buffer { buffer, len } => (buffer, len),
+        };
+        let arrived = buffers.named(buffer, len)?;
+        match std::mem::replace(arrived, Arrived::Taken) {
+            Arrived::Held(values) => Ok(values),
+            Arrived::Shared(values) => {
+                let mut copy = try_f64_buffer(len, "a copy of the result's axis")
+                    .map_err(|failure| failure.to_string())?;
+                copy.copy_from_slice(&values);
+                *arrived = Arrived::Shared(values);
+                Ok(copy)
             }
+            Arrived::Taken => unreachable!("an array read already is refused above"),
         }
+    }
+
+    /// The values as an axis every series naming the same array shares. Read
+    /// these before a series that takes the array for itself.
+    pub fn into_shared(self, buffers: &mut TransferBuffers) -> Result<WaveformValues, String> {
+        let (buffer, len) = match self {
+            Self::Inline(values) => return Ok(values.into()),
+            Self::Buffer { buffer, len } => (buffer, len),
+        };
+        let arrived = buffers.named(buffer, len)?;
+        let values = match std::mem::replace(arrived, Arrived::Taken) {
+            Arrived::Held(values) => Arc::new(values),
+            Arrived::Shared(values) => values,
+            Arrived::Taken => unreachable!("an array read already is refused above"),
+        };
+        *arrived = Arrived::Shared(Arc::clone(&values));
+        Ok(values.into())
     }
 
     pub fn len(&self) -> usize {
@@ -653,5 +726,34 @@ mod tests {
     fn a_request_total_only_refuses_what_this_platform_cannot_count() {
         assert_eq!(checked_worker_request_numeric_total(10, 20), Ok(30));
         assert!(checked_worker_request_numeric_total(usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn a_series_takes_its_array_out_and_an_axis_is_held_once() {
+        let mut sent = Vec::new();
+        let time = WorkerF64Series::from_vec(vec![0.0, 1.0, 2.0], &mut sent);
+        let signal = WorkerF64Series::from_vec(vec![5.0, 6.0, 7.0], &mut sent);
+        let (time_at, signal_at) = (sent[0].as_ptr(), sent[1].as_ptr());
+        let mut buffers = TransferBuffers::from(sent);
+
+        // The signal is the array that came, not a copy of it, and it is gone.
+        let values = signal.clone().into_vec(&mut buffers).unwrap();
+        assert_eq!(values.as_ptr(), signal_at);
+        assert!(
+            signal
+                .into_vec(&mut buffers)
+                .unwrap_err()
+                .contains("read twice")
+        );
+
+        // Two waveforms read one axis; the result's own series copies it.
+        let first = time.clone().into_shared(&mut buffers).unwrap();
+        let second = time.clone().into_shared(&mut buffers).unwrap();
+        assert!(WaveformValues::ptr_eq(&first, &second));
+        assert_eq!(first.in_memory().unwrap().as_ptr(), time_at);
+        assert_eq!(time.into_vec(&mut buffers).unwrap(), [0.0, 1.0, 2.0]);
+
+        let missing = WorkerF64Series::Buffer { buffer: 7, len: 3 };
+        assert!(missing.into_vec(&mut buffers).is_err());
     }
 }

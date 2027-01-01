@@ -56,9 +56,10 @@ impl WorkerResponseTransport {
             ));
         }
         let backends = self.response.backends;
+        let mut buffers = TransferBuffers::from(self.buffers);
         let response = WorkerResponse {
             id: self.response.id,
-            outcome: self.response.outcome.into_outcome(&self.buffers)?,
+            outcome: self.response.outcome.into_outcome(&mut buffers)?,
             hdl_run_files: self.response.hdl_run_files,
             trial_draws: self.response.trial_draws,
         };

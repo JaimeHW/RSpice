@@ -58,7 +58,10 @@ impl WorkerDcSweepEvidence {
         }
     }
 
-    pub(super) fn into_evidence(self, buffers: &[Vec<f64>]) -> Result<DcSweepEvidence, String> {
+    pub(super) fn into_evidence(
+        self,
+        buffers: &mut TransferBuffers,
+    ) -> Result<DcSweepEvidence, String> {
         let evidence = DcSweepEvidence {
             source: self.source,
             unit: self.unit,

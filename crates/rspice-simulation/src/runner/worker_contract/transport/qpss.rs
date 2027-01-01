@@ -38,7 +38,7 @@ impl WorkerQpssOperatingPointTransport {
 
     pub(super) fn into_operating_point(
         self,
-        buffers: &[Vec<f64>],
+        buffers: &mut TransferBuffers,
     ) -> Result<QpssOperatingPoint, String> {
         if self.spectra.len() > 65_536 {
             return Err("QPSS worker spectrum exceeds structural limits".into());

@@ -122,7 +122,7 @@ fn stb_worker_retains_zero_samples_and_rejects_invalid_availability() {
         response: evidence,
         measurements: Vec::new(),
     });
-    assert!(inline.into_result(&[]).is_err());
+    assert!(inline.into_result(&mut TransferBuffers::default()).is_err());
 }
 
 #[test]
