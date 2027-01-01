@@ -532,6 +532,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| app.render_quit_while_publishing_dialog(ctx),
     },
     DialogSpec {
+        key: DialogKey("shell.quit_while_sending"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| state.shell.quit_while_sending.asks),
+        render: |app, ctx| app.render_quit_while_sending_dialog(ctx),
+    },
+    DialogSpec {
         key: DialogKey("shell.exit_request"),
         modality: Modality::None,
         is_open: None,

@@ -32,6 +32,9 @@ pub(crate) struct ShellState {
     pub(crate) quit_while_saving: bool,
     /// Quitting asks whether to stop the page that is being published.
     pub(crate) quit_while_publishing: bool,
+    /// Quitting waits for a project on its way to the cloud.
+    pub(crate) quit_while_sending:
+        crate::workbench::app::dialogs::quit_while_sending::QuitWhileSending,
     /// Closing waits while the session's results go into its folder, and
     /// closes once they are there.
     pub(crate) closing_for_session_results: bool,

@@ -1409,12 +1409,16 @@ impl RSpiceApp {
     }
 
     pub(crate) fn process_exit_request(&mut self, ctx: &Context) {
+        self.quit_once_sent();
         if !self.state.shell.exit_requested {
             return;
         }
         if self.cloud.publishing.is_under_way() {
             self.state.shell.exit_requested = false;
             self.state.shell.quit_while_publishing = true;
+            return;
+        }
+        if self.quitting_waits_for_sending(ctx) {
             return;
         }
         // File > Exit asked about the unsaved work before it got here. The

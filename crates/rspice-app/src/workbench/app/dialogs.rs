@@ -9,4 +9,5 @@
 mod close_while_keeping_results;
 pub(in crate::workbench) mod help;
 mod quit_while_saving;
+pub(in crate::workbench) mod quit_while_sending;
 pub(in crate::workbench) mod state;
