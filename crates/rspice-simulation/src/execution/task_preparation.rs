@@ -137,7 +137,7 @@ where
             _ => None,
         };
 
-        // A plan with SOA limits checks them on every transient it runs:
+        // A plan whose SOA limits are on checks them on every transient it runs:
         // the limits ride on the transient's own task and are judged over
         // its own solve, so the transient solves once for both.
         if let (
@@ -149,8 +149,14 @@ where
                 uic,
             },
             Some(limits),
-        ) = (&spec, inputs.sim_setup.soa_checks.as_ref())
-        {
+        ) = (
+            &spec,
+            inputs
+                .sim_setup
+                .soa_checks
+                .as_ref()
+                .filter(|limits| limits.is_on()),
+        ) {
             let timing = rspice_simulation_contract::soa_draft::SoaTiming {
                 stop_time: *stop_time,
                 step_time: *step_time,

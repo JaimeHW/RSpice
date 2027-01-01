@@ -522,8 +522,8 @@ mod manifest_tests {
 
     /// A plan with SOA limits checks each transient on its own task, over
     /// that transient's own window: two transients are two tasks, each
-    /// carrying the limits, and no task of their own. A plan without limits
-    /// checks nothing.
+    /// carrying the limits, and no task of their own. A plan without limits,
+    /// or with them switched off, checks nothing.
     #[test]
     fn the_soa_limits_ride_on_each_transient_task_over_its_window() {
         use crate::simulation::controller::SimulationController;
@@ -556,17 +556,21 @@ mod manifest_tests {
             SimulationController::build_queue_from_plan(&state.model, &plan)
                 .unwrap_or_else(|errors| panic!("the queue builds: {}", errors.join("; ")))
         };
-        let unchecked = tasks(&state);
-        assert_eq!(unchecked.len(), 2, "two transients are two tasks");
-        assert!(
+        let checks_nothing = |state: &RunTestHost| {
+            let unchecked = tasks(state);
+            assert_eq!(unchecked.len(), 2, "two transients are two tasks");
             unchecked
                 .iter()
-                .all(|task| task.queued_analysis().spec_options.soa_checks.is_none()),
-            "a plan without limits checks nothing"
-        );
+                .all(|task| task.queued_analysis().spec_options.soa_checks.is_none())
+        };
+        assert!(checks_nothing(&state), "the plan has no limits");
 
         let mut limits = rspice_simulation_contract::soa_draft::SoaDialogState::default();
         limits.ensure_initialized();
+        limits.switched_off = true;
+        state.model.sim_setup.soa_checks = Some(limits.clone());
+        assert!(checks_nothing(&state), "the limits are switched off");
+        limits.switched_off = false;
         state.model.sim_setup.soa_checks = Some(limits);
         let checked = tasks(&state);
         let windows = checked

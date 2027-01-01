@@ -155,16 +155,17 @@ pub(super) fn editor(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, request: Opt
 
 /// Make `limits` the plan's SOA limits, as one plan change: one revision,
 /// one receipt, one step of the setup's history. Limits that do not read are
-/// refused and change nothing.
+/// refused and change nothing, unless they are switched off.
 pub(crate) fn commit(
     cx: &mut Cx<'_, SimulateFeature>,
     limits: Option<SoaDialogState>,
 ) -> Result<(), String> {
-    if let Some(problem) = limits.as_ref().and_then(SoaDialogState::limits_problem) {
+    let in_force = limits.as_ref().filter(|limits| limits.is_on());
+    if let Some(problem) = in_force.and_then(SoaDialogState::limits_problem) {
         return Err(problem);
     }
     let mut candidate = cx.model.sim_setup.clone();
-    let detail = if limits.is_some() {
+    let detail = if in_force.is_some() {
         "Updated the SOA limits every transient is checked against."
     } else {
         "Stopped checking transients against SOA limits."
@@ -189,10 +190,24 @@ fn starting_limits() -> SoaDialogState {
     limits
 }
 
+/// Whether `limits` check each transient.
+pub(super) fn checks_transients(limits: Option<&SoaDialogState>) -> bool {
+    limits.is_some_and(SoaDialogState::is_on)
+}
+
+/// Check each transient, or none. The limits entered stay as they are.
+pub(super) fn switch(limits: &mut Option<SoaDialogState>, on: bool) {
+    match limits {
+        Some(limits) => limits.switched_off = !on,
+        None if on => *limits = Some(starting_limits()),
+        None => {}
+    }
+}
+
 /// The band over the table: whether transients are checked, the two
 /// thresholds and model ratings, one control tall, ruled under, and on the
 /// table's inset. While transients are not checked the rest stands greyed at
-/// what a plan would start with.
+/// what was entered, or at what a plan starts with.
 fn band(ui: &mut Ui, limits: &mut Option<SoaDialogState>) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TOOLBAR_H), Sense::hover());
@@ -213,12 +228,12 @@ fn band(ui: &mut Ui, limits: &mut Option<SoaDialogState>) {
     row.set_clip_rect(inner.intersect(ui.clip_rect()));
     row.spacing_mut().item_spacing = vec2(BAND_GROUP_GAP, 0.0);
 
-    let mut on = limits.is_some();
+    let mut on = checks_transients(limits.as_ref());
     if check_control(&mut row, "Check each transient", &mut on, true)
         .on_hover_text(HOVER_CHECK_EACH)
         .changed()
     {
-        *limits = on.then(starting_limits);
+        switch(limits, on);
     }
     let mut idle = starting_limits();
     let setup = limits.as_mut().unwrap_or(&mut idle);
@@ -324,7 +339,7 @@ fn rules(
     request: Option<BarRequest>,
     typed: (QuantityPresentationPolicy, UiNumberLocale),
 ) {
-    let enabled = limits.is_some();
+    let enabled = checks_transients(limits.as_ref());
     let mut idle = starting_limits();
     let setup = limits.as_mut().unwrap_or(&mut idle);
     let memory = egui::Id::new(RULES_TABLE);

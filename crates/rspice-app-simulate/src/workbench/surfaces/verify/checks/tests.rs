@@ -345,6 +345,43 @@ fn the_soa_limits_set_up_here_are_one_plan_change() {
     assert_eq!(harness.model.sim_setup.soa_checks, None);
 }
 
+/// Switching the check off keeps every limit and rule as it was entered, one
+/// that does not read among them, and switching it on again checks them.
+#[test]
+fn switching_the_soa_check_off_keeps_the_limits() {
+    use super::soa_limits::{checks_transients, commit, switch};
+    let mut harness = SimulateTestHost::harness();
+    let mut limits = None;
+    switch(&mut limits, true);
+    let entered = limits.as_mut().expect("the check starts with limits");
+    entered.max_vgs = "3.3".to_owned();
+    entered
+        .rules
+        .push(crate::simulation::dialog::soa::SoaRuleDraft {
+            devices: "M1".to_owned(),
+            ..Default::default()
+        });
+    let entered = entered.clone();
+    commit(&mut harness.cx(), limits.clone()).expect("the limits read");
+
+    let stored =
+        |harness: &FeatureHarness<SimulateFeature>| harness.model.sim_setup.soa_checks.clone();
+    switch(&mut limits, false);
+    commit(&mut harness.cx(), limits.clone()).expect("the check is switched off");
+    assert!(!checks_transients(stored(&harness).as_ref()));
+    switch(&mut limits, true);
+    commit(&mut harness.cx(), limits.clone()).expect("the check is switched on");
+    assert_eq!(stored(&harness), Some(entered));
+
+    limits.as_mut().expect("the limits").max_vgs = "a volt or so".to_owned();
+    assert!(commit(&mut harness.cx(), limits.clone()).is_err());
+    switch(&mut limits, false);
+    commit(&mut harness.cx(), limits.clone()).expect("nothing is checked against it");
+    switch(&mut limits, true);
+    assert!(commit(&mut harness.cx(), limits).is_err());
+    assert!(!checks_transients(stored(&harness).as_ref()));
+}
+
 #[test]
 fn a_limit_reads_with_its_si_prefix_on_the_unit() {
     use super::soa_limits::limit_parts;

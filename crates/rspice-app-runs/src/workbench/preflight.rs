@@ -1863,7 +1863,11 @@ fn limits_of_no_device(model: &Model) -> Vec<PreflightIssue> {
     use rspice_simulation_contract::design_names::DesignNameKind;
 
     let (Some(limits), Ok(plan)) = (
-        &model.sim_setup.soa_checks,
+        model
+            .sim_setup
+            .soa_checks
+            .as_ref()
+            .filter(|limits| limits.is_on()),
         model.sim_setup.stable_analysis_plan(),
     ) else {
         return Vec::new();

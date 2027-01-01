@@ -244,6 +244,9 @@ impl SoaTiming {
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoaDialogState {
+    /// No transient is checked; the limits are kept as they were entered.
+    #[serde(default)]
+    pub switched_off: bool,
     #[serde(default = "default_warning_percent")]
     pub warning_percent: String,
     #[serde(default = "default_critical_percent")]
@@ -281,6 +284,7 @@ impl SoaDialogState {
     /// Build UI state from config.
     pub fn from_config(config: &SoaConfig) -> Self {
         Self {
+            switched_off: false,
             warning_percent: config
                 .observation
                 .thresholds
@@ -307,6 +311,12 @@ impl SoaDialogState {
             max_vce: format_scalar(config.max_vce),
             initialized: true,
         }
+    }
+
+    /// Whether each transient is checked against these limits.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        !self.switched_off
     }
 
     /// Why these limits do not read, judged apart from any window; `None`

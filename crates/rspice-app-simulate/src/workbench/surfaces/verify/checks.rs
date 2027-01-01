@@ -57,12 +57,13 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         session.checks_violations_only,
     );
     let total = checks.rows.len();
-    let limits_on = session
-        .checks_soa_draft
-        .as_ref()
-        .map_or(cx.model.sim_setup.soa_checks.is_some(), |draft| {
-            draft.limits.is_some()
-        });
+    let limits_on = soa_limits::checks_transients(
+        session
+            .checks_soa_draft
+            .as_ref()
+            .map_or(&cx.model.sim_setup.soa_checks, |draft| &draft.limits)
+            .as_ref(),
+    );
     let soa = ToolbarAction::new(SOA_LIMITS)
         .toggled(session.checks_soa_limits)
         .problem(soa_problem(checks, session.checks_soa_draft.as_ref()));
