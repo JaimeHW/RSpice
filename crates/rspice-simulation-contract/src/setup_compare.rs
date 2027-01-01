@@ -184,7 +184,9 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
 /// Nor is a name compared, of an analysis, a row or a corner, or a variable's
 /// note; nor what the run never read: the form of an analysis switched off,
 /// the values of a row or a corner switched off, and the settings of a run
-/// mode that neither test runs in.
+/// mode that neither test runs in. An optimization does not read the rows and
+/// the corners, nor is the value of a variable it tunes compared: it finds
+/// that value itself, and a test given the best one is the test that ran.
 ///
 /// Nor is the name of the cell the test simulates compared: a cell renamed
 /// since the run is the same circuit, and a test that names none may
@@ -280,6 +282,9 @@ struct Record {
     main: Held,
     /// Whether its row, and having it at all, changes what a run computes.
     computes: bool,
+    /// What its row says is a number the run searches for itself, so that
+    /// alone changes nothing the run computes.
+    searched: bool,
     details: Vec<Detail>,
     /// Settings its row already says: compared only where the rows read
     /// alike, and listed only where they differ then.
@@ -296,6 +301,7 @@ impl Record {
             name: None,
             main: main.into(),
             computes,
+            searched: false,
             details: Vec::new(),
             said: Vec::new(),
         }
@@ -350,7 +356,7 @@ fn rows_of(
             key.clone(),
             Some(&record.main),
             Some(&other.main),
-            record.computes || other.computes,
+            (record.computes || other.computes) && !(record.searched && other.searched),
         );
         if let (Some(mine), Some(renamed)) = (&record.name, &other.name)
             && mine != renamed
@@ -855,7 +861,7 @@ fn prerequisites(instance: &AnalysisInstance, names: &Names<'_>) -> Vec<Detail> 
 /// The variables a test's run reads, the shared ones it does not set
 /// itself among them. A variable is the circuit's by its name, so one
 /// renamed is another. Only an optimization reads which may be tuned, and
-/// between what.
+/// between what, and it finds their values itself.
 fn variables(
     setup: &TestSetup,
     value: &dyn Fn(&str) -> Option<String>,
@@ -876,6 +882,7 @@ fn variables(
         },
     );
     for (record, variable) in records.iter_mut().zip(&variables) {
+        record.searched = tuned && variable.tunable;
         // What it comes to follows from the expressions, its own and those
         // it reads.
         if let Some(number) = value(&variable.name) {
@@ -963,6 +970,8 @@ fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
     let document = &setup.document;
     let state = &document.run_set;
     let several = state.dimensions.iter().filter(|row| row.enabled).count() > 1;
+    // An optimization runs at the nominal point alone.
+    let swept = state.mode != RunMode::Optimization;
     let mut records = vec![
         Record::plain(
             "Reference temperature",
@@ -976,12 +985,12 @@ fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
                 RunSetCompositionMode::Cartesian => "Every combination",
                 RunSetCompositionMode::Zipped => "Paired",
             },
-            several,
+            several && swept,
         ),
         Record::plain(
             "Points switched off",
             names.points(state.composition.excluded_points.iter()),
-            true,
+            swept,
         ),
     ];
     let mut seen = HashMap::<String, usize>::new();
@@ -992,9 +1001,11 @@ fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
             &row.name,
         );
         record.main = switched(row.enabled).into();
-        record.computes = row.enabled;
+        record.computes = row.enabled && swept;
         let mut set = |name: &str, held: String| {
-            record.details.push(Detail::new(name, held, row.enabled));
+            record
+                .details
+                .push(Detail::new(name, held, row.enabled && swept));
         };
         set("Kind", kind_word(row.kind()).to_owned());
         let named = row.target.names_text();
@@ -1011,10 +1022,11 @@ fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
             &corner.name,
         );
         record.main = switched(corner.enabled).into();
-        record.computes = corner.enabled;
+        let run = corner.enabled && swept;
+        record.computes = run;
         for (axis, value) in corner.values() {
             let row = state.dimension(axis);
-            let on = corner.enabled && row.is_some_and(|row| row.enabled);
+            let on = run && row.is_some_and(|row| row.enabled);
             record.details.push(Detail {
                 of: names.axis(axis).to_owned(),
                 ..Detail::new(
@@ -1027,11 +1039,9 @@ fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
         if let Some(sample) = &corner.sample {
             let trial = format!("trial {} of {}", sample.trial, sample.run_name);
             let drawn = serde_json::to_string(sample).unwrap_or_default();
-            record.details.push(Detail::new(
-                "holds",
-                Held::naming(trial, drawn),
-                corner.enabled,
-            ));
+            record
+                .details
+                .push(Detail::new("holds", Held::naming(trial, drawn), run));
         }
         records.push(record);
     }

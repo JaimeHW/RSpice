@@ -204,6 +204,58 @@ fn local_and_global_size_a_divider_to_its_analytic_answer() {
     }
 }
 
+/// The best candidate's run keeps the test it was made from, with the values
+/// the search gave its variables as the run's own: nothing has changed since
+/// it when it ends, nor once the test is given those values, and a change to
+/// anything else leaves it out of date.
+#[test]
+fn the_best_candidates_run_is_of_the_test_it_was_made_from() {
+    let (mut state, vout, isupply) = divider_to_size();
+    let setup = &mut state.model.sim_setup.run_set.optimization;
+    setup.steps = 12;
+    setup.goals = divider_goals(vout, isupply);
+    optimize(&mut state, |_, _| {});
+    let (run, history) = kept(&state);
+    let (run, best) = (run.run_id, best_variables(history));
+
+    let (_, ran) = state.model.run_setup(run).expect("the run keeps its setup");
+    assert_eq!(ran.document.run_set.mode, RunMode::Optimization);
+    assert_eq!(ran.variables()[0].expression, "1k", "as the test holds RA");
+    let kept_values = &kept(&state).0.setup.as_ref().expect("a setup").variables;
+    let ra = kept_values
+        .iter()
+        .find(|variable| variable.name.eq_ignore_ascii_case("RA"))
+        .expect("the run's own RA")
+        .value;
+    assert!((ra - best["RA"]).abs() <= 1e-12 * ra, "{ra}");
+
+    let changed = |state: &mut RunTestHost| {
+        state.model.refresh_kept_setups();
+        let changes = state.model.run_changes(run).expect("the run is judged");
+        !changes.is_none()
+    };
+    assert!(!changed(&mut state), "nothing was touched");
+    let (plan, _) = state.model.active_plan_revision().expect("a test");
+    let tuned = state
+        .model
+        .variables_of_test(plan)
+        .iter()
+        .next()
+        .map(|ra| ra.id);
+    state
+        .model
+        .workspace
+        .content
+        .update_design_variable_expressions(plan, &[(tuned.expect("RA"), written(best["RA"]))])
+        .expect("the test takes the best value");
+    assert!(
+        !changed(&mut state),
+        "the test holds the value the run found"
+    );
+    state.model.sim_setup.run_set.optimization.steps = 13;
+    assert!(changed(&mut state), "another search");
+}
+
 /// The history an optimization keeps is saved and opened with its run, two
 /// goals on one output included: the reader finds the candidates and the best
 /// values as they were.

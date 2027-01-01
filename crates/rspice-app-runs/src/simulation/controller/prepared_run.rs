@@ -273,6 +273,14 @@ impl FrozenRunPreparation {
         })
     }
 
+    /// The same preparation, its run keeping `setup`: the test an
+    /// optimization's candidate was made from, not the copy of it that the
+    /// candidate's numbers were written into.
+    pub(super) fn keeping(mut self, setup: Option<TestSetup>) -> Self {
+        self.setup = setup;
+        self
+    }
+
     /// Prepare the run set from what was frozen, as
     /// [`SimulationController::build_prepared_snapshot`] prepares it from the
     /// live state, stopping between stages once `abort` is raised. Returns,
@@ -1808,7 +1816,10 @@ fn with_run_setup(
 }
 
 /// The test `test`'s setup as `model` holds it.
-fn test_setup(model: &Model, test: crate::product::SimulationPlanId) -> Option<TestSetup> {
+pub(super) fn test_setup(
+    model: &Model,
+    test: crate::product::SimulationPlanId,
+) -> Option<TestSetup> {
     TestSetup::of(
         &model.sim_setup,
         &model.workspace.content.simulation_plan_payloads,

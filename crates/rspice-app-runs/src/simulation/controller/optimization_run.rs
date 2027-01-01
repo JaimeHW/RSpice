@@ -20,12 +20,13 @@ use rspice_simulation::optimization::candidates::{
 };
 use rspice_simulation_contract::design_variable_quantity::read_number;
 use rspice_simulation_contract::run_set::{OptimizationMethod, OptimizationSetup, RunMode};
+use rspice_simulation_contract::run_setup::TestSetup;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use super::SimulationController;
-use super::prepared_run::FrozenRunPreparation;
+use super::prepared_run::{FrozenRunPreparation, test_setup};
 use crate::diagnostics::LogSeverity;
 use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
 use crate::simulation::RunHost;
@@ -70,6 +71,10 @@ pub(crate) struct ActiveOptimization {
 struct CandidateBase {
     model: Model,
     plan: SimulationPlanId,
+    /// The test as it stood at Run, which each candidate's run keeps as its
+    /// setup; the numbers a candidate gives the tuned variables are the
+    /// run's own, among the values its variables came to.
+    setup: Option<TestSetup>,
     compilation: Option<ProjectCompileReceipt>,
     machine_memory: Option<MachineMemory>,
 }
@@ -100,6 +105,7 @@ impl CandidateBase {
         compilation: Option<ProjectCompileReceipt>,
         machine_memory: Option<MachineMemory>,
     ) -> Self {
+        let setup = test_setup(model, plan);
         let mut model = model.clone();
         let run_set = &mut model.sim_setup.run_set;
         run_set.dimensions.clear();
@@ -108,6 +114,7 @@ impl CandidateBase {
         Self {
             model,
             plan,
+            setup,
             compilation,
             machine_memory,
         }
@@ -140,7 +147,7 @@ impl CandidateBase {
             .update_design_variable_expressions(self.plan, &own)
             .map_err(|error| error.to_string())?;
         FrozenRunPreparation::freeze_model(model, self.compilation.clone(), self.machine_memory)
-            .and_then(|frozen| frozen.prepare(cancel, &|_| {}))
+            .and_then(|frozen| frozen.keeping(self.setup.clone()).prepare(cancel, &|_| {}))
             .map(|(snapshot, _)| Box::new(snapshot))
             .map_err(|error| error.to_string())
     }

@@ -282,6 +282,46 @@ fn an_output_changed_since_leaves_a_run_computing_alike() {
     assert!(!compute_alike(&ran, &now));
 }
 
+/// An optimization finds the values of the variables it tunes, so a test
+/// given another value of one computes as its run did; given another range,
+/// or another value of a variable that is not tuned, it does not.
+#[test]
+fn the_value_of_a_tuned_variable_leaves_an_optimization_computing_alike() {
+    use crate::design_variable::DesignVariableRange;
+
+    let mut ran = setup();
+    ran.document.run_set.mode = RunMode::Optimization;
+    ran.payload.design_variables.push(variable("vdd", "1.8"));
+    let tuned = &mut ran.payload.design_variables[0];
+    tuned.tunable = true;
+    tuned.allowed_range = Some(DesignVariableRange {
+        minimum: "100".to_owned(),
+        maximum: "10k".to_owned(),
+    });
+
+    let mut given = ran.clone();
+    given.payload.design_variables[0].expression = "2.5k".to_owned();
+    assert!(differ(&ran, &given), "the value is listed as changed");
+    assert!(compute_alike(&ran, &given));
+
+    let mut elsewhere = ran.clone();
+    elsewhere.payload.design_variables[1].expression = "3.3".to_owned();
+    assert!(!compute_alike(&ran, &elsewhere));
+    let mut wider = ran.clone();
+    wider.payload.design_variables[0].allowed_range = Some(DesignVariableRange {
+        minimum: "100".to_owned(),
+        maximum: "20k".to_owned(),
+    });
+    assert!(!compute_alike(&ran, &wider));
+    let mut gone = ran.clone();
+    gone.payload.design_variables.remove(0);
+    assert!(!compute_alike(&ran, &gone));
+
+    given.document.run_set.mode = RunMode::SweepsAndCorners;
+    ran.document.run_set.mode = RunMode::SweepsAndCorners;
+    assert!(!compute_alike(&ran, &given), "no search sets it");
+}
+
 /// A choice is compared by its source and its stimulus, never by the names
 /// they had when it was made: renaming either since a run leaves the run
 /// computing alike; choosing another stimulus does not.
