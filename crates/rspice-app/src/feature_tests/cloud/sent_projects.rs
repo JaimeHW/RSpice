@@ -262,10 +262,24 @@ fn a_project_goes_to_the_cloud_with_each_save() {
     let linked = (files.iter()).filter(|(role, ..)| *role == ProjectFileRole::Linked);
     assert_eq!(linked.map(|(_, name, _)| name).collect::<Vec<_>>(), [MODEL]);
 
+    computer.app().state.cloud.saves.versions = true;
+    let id = computer.id();
+    computer.ask(Ask::ReadVersions(id));
+    let listed = |computer: &Computer| match &computer.replay.app.cloud.saves.facts.versions {
+        Known::Is(list) => (list.versions.iter())
+            .map(|version| version.number)
+            .collect(),
+        _ => Vec::new(),
+    };
+    computer.until("the versions are listed", |computer| {
+        listed(computer) == [1]
+    });
     computer.cloud.take_uploaded();
     computer.draw();
     computer.save();
     computer.until("the next one is there", |computer| computer.is_done(2));
+    assert_eq!(listed(&computer), [2, 1]);
+    computer.app().state.cloud.saves.versions = false;
     assert_eq!(computer.version(2), computer.saved());
     assert_eq!(computer.cloud.take_uploaded().len(), 1, "only what changed");
 

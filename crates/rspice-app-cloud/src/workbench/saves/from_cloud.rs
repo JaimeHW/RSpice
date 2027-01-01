@@ -4,6 +4,7 @@
 mod lists;
 mod taking;
 
+use rspice_cloud_client::contract::ProjectVersion;
 use rspice_cloud_live::Uuid;
 
 use super::{Ask, Facts};
@@ -92,6 +93,15 @@ pub(crate) fn go_over(cx: &mut Cx<'_, CloudFeature>, stamp: WorkingStamp) -> Opt
 /// The version is in its place and open, or a sentence says why not.
 pub(crate) fn went_over(cx: &mut Cx<'_, CloudFeature>, end: Result<Taken, String>) {
     taking::went_over(cx, end);
+}
+
+/// A Save became `version` of `project`.
+pub(super) fn has_new_version(
+    cx: &mut Cx<'_, CloudFeature>,
+    project: Uuid,
+    version: &ProjectVersion,
+) {
+    lists::has_new_version(cx, project, version);
 }
 
 /// Who is signed in.

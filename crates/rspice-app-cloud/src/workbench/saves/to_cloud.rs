@@ -621,6 +621,7 @@ fn settle_ways(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
 }
 
 fn sent(cx: &mut Cx<'_, CloudFeature>, order: &Order, version: &ProjectVersion) {
+    super::from_cloud::has_new_version(cx, order.project, version);
     let saves = &mut cx.own.saves;
     let Some(front) = saves.to_cloud.front_of(cloud_of(order)) else {
         return;

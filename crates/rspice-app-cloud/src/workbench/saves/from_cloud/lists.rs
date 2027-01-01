@@ -1,6 +1,6 @@
 //! The lists of what is in the cloud, and the changes that need no file.
 
-use rspice_cloud_client::contract::{Project, StorageUse};
+use rspice_cloud_client::contract::{Project, ProjectVersion, StorageUse};
 use rspice_cloud_live::Uuid;
 
 use super::super::{Ask, Asked, AskedFor, CloudProject, Known, Versions};
@@ -85,6 +85,26 @@ pub(super) fn refresh(cx: &mut Cx<'_, CloudFeature>, project: Uuid) {
     }
     if matches!(cx.own.saves.facts.projects, Known::Is(_)) {
         read_projects(cx);
+    }
+}
+
+/// A Save became `version` of `project`. A list has it at once, and the server
+/// says what else is new in it.
+pub(super) fn has_new_version(
+    cx: &mut Cx<'_, CloudFeature>,
+    project: Uuid,
+    version: &ProjectVersion,
+) {
+    if let Known::Is(versions) = &mut cx.own.saves.facts.versions
+        && versions.project.id == project
+        && (versions.versions.first()).is_none_or(|newest| newest.number < version.number)
+    {
+        versions.versions.insert(0, version.clone());
+    }
+    // A window asks by itself when it opens.
+    let windows = &cx.state.saves;
+    if windows.versions || windows.open_from_cloud {
+        refresh(cx, project);
     }
 }
 
