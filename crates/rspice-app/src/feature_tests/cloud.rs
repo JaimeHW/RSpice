@@ -4,6 +4,8 @@
 
 mod account_organization;
 #[cfg(not(target_arch = "wasm32"))]
+mod copied_files;
+#[cfg(not(target_arch = "wasm32"))]
 mod live_session;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved_projects;

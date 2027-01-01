@@ -125,7 +125,7 @@ impl Workshop {
     }
 }
 
-fn session(mut app: RSpiceApp) -> Replay {
+pub(super) fn session(mut app: RSpiceApp) -> Replay {
     app.symbol_library = SymbolLibrary::load_embedded().ok();
     Replay::of(app)
 }
@@ -155,7 +155,7 @@ fn computer_with_project(cloud: &TestCloud, folder: &Path) -> Replay {
     replay
 }
 
-fn read_projects(replay: &mut Replay) {
+pub(super) fn read_projects(replay: &mut Replay) {
     replay.app.cloud.saves.ask(Ask::ReadProjects);
     until(replay, "the projects are listed", |app| {
         matches!(app.cloud.saves.facts.projects, Known::Is(_))
