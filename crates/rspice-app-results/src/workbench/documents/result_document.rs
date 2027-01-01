@@ -3439,18 +3439,16 @@ pub fn sheet_purpose(state: ResultsReads<'_>) -> String {
     let viewer = state.results.session.viewer;
     let simulation = &state.model.simulation;
     let subject = if viewer_uses_wave_stack(viewer) {
-        simulation.active_run().map(|run| run.label.as_str())
+        simulation.active_run().map(|run| run.label.clone())
     } else {
-        simulation
-            .active_analysis()
-            .map(|analysis| analysis.label.as_str())
+        own_analysis_name(state).or_else(|| {
+            simulation
+                .active_analysis()
+                .map(|analysis| analysis.label.clone())
+        })
     };
     let mut parts = vec![viewer.tab_label().to_owned()];
-    parts.extend(
-        subject
-            .filter(|subject| !subject.is_empty())
-            .map(str::to_owned),
-    );
+    parts.extend(subject.filter(|subject| !subject.is_empty()));
     // An analysis that failed and kept nothing is drawn as its Failed card,
     // which says why: the bar names the sheet and the analysis, and repeats
     // nothing of the card.
@@ -3472,6 +3470,21 @@ pub fn sheet_purpose(state: ResultsReads<'_>) -> String {
             .map(|(sheet, reason)| format!("{}: {reason}", sheet.tab_label())),
     );
     parts.join(" · ")
+}
+
+/// What the data browser calls the analysis whose Floquet multipliers or
+/// Nyquist locus the sheet draws, which with an analysis of another kind
+/// selected is not the selected one. `None` for every other sheet.
+fn own_analysis_name(state: ResultsReads<'_>) -> Option<String> {
+    let analysis = match state.results.session.viewer {
+        ResultViewer::Floquet => floquet::drawn(state),
+        ResultViewer::Nyquist => nyquist::drawn_analysis(state),
+
+        _ => None,
+    }?;
+    Some(crate::workbench::docks::navigator::results::analysis_label(
+        analysis,
+    ))
 }
 
 /// The sheet the active analysis of a finished run opens on, with what it

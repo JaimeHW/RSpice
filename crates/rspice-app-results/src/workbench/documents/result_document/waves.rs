@@ -722,12 +722,28 @@ pub struct XyPaneFacts {
 }
 
 pub fn active_pane_facts(tokens: &Tokens, state: &mut ResultsParts<'_>) -> ActivePaneFacts {
-    let analysis = active_pane_analysis(tokens, state);
     let limit_mask = if state.results.session.show_spec_limits {
         "specification limits"
     } else {
         "off"
     };
+    // The active pane is one of the waveform stack's. Any other sheet is a
+    // pane of its own, which has neither that pane's unit nor its scale, and
+    // may draw another analysis.
+    if !super::viewer_uses_wave_stack(state.results.session.viewer) {
+        return ActivePaneFacts {
+            unit: None,
+            x_unit: None,
+            analysis: super::own_analysis_name(state.results_reads()),
+            scale: None,
+            over_decades: (false, false),
+            limit_mask,
+            x_extent: None,
+            y_extent: None,
+            xy: None,
+        };
+    }
+    let analysis = active_pane_analysis(tokens, state);
     if let Some(facts) = active_xy_pane_facts(tokens, state, analysis.clone(), limit_mask) {
         return facts;
     }

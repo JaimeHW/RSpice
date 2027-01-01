@@ -80,6 +80,11 @@ fn data_with_analysis(state: ResultsReads<'_>) -> Option<(&AnalysisResult, view:
     data_of(analysis).map(|data| (analysis, data))
 }
 
+/// The analysis whose multipliers the sheet draws.
+pub(super) fn drawn(state: ResultsReads<'_>) -> Option<&AnalysisResult> {
+    data_with_analysis(state).map(|(analysis, _)| analysis)
+}
+
 /// The sheet's tables in its words, for a printed page.
 pub(super) fn printed(state: ResultsReads<'_>) -> rspice_results_ui::table::SheetPrint {
     use rspice_results_ui::table::SheetPrint;
