@@ -421,7 +421,7 @@ smax = 6.283185307179586e8
 oracle = "O5-O1"
 ref = "ref/mx.pz.O5-O1.out"
 rel = 1e-2
-why = "ngspice pole-zero accuracy; roots below 2π·100 MHz"
+why = "ngspice AC state pencil from the code-0 twin, checked against held-out phasors and the independent KLU solve. Roots below 2π·100 MHz."
 
 # ---- tran ----------------------------------------------------------------
 

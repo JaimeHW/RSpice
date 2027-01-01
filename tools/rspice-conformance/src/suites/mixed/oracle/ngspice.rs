@@ -10,6 +10,7 @@
 //! place of its `run`, before its `write`, so the script owns the runs. The
 //! last plot the script leaves is the one written. `{ngspice_lib}` in a deck
 //! names ngspice's own library directory, so no machine path is checked in.
+//! C5 PZ uses the same held circuit in six independent AC runs. See c5_pz.py.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -46,6 +47,99 @@ fn command(executable: &Path) -> Command {
         command.creation_flags(0x0800_0000);
     }
     command
+}
+
+pub(crate) const C5_PZ: &str = "mx.pz.O5-O1.out";
+const C5_RECIPE: &str = include_str!("c5_pz.py");
+
+pub(crate) fn c5_method() -> String {
+    let hash = blake3::hash(C5_RECIPE.replace("\r\n", "\n").as_bytes());
+    format!(
+        "method: ngspice AC state pencil v1, V(vout)/V(vin), rad/s, NumPy 2.6.0, recipe-blake3={hash}"
+    )
+}
+
+/// C5 has fourteen distinct modes and a right-half-plane zero pair. Check
+/// the full sets before the comparison filters them to 100 MHz.
+pub(crate) fn check_c5_roots(sections: &BTreeMap<String, Table>) -> Result<(), String> {
+    super::validate(sections)?;
+    if sections.len() != 2 {
+        return Err("expected both C5 pole and zero tables".into());
+    }
+    for (name, positive) in [("pz-poles", 0), ("pz-zeros", 2)] {
+        let Some(t) = sections.get(name) else {
+            return Err(format!("missing C5 {name}"));
+        };
+        let (Some(re), Some(im)) = (t.real.get("re"), t.real.get("im")) else {
+            return Err(format!("missing complex coordinates for {name}"));
+        };
+        let roots = || re.iter().copied().zip(im.iter().copied());
+        if t.axis_name != "root"
+            || t.axis.len() != 14
+            || t.axis.iter().enumerate().any(|(i, v)| *v != i as f64)
+            || t.real.len() != 2
+            || !t.complex.is_empty()
+            || roots().filter(|&(x, _)| x > 0.0).count() != positive
+            || roots()
+                .filter(|&(x, y)| x.hypot(y) <= std::f64::consts::TAU * 1e8)
+                .count()
+                != 4
+            || roots().any(|(x, y)| {
+                !x.is_finite()
+                    || !y.is_finite()
+                    || x == 0.0
+                    || roots().filter(|&(a, b)| a == x && b == -y).count() != 1
+            })
+        {
+            return Err(format!("invalid or incomplete C5 {name}"));
+        }
+    }
+    Ok(())
+}
+
+/// Capture only. The simulator and normal comparisons consume the root table
+/// without Python. A failed extraction cannot fall back to the held RSpice run.
+pub(crate) fn c5_pz(
+    executable: &Path,
+    directory: &Path,
+) -> Result<BTreeMap<String, Table>, String> {
+    let python = std::env::var_os("RSPICE_ORACLE_PYTHON").unwrap_or_else(|| "python".into());
+    let run = command(Path::new(&python))
+        .args(["-I", "-c", C5_RECIPE])
+        .arg(directory)
+        .arg(executable)
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .env("MKL_NUM_THREADS", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("C5 PZ capture needs RSPICE_ORACLE_PYTHON with NumPy 2.6.0: {e}"))?;
+    if !run.status.success() || !run.stderr.is_empty() {
+        return Err(format!(
+            "ngspice C5 PZ extraction ({}): {}",
+            run.status,
+            tail(&String::from_utf8_lossy(&run.stderr))
+        ));
+    }
+    let roots: [[[f64; 2]; 14]; 2] = serde_json::from_slice(&run.stdout)
+        .map_err(|e| format!("expected all 14 ngspice C5 poles and zeros: {e}"))?;
+    Ok(["pz-poles", "pz-zeros"]
+        .into_iter()
+        .zip(roots)
+        .map(|(name, values)| {
+            let mut table = Table {
+                axis_name: "root".into(),
+                axis: (0..values.len()).map(|n| n as f64).collect(),
+                ..Default::default()
+            };
+            table
+                .real
+                .insert("re".into(), values.iter().map(|x| x[0]).collect());
+            table
+                .real
+                .insert("im".into(), values.iter().map(|x| x[1]).collect());
+            (name.to_owned(), table)
+        })
+        .collect())
 }
 
 pub fn version(executable: &Path) -> Result<String, String> {

@@ -451,8 +451,7 @@ pub fn parse(text: &str) -> Result<Reference, String> {
     })
 }
 
-/// Header line of a reference the oracle could not produce: when ngspice's pz
-/// fails, the ref records oracle-refused and only O5 applies.
+/// A refused reference cannot satisfy a required comparison.
 pub const REFUSED_PREFIX: &str = "oracle-refused: ";
 
 /// A loaded reference: the oracle's observation, or its recorded refusal.
@@ -526,6 +525,23 @@ pub fn load_reference(
     }
     let text = fs::read_to_string(&path).map_err(|error| format!("{reference}: {error}"))?;
     let parsed = parse(&text).map_err(|error| format!("{reference}: {error}"))?;
+    if path.file_name().is_some_and(|name| name == ngspice::C5_PZ)
+        && design_dir.ends_with("c05-ldo-trim")
+    {
+        let method = ngspice::c5_method();
+        if parsed.producer != Producer::Ngspice
+            || !parsed
+                .header
+                .iter()
+                .filter(|s| s.starts_with("method:"))
+                .eq([&method])
+        {
+            return Err(format!(
+                "{reference}: expected both complete root sets from {method}"
+            ));
+        }
+        ngspice::check_c5_roots(&parsed.sections)?;
+    }
     if let Some(reason) = parsed.refusal() {
         return Ok(Some(LoadedReference::Refused(reason.to_owned())));
     }
@@ -639,6 +655,48 @@ pub fn discover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c5_requires_the_current_capture_method_and_complete_physical_root_sets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let design = tmp.path().join("c05-ldo-trim");
+        fs::create_dir_all(&design).unwrap();
+        let name = ngspice::C5_PZ;
+        let original =
+            include_str!("../../../../../tests/mixed-corpus/c05-ldo-trim/ref/mx.pz.O5-O1.out");
+        let check = |text: &str| {
+            fs::write(design.join(name), text).unwrap();
+            load_reference(&design, name)
+        };
+        assert!(matches!(
+            check(original),
+            Ok(Some(LoadedReference::Observed(_)))
+        ));
+        assert!(check(&original.replace("recipe-blake3=", "stale=")).is_err());
+        let parsed = parse(original).unwrap();
+        for key in ["pz-poles", "pz-zeros"] {
+            for change in 0..4 {
+                let mut sections = parsed.sections.clone();
+                let table = sections.get_mut(key).unwrap();
+                match change {
+                    0 => {
+                        table.axis.pop();
+                        for v in table.real.values_mut() {
+                            v.pop();
+                        }
+                    }
+                    1 => {
+                        for v in table.real.values_mut() {
+                            v[13] = v[12];
+                        }
+                    }
+                    2 => table.real.get_mut("im").unwrap()[1] *= -1.0,
+                    _ => table.real.get_mut("re").unwrap()[13] = -1.0,
+                }
+                assert!(check(&render(parsed.producer, &parsed.header, &sections)).is_err());
+            }
+        }
+    }
 
     #[test]
     fn malformed_reference_columns_and_missing_rows_are_rejected() {

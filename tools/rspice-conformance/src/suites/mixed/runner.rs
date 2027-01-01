@@ -1842,7 +1842,20 @@ fn capture_one(
     );
     let fingerprint = oracle::deck_fingerprint(&deck)?;
     let mut refused = None;
+    let c5_pz = design.id() == "C5" && name == oracle::ngspice::C5_PZ && oracle_id == "O5-O1";
     let (producer, executable, version, sections, vcd) = match oracle_id {
+        "O5-O1" if c5_pz => {
+            let executable = oracle::ngspice::discover().map_err(|absent| absent.to_string())?;
+            let version = oracle::ngspice::version(&executable)?;
+            let sections = oracle::ngspice::c5_pz(&executable, &design.dir)?;
+            (
+                oracle::Producer::Ngspice,
+                executable,
+                version,
+                sections,
+                None,
+            )
+        }
         "O1" | "O5-O1" => {
             let executable = oracle::ngspice::discover().map_err(|absent| absent.to_string())?;
             let version = oracle::ngspice::version(&executable)?;
@@ -1926,6 +1939,10 @@ fn capture_one(
             .trim_start_matches("# ")
             .to_owned(),
     ];
+    if c5_pz {
+        oracle::ngspice::check_c5_roots(&sections)?;
+        header.push(oracle::ngspice::c5_method());
+    }
     match &refused {
         Some(reason) => header.push(format!("{}{reason}", oracle::REFUSED_PREFIX)),
         None => oracle::validate(&sections)?,
