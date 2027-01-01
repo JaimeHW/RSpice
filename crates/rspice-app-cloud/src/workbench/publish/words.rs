@@ -144,12 +144,18 @@ pub(crate) fn recent_moment(stamp: &str) -> String {
     }
 }
 
-/// "21 Dec 2026, 09:12", also today.
-pub(crate) fn short_moment(stamp: &str) -> String {
-    match local(stamp) {
-        Some(at) => format!("{}, {}", short_date(stamp), clock(at)),
-        None => stamp.to_owned(),
-    }
+/// "As today, 14:02", "As yesterday, 18:20" or "As on 21 Dec 2026, 09:12", for
+/// what is the same as it was then.
+pub(crate) fn same_as(stamp: &str) -> String {
+    let Some(at) = local(stamp) else {
+        return stamp.to_owned();
+    };
+    let day = match day_of(at) {
+        Day::Today => "today".to_owned(),
+        Day::Yesterday => "yesterday".to_owned(),
+        Day::Other => format!("on {}", short_date(stamp)),
+    };
+    format!("As {day}, {}", clock(at))
 }
 
 /// "21 December 2026, 09:12", also today.

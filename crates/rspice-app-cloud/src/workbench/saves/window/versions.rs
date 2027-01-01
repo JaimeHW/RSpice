@@ -495,7 +495,7 @@ fn cells(facts: &Facts, row: Row<'_>) -> Vec<Cell> {
         Row::Unsent(sending) => return unsent_cells(facts, sending),
     };
     let contents = match (&version.same_as, version.with_results) {
-        (Some(saved_at), _) => format!("As on {}", words::short_moment(saved_at)),
+        (Some(saved_at), _) => words::same_as(saved_at),
         (None, true) => "With results".to_owned(),
         (None, false) => "Without results".to_owned(),
     };
