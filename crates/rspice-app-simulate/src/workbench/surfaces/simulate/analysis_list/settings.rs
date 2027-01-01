@@ -115,7 +115,7 @@ impl Runs {
     }
 
     /// One axis of a DC sweep: what it steps, then the values its spacing
-    /// runs, as `V1 0 \u{2013} 5 V \u{b7} step 10 mV` or `V1 0, 1 V, 2 V`.
+    /// runs, as `V1 0 \u{2013} 5 V \u{b7} step 10 mV` or `V1 0 V, 1 V, 2 V`.
     fn axis(&mut self, axis: &DcAxis<'_>, unit: &str) -> &mut Self {
         self.value(axis.source.trim()).muted(" ");
         if axis.mode == 1 {
@@ -136,7 +136,13 @@ impl Runs {
                 if position > 0 {
                     self.muted(", ");
                 }
-                self.quantity(value, unit);
+                // Each value of a list stands by itself, so zero has the unit
+                // the others have.
+                if !unit.is_empty() && parse_engineering_value(value) == Ok(0.0) {
+                    self.value("0").muted(format!(" {unit}"));
+                } else {
+                    self.quantity(value, unit);
+                }
             }
             return self;
         }
@@ -217,6 +223,12 @@ fn swept_unit(name: &str, is_variable: &dyn Fn(&str) -> bool) -> &'static str {
     if name.contains([':', '@']) || is_variable(name) {
         return "";
     }
+    source_unit(name)
+}
+
+/// The unit of the values of the source `name`: volts for a voltage source,
+/// amperes for a current source.
+pub(in crate::workbench::surfaces::simulate) fn source_unit(name: &str) -> &'static str {
     // A source inside a block is named by its path: `X1.V2`.
     let own = name.rsplit('.').next().unwrap_or(name);
     match own.chars().next().map(|first| first.to_ascii_uppercase()) {
@@ -875,7 +887,7 @@ mod tests {
                     points2: "2".to_owned(),
                     ..dc("V1")
                 }),
-                "V1 0, 1 V, 2.5 V \u{b7} by TEMP 10 \u{00b0}C \u{2013} 80 \u{00b0}C \u{b7} 2/oct",
+                "V1 0 V, 1 V, 2.5 V \u{b7} by TEMP 10 \u{00b0}C \u{2013} 80 \u{00b0}C \u{b7} 2/oct",
             ),
             (
                 AnalysisDraft::DcSweep(DcSetup {

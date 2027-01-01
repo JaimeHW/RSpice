@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use super::analysis_list::source_unit;
 use crate::ui::widgets::table::{
     Align as ColumnAlign, Cell, Column, DataTable, RowKey, SortKey, TableState, TextRun,
     fitted_standard_width,
@@ -605,12 +606,15 @@ impl PointTable {
 }
 
 /// The unit each axis's values are read in: its own (degrees for a
-/// temperature, volts for a supply), or, for a row that sets a variable of
-/// the test, the unit of the variable's quantity.
+/// temperature, volts for a supply), volts or amperes for a source, or, for a
+/// row that sets a variable of the test, the unit of the variable's quantity.
 pub fn axis_units(model: &Model) -> impl Fn(&RunSetDimension) -> Option<&'static str> + '_ {
     let variables = model.test_variables();
     move |dimension| {
         dimension.unit().or_else(|| {
+            if let Some(source) = dimension.target.source() {
+                return Some(source_unit(source)).filter(|unit| !unit.is_empty());
+            }
             let name = dimension.target.variable()?;
             let variable = variables
                 .iter()

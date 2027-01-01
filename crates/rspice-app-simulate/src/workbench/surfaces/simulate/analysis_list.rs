@@ -25,7 +25,7 @@ mod tests;
 use order::Step;
 
 pub(super) use clipboard::CopiedAnalysis;
-pub(super) use settings::settings_runs as analysis_settings_runs;
+pub(super) use settings::{settings_runs as analysis_settings_runs, source_unit};
 
 /// The list's table id, which its column widths and scroll are kept under.
 const LIST_TABLE: &str = "workbench.simulate.analysis_list";
