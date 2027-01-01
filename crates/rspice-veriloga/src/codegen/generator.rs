@@ -533,6 +533,7 @@ impl CodeGenerator {
             variable_names: ir.variables.iter().map(|v| v.name.clone()).collect(),
             event_state_variables: ir.event_state_variables.clone(),
             timer_explicit_tolerances: None,
+            integration_tolerances: Vec::new(),
             evaluation_input_variables: ir
                 .variables
                 .iter()
@@ -760,6 +761,28 @@ impl CodeGenerator {
             );
         }
 
+        if !arena.integration_abstols.is_empty() {
+            use crate::canonical_ir::CanonicalStateOperator as Operator;
+            for (&id, &value) in &arena.integration_abstols {
+                let Some(&slot) = emit_ctx.integration_sites.borrow().get(&id) else {
+                    continue;
+                };
+                let operator = match arena.node(id) {
+                    Node::Ddt(_) => Operator::Ddt,
+                    Node::Idt(..) => Operator::Idt,
+                    Node::IdtMod { .. } => Operator::IdtMod,
+                    _ => unreachable!("only integration nodes carry tolerances"),
+                };
+                model.integration_tolerances.push(IntegrationTolerance {
+                    slot,
+                    operator,
+                    program: self.compile_expr(&arena, value, &emit_ctx)?,
+                });
+            }
+            model
+                .integration_tolerances
+                .sort_unstable_by_key(|site| site.slot);
+        }
         let timers = self.timer_explicit_tolerances.take();
         if !timers.is_empty() {
             model.timer_explicit_tolerances = Some(std::sync::Arc::new(timers));

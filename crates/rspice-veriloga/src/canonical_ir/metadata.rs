@@ -430,7 +430,8 @@ use smol_str::SmolStr;
 /// Version 316 folds integral $clog2 operands before conversion to numeric storage.
 /// Version 317 keys Icarus single-driver real nets separately from width and syntax extensions.
 /// Version 318 preserves the clock and synchronization mode of cycle delays and output drives.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 318;
+/// Version 319 tracks explicit integration tolerances by canonical operator site and instance.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 319;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

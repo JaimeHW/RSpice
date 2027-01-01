@@ -982,6 +982,21 @@ pub(crate) fn renumber_state_slots_with_control(
         return Ok(0);
     }
 
+    // Separate conversions of an ordinary and noise program can share a
+    // canonical site. Such copies have the same invariant setup operand.
+    for control in &mut model.integration_tolerances {
+        control.slot = mapping
+            .target(CanonicalStateFamily::Integration, control.slot)
+            .ok_or_else(|| StateRenumberingError::SlotUnclaimed {
+                module: module.clone(),
+                family: CanonicalStateFamily::Integration,
+                slot: control.slot,
+            })?;
+    }
+    model
+        .integration_tolerances
+        .sort_unstable_by_key(|site| site.slot);
+    model.integration_tolerances.dedup_by_key(|site| site.slot);
     permute_backed_arrays(model, &mapping, &module)?;
 
     // The walk visits every program of the model. Once told to stop it only
@@ -1132,6 +1147,7 @@ pub(crate) fn for_each_program_mut(
         variable_names: _,
         event_state_variables: _,
         timer_explicit_tolerances: _,
+        integration_tolerances,
         evaluation_input_variables: _,
         evaluation_input_derivatives: _,
         event_state_derivatives: _,
@@ -1186,6 +1202,9 @@ pub(crate) fn for_each_program_mut(
         }
     }
 
+    for tolerance in integration_tolerances {
+        visit(&mut tolerance.program);
+    }
     for source in branch_sources {
         if let Some(program) = &mut source.equation_abstol {
             visit(program);

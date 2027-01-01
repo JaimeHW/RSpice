@@ -1281,3 +1281,61 @@ endmodule
         device.advance_state();
     }
 }
+
+#[test]
+fn operator_tolerances_follow_their_canonical_sites_and_instance_parameters() {
+    use rspice_veriloga::canonical_ir::CanonicalStateOperator::{Ddt, Idt, IdtMod};
+    let source = r#"
+        module controls(p,n);
+        inout p,n; electrical p,n;
+        parameter real budget = 0.0125;
+        real rate, phase;
+        analog begin
+            rate = idt(V(p,n), 0, 0, 2*budget);
+            phase = idtmod(V(p,n), 0, 3, 0, Current);
+            I(p,n) <+ ddt(V(p,n), V) + ddt(V(p,n), budget)
+                     + ddt(V(p,n)) + rate + phase + idt(2, 4, 1, 0.5);
+        end
+        endmodule"#;
+    let mut report = rspice_veriloga::VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    report.validate_integrity().unwrap();
+    assert_eq!(report.abi.integration_tolerances.len(), 4);
+    let mut device = VerilogADevice::try_new_with_canonical_ir(
+        "A",
+        report.model.clone(),
+        &report.canonical_ir,
+        &[1, 0],
+    )
+    .unwrap();
+    let check = |device: &VerilogADevice, budget| {
+        let actual: Vec<_> = device.integration_tolerances().collect();
+        assert_eq!(
+            actual,
+            [
+                (0, Idt, 2.0 * budget),
+                (1, IdtMod, 1e-12),
+                (2, Ddt, 1e-6),
+                (3, Ddt, budget)
+            ]
+        );
+    };
+    check(&device, 0.0125);
+    device.try_set_parameter("budget", 0.0025).unwrap();
+    device.try_resolve_parameter_defaults().unwrap();
+    check(&device, 0.0025);
+    device.try_set_parameter("budget", 0.0).unwrap();
+    let error = device
+        .try_resolve_parameter_defaults()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("idt tolerance") && error.contains("positive"),
+        "{error}"
+    );
+    check(&device, 0.0025);
+    // A compiler or cache dropping a tolerance must fail integrity validation.
+    report.model.integration_tolerances.pop();
+    assert!(report.validate_integrity().is_err());
+}

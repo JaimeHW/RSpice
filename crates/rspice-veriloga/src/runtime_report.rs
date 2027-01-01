@@ -312,10 +312,22 @@ pub struct RuntimeAbiSummary {
     /// Distinct structural processes, including assigned and filtered sources.
     /// Reusing one process at multiple injections does not increase this count.
     pub noise_source_count: usize,
+    /// Explicit local integration controls, in executed state-slot order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integration_tolerances: Vec<RuntimeIntegrationTolerance>,
     pub state_variable_count: usize,
     pub internal_node_count: usize,
     pub branch_unknown_count: usize,
     pub equation_count: usize,
+}
+
+/// The expression of a local error bound, evaluated once per instance.
+/// Units are ddt output or idt / idtmod integrand, before phase wrapping.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeIntegrationTolerance {
+    pub slot: usize,
+    pub operator: crate::canonical_ir::CanonicalStateOperator,
+    pub expression: crate::canonical_ir::ExprId,
 }
 
 impl RuntimeAbiSummary {
@@ -386,6 +398,21 @@ impl RuntimeAbiSummary {
                 .filter(|parameter| parameter.is_public)
                 .cloned()
                 .collect(),
+            integration_tolerances: if hir.integration_tolerances.is_empty() {
+                Vec::new()
+            } else {
+                crate::canonical_ir::CanonicalStateLayout::from_hir(hir)
+                    .sites()
+                    .iter()
+                    .filter_map(|site| {
+                        Some(RuntimeIntegrationTolerance {
+                            slot: site.slot as usize,
+                            operator: site.kind,
+                            expression: hir.integration_tolerances.get(&site.operator)?.id,
+                        })
+                    })
+                    .collect()
+            },
             noise_source_count: artifact
                 .hir
                 .expressions

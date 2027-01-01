@@ -229,7 +229,8 @@ pub(super) fn for_each_operand_site(
     model: &CompiledModel,
     visit: &mut impl FnMut(OperandSite<'_>),
 ) {
-    let mut next = 0;
+    // Explicit integration tolerances occupy the leading setup operands.
+    let mut next = model.integration_tolerances.len();
     VerilogADevice::for_each_bytecode_program(model, false, &mut |program, _| {
         use Instruction::*;
         let code = &program.instructions;
@@ -286,7 +287,11 @@ pub(super) fn for_each_operand_site(
 /// The programs of every operand an [`OperandSite`] places.
 #[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) fn parameter_operands(model: &CompiledModel) -> Vec<BytecodeProgram> {
-    let mut programs = Vec::new();
+    let mut programs: Vec<_> = model
+        .integration_tolerances
+        .iter()
+        .map(|site| site.program.clone())
+        .collect();
     for_each_operand_site(model, &mut |site| {
         for (_, instructions) in site.operands.into_iter().flatten() {
             programs.push(BytecodeProgram {

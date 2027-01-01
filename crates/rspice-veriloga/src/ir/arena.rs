@@ -810,6 +810,10 @@ pub struct ExprArena {
     array_indices: Vec<ArrayIndexBounds>,
     /// `(ic, offset)` of [`Node::IdtMod`].
     optional_pairs: Vec<(Option<NodeId>, Option<NodeId>)>,
+    /// Optional parameter-only operands, evaluated once during setup.
+    /// Keep ordinary numerical nodes compact, including the common case
+    /// of several thousand ddt sites without any local tolerance.
+    pub(crate) integration_abstols: std::collections::HashMap<NodeId, NodeId>,
     /// Axes of [`Node::Ddx`].
     ddx_axes: Vec<DdxAxis>,
     /// Nodes reaching a ddx through the ordinary expression operands.
@@ -864,6 +868,15 @@ impl ExprArena {
             tail = else_expr;
         }
         (arms, tail)
+    }
+
+    fn copy_integration_control(&mut self, old: NodeId, new: NodeId) -> NodeId {
+        if old != new
+            && let Some(&operand) = self.integration_abstols.get(&old)
+        {
+            self.integration_abstols.insert(new, operand);
+        }
+        new
     }
 
     /// Append a node and return its id.
@@ -1899,7 +1912,10 @@ pub fn rebuild_children(
             }
             new_else
         }
-        Node::Ddt(inner) => rebuild_unary(arena, id, inner, Node::Ddt, descend),
+        Node::Ddt(inner) => {
+            let new = rebuild_unary(arena, id, inner, Node::Ddt, descend);
+            arena.copy_integration_control(id, new)
+        }
         Node::FreezeDerivative(inner) => {
             rebuild_unary(arena, id, inner, Node::FreezeDerivative, descend)
         }
@@ -1964,7 +1980,8 @@ pub fn rebuild_children(
             if new_inner == inner && new_second == second {
                 return id;
             }
-            arena.push(Node::Idt(new_inner, new_second))
+            let new = arena.push(Node::Idt(new_inner, new_second));
+            arena.copy_integration_control(id, new)
         }
         Node::Limit(inner, second) => {
             let new_inner = descend(arena, inner);
@@ -1988,11 +2005,12 @@ pub fn rebuild_children(
                 return id;
             }
             let payload = arena.push_optional_pair((new_ic, new_offset));
-            arena.push(Node::IdtMod {
+            let new = arena.push(Node::IdtMod {
                 expr: new_expr,
                 modulus: new_modulus,
                 payload,
-            })
+            });
+            arena.copy_integration_control(id, new)
         }
         Node::Heavy(_, heavy) => {
             let old = arena.heavy(heavy).clone();

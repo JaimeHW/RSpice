@@ -27,10 +27,10 @@ pub use model::{
     AnalogOperatorOrigin, AssignmentProgram, AssignmentStep, BytecodeProgram, CodeGenerator,
     ColumnAxis, CompiledBranchSource, CompiledModel, CompiledNoiseInjection, CompiledNoiseSource,
     CompiledParameter, CompiledShortingSwitch, CompiledZiFilterDefinition, CompiledZiPolynomial,
-    DiscreteVariableRead, FormedFrom, Instruction, JacobianEntry, LookupTable, NestedDerivative,
-    NoiseOperatorSite, PackedVariableRead, RateFlow, StampIndex, StampLocation, StampProgram,
-    TableControl, TableDerivative, TableExtrapolation, TableInterpolation, VariableRead,
-    ZiPolynomialLayout, ZiRuntimeLayout,
+    DiscreteVariableRead, FormedFrom, Instruction, IntegrationTolerance, JacobianEntry,
+    LookupTable, NestedDerivative, NoiseOperatorSite, PackedVariableRead, RateFlow, StampIndex,
+    StampLocation, StampProgram, TableControl, TableDerivative, TableExtrapolation,
+    TableInterpolation, VariableRead, ZiPolynomialLayout, ZiRuntimeLayout,
 };
 pub use state_renumbering::StateRenumberingError;
 

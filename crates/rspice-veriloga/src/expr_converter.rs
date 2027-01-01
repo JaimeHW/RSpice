@@ -1436,45 +1436,36 @@ impl<'a> ExprConverter<'a> {
         };
 
         match call.name.as_str() {
-            "ddt" => {
-                validate_arg_range(&call.name, call.args.len(), 1, Some(1))?;
-                let inner = self.convert(arena, require_arg(0)?)?;
-                Ok(arena.push(Node::Ddt(inner)))
-            }
-            "idt" => {
-                validate_arg_range(&call.name, call.args.len(), 1, Some(2))?;
-                let inner = self.convert(arena, require_arg(0)?)?;
-                let ic = match call.args.get(1) {
-                    Some(expr) => Some(self.convert(arena, expr)?),
-                    None => None,
+            "ddt" | "idt" | "idtmod" => {
+                let (args, tolerance) = crate::semantic::integration_arguments(call);
+                let max = match call.name.as_str() {
+                    "ddt" => 1,
+                    "idt" => 2,
+                    _ => 4,
                 };
-                Ok(arena.push(Node::Idt(inner, ic)))
-            }
-            "idtmod" => {
-                validate_arg_range(&call.name, call.args.len(), 1, Some(4))?;
-                // idtmod(expr [, ic [, modulus [, offset]]]) - without a
-                // modulus it degenerates to idt
+                validate_arg_range(&call.name, args.len(), 1, Some(max))?;
                 let inner = self.convert(arena, require_arg(0)?)?;
-                let ic = match call.args.get(1) {
-                    Some(expr) => Some(self.convert(arena, expr)?),
-                    None => None,
+                let ic = args.get(1).map(|e| self.convert(arena, e)).transpose()?;
+                let site = if call.name == "ddt" {
+                    arena.push(Node::Ddt(inner))
+                } else if let Some(modulus) = args.get(2) {
+                    let modulus = self.convert(arena, modulus)?;
+                    let offset = args.get(3).map(|e| self.convert(arena, e)).transpose()?;
+                    let payload = arena.push_optional_pair((ic, offset));
+                    arena.push(Node::IdtMod {
+                        expr: inner,
+                        modulus,
+                        payload,
+                    })
+                } else {
+                    // idtmod without a modulus degenerates to idt.
+                    arena.push(Node::Idt(inner, ic))
                 };
-                match call.args.get(2) {
-                    Some(modulus) => {
-                        let modulus = self.convert(arena, modulus)?;
-                        let offset = match call.args.get(3) {
-                            Some(expr) => Some(self.convert(arena, expr)?),
-                            None => None,
-                        };
-                        let payload = arena.push_optional_pair((ic, offset));
-                        Ok(arena.push(Node::IdtMod {
-                            expr: inner,
-                            modulus,
-                            payload,
-                        }))
-                    }
-                    None => Ok(arena.push(Node::Idt(inner, ic))),
+                if let Some(operand) = tolerance {
+                    let value = self.convert(arena, operand)?;
+                    arena.integration_abstols.insert(site, value);
                 }
+                Ok(site)
             }
             "ddx" => {
                 validate_arg_range(&call.name, call.args.len(), 2, Some(2))?;

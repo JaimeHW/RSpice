@@ -14,6 +14,26 @@ const GROUND_ENDPOINT: usize = crate::expr_converter::GROUND_NODE;
 /// state layout and the control attached to each coupled output.
 pub(crate) fn internal_states_match(model: &CompiledModel, artifact: &CanonicalIrArtifact) -> bool {
     let nodes = &artifact.hir.internal_nodes;
+    if !artifact.hir.integration_tolerances.is_empty() || !model.integration_tolerances.is_empty() {
+        let layout = crate::canonical_ir::CanonicalStateLayout::from_hir(&artifact.hir);
+        if !layout
+            .sites()
+            .iter()
+            .filter(|site| {
+                artifact
+                    .hir
+                    .integration_tolerances
+                    .contains_key(&site.operator)
+            })
+            .map(|site| (site.slot as usize, site.kind))
+            .eq(model
+                .integration_tolerances
+                .iter()
+                .map(|site| (site.slot, site.operator)))
+        {
+            return false;
+        }
+    }
     nodes.len() == model.internal_nodes
         && artifact.hir.node_tolerances == model.node_tolerances
         && nodes

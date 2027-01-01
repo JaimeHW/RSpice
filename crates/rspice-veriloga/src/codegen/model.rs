@@ -54,6 +54,15 @@ pub struct CodeGenerator {
     pub(super) zi_sites: std::cell::RefCell<std::collections::HashMap<crate::ir::ZiSiteId, usize>>,
 }
 
+/// One absolute tolerance on ddt output or the integrand of idt / idtmod.
+/// The program reads only instance parameters and runs once during setup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrationTolerance {
+    pub slot: usize,
+    pub operator: crate::canonical_ir::CanonicalStateOperator,
+    pub program: BytecodeProgram,
+}
+
 /// Compiled device model ready for simulation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompiledModel {
@@ -97,6 +106,8 @@ pub struct CompiledModel {
     /// Whether each timer site supplied time_tol. The bytecode operands
     /// alone cannot distinguish an omitted tolerance from explicit zero.
     pub timer_explicit_tolerances: Option<std::sync::Arc<Vec<bool>>>,
+    /// Explicit tolerance sites, ordered by integration slot.
+    pub integration_tolerances: Vec<IntegrationTolerance>,
     /// Sorted retained source-variable slots, a subset of event_state_variables.
     pub evaluation_input_variables: Vec<usize>,
     /// Sorted derivative slots of retained procedural inputs. Each starts at

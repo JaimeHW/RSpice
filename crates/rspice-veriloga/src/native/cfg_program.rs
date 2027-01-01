@@ -2723,6 +2723,7 @@ pub(crate) mod tests {
             prologue_statements: Vec::new(),
             body: Vec::new(),
             executed_correspondence: Default::default(),
+            integration_tolerances: Default::default(),
             expressions: Vec::new(),
             internal_nodes: Vec::new(),
             node_tolerances: Vec::new(),

@@ -190,8 +190,9 @@ pub use runtime_report::{
     InterpreterFallbackPolicy, RuntimeAbiFormalPort, RuntimeAbiParameter, RuntimeAbiParameterRange,
     RuntimeAbiParameterValue, RuntimeAbiPort, RuntimeAbiRangeBound, RuntimeAbiRangeValue,
     RuntimeAbiSummary, RuntimeArtifactIntegrityError, RuntimeCompileReport,
-    RuntimeQualificationOptions, RuntimeTarget, RuntimeTargetMaturity, RuntimeTargetQualification,
-    RuntimeTargetQualifications, RuntimeTargetReadiness, compile_diagnostics,
+    RuntimeIntegrationTolerance, RuntimeQualificationOptions, RuntimeTarget, RuntimeTargetMaturity,
+    RuntimeTargetQualification, RuntimeTargetQualifications, RuntimeTargetReadiness,
+    compile_diagnostics,
 };
 pub use semantic::{ParameterScope, SemanticAnalyzer};
 pub use source::{SourceId, SourceMap, Span};
@@ -1624,6 +1625,15 @@ impl VerilogACompiler {
             .flatten();
         model.row_charges = None;
         let candidate = routing.as_ref().and_then(|carried| {
+            // A tolerance constrains the individual ddt output. Its charge
+            // history must survive even if two signed row terms cancel.
+            if model
+                .integration_tolerances
+                .iter()
+                .any(|site| site.operator == canonical_ir::CanonicalStateOperator::Ddt)
+            {
+                return None;
+            }
             row_charge::RowChargePlan::from_observed_graph(
                 model,
                 canonical_ir,

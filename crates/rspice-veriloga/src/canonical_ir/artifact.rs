@@ -1073,6 +1073,15 @@ fn hir_opening(hir: &HirModel) -> String {
     for node in &hir.internal_nodes {
         write_hir_internal_node(&mut out, node);
     }
+    for (operator, tolerance) in &hir.integration_tolerances {
+        writeln!(
+            out,
+            "integration_tolerance site={} expression={}",
+            operator.index(),
+            expr_ref_label(Some(tolerance))
+        )
+        .expect("write to string");
+    }
     writeln!(out, "ground_nodes={}", join_smol(&hir.ground_nodes)).expect("write to string");
     for leaf in &hir.external_leaves {
         write_hir_external_leaf(&mut out, leaf);

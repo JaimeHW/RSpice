@@ -133,7 +133,7 @@ impl CanonicalStateFamily {
 /// [`Self::Idt`] because that is the record the front end gives it; `slew` with
 /// no rate limit appears nowhere, because the LRM makes it an exact passthrough
 /// that owns no state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CanonicalStateOperator {
     Ddt,
     Idt,

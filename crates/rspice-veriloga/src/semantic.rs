@@ -7258,12 +7258,15 @@ impl SemanticAnalyzer {
             && call.name == "ddt"
             && let Some(Expression::Identifier(identifier)) = call.args.get_mut(1)
             && self.symbols.lookup(&identifier.name).is_none()
-            && let Some(nature) = self.disciplines.get_nature(&identifier.name)
+            && let Some(nature) = self
+                .disciplines
+                .get_nature(&identifier.name)
+                .or_else(|| self.disciplines.resolve_access(&identifier.name))
         {
             call.args[1] = Self::number_expr(nature.abstol, identifier.span);
         }
-        // The optional derivative tolerance belongs to the equation, while
-        // ordinary numerical ddt lowering accepts its signal operand only.
+        // On the left of an indirect contribution the optional derivative
+        // tolerance belongs to the equation, not a second transient estimate.
         let explicit_ddt_abstol = if let Expression::Call(call) = &mut lhs_source
             && call.name == "ddt"
             && call.args.len() == 2
@@ -10633,7 +10636,7 @@ impl SemanticAnalyzer {
                 }
                 self.validate_builtin_call_arity(call)?;
                 self.validate_null_arguments(call)?;
-                if let Some(stripped) = self.strip_integral_operator_options(call)? {
+                if let Some(stripped) = self.normalize_integral_options(call)? {
                     return self.lower_expression(&stripped);
                 }
                 self.validate_filter_vector_operands(call)?;
@@ -11527,28 +11530,12 @@ impl SemanticAnalyzer {
         })))
     }
 
-    /// `ddt`, `idt` or `idtmod` without the optional operands this simulator
-    /// accepts but does not use (LRM 2.4 sections 4.5.2, 4.5.4 and 4.5.5), or
-    /// `None` when the call has none.
-    ///
-    /// The trailing absolute tolerance, or the nature whose `abstol` it
-    /// names, is advisory: these operators are companion evaluations with no
-    /// state unknown of their own for a tolerance to converge, so it is
-    /// checked (a positive constant, or a nature or its access function) and
-    /// dropped. An `idt` assert that is a constant zero never resets, so the
-    /// call is the two-argument form; a constant nonzero assert holds the
-    /// output at its initial condition for the whole simulation, so the call
-    /// is that initial condition; one that parameters fix for the instance
-    /// chooses between the two. An assert that can change during the
-    /// simulation resets the integral
-    /// ([`Self::materialize_resettable_integral`]) wherever a statement can
-    /// hold the reset; anywhere else it is refused by name.
-    fn strip_integral_operator_options(
-        &self,
-        call: &CallExpr,
-    ) -> CompileResult<Option<Expression>> {
-        let name = call.name.to_ascii_lowercase();
-        let tolerance = match name.as_str() {
+    /// Normalize an integration control without folding instance parameters.
+    /// The trailing tolerance belongs to setup, while the signal and initial
+    /// condition are evaluated on each trial. A permanently asserted integral
+    /// reduces to its IC and owns no integration record.
+    fn normalize_integral_options(&self, call: &CallExpr) -> CompileResult<Option<Expression>> {
+        let tolerance = match call.name.as_str() {
             "ddt" => 1,
             "idt" => 3,
             "idtmod" => 4,
@@ -11560,15 +11547,22 @@ impl SemanticAnalyzer {
                 span,
             )))
         };
-        let mut args = call.args.clone();
-        let mut changed = false;
-        if let Some(operand) = args.get(tolerance) {
-            let nature = matches!(operand, Expression::Identifier(identifier)
-                if self.symbols.lookup(&identifier.name).is_none()
-                    && (self.disciplines.get_nature(&identifier.name).is_some()
-                        || self.disciplines.resolve_access(&identifier.name).is_some()));
-            if !nature {
-                if !self.expression_is_simulation_invariant(operand) {
+        let mut normalized = None;
+        if let Some(operand) = call.args.get(tolerance) {
+            let name = &call.name;
+            if let Expression::Identifier(identifier) = operand
+                && self.symbols.lookup(&identifier.name).is_none()
+                && let Some(nature) = self
+                    .disciplines
+                    .get_nature(&identifier.name)
+                    .or_else(|| self.disciplines.resolve_access(&identifier.name))
+            {
+                normalized.get_or_insert_with(|| call.clone()).args[tolerance] =
+                    Self::number_expr(nature.abstol, identifier.span);
+            } else {
+                if !self.expression_is_simulation_invariant(operand)
+                    || Self::invalid_setup_dependency(operand, false).is_some()
+                {
                     return invalid(
                         format!(
                             "{name} tolerance must be a constant expression or a nature, not a value that changes during the simulation"
@@ -11585,45 +11579,37 @@ impl SemanticAnalyzer {
                     );
                 }
             }
-            args.truncate(tolerance);
-            changed = true;
         }
-        if name == "idt" && args.len() == 3 {
-            let assert = args.pop().expect("three operands");
-            let held = args[1].clone();
-            let integral = Expression::Call(CallExpr {
-                resolved_builtin: call.resolved_builtin,
-                name: call.name.clone(),
-                args,
-                span: call.span,
-            });
-            return match self.eval_const_invariant(&assert) {
-                Some(value) if value != 0.0 => Ok(Some(held)),
-                Some(_) => Ok(Some(integral)),
-                // Fixed for the instance: one of the two forms for its whole
-                // life, chosen by a condition that cannot change while it runs.
-                None if self.expression_is_simulation_invariant(&assert) => {
-                    Ok(Some(Expression::Conditional(ConditionalExpr {
-                        condition: Box::new(assert),
-                        then_expr: Box::new(held),
-                        else_expr: Box::new(integral),
-                        span: call.span,
-                    })))
+        if call.name == "idt"
+            && let Some(assert) = call.args.get(2)
+        {
+            let value = self.eval_const_invariant(assert);
+            if value.is_some_and(|v| v != 0.0) {
+                return Ok(Some(call.args[1].clone()));
+            }
+            if call.args.len() == 3 {
+                normalized.get_or_insert_with(|| call.clone()).args.pop();
+            }
+            if value.is_none() {
+                if !self.expression_is_simulation_invariant(assert) {
+                    return invalid(
+                        "an idt whose assert can change during the simulation cannot be used here; assign it to a variable first and use the variable".into(),
+                        assert.span(),
+                    );
                 }
-                None => invalid(
-                    "an idt whose assert can change during the simulation cannot be used here; assign it to a variable first and use the variable".into(),
-                    assert.span(),
-                ),
-            };
+                let mut integral = normalized.unwrap_or_else(|| call.clone());
+                if let Some(assertion) = integral.args.get_mut(2) {
+                    *assertion = Self::number_expr(0.0, assert.span());
+                }
+                return Ok(Some(Expression::Conditional(ConditionalExpr {
+                    condition: Box::new(assert.clone()),
+                    then_expr: Box::new(call.args[1].clone()),
+                    else_expr: Box::new(Expression::Call(integral)),
+                    span: call.span,
+                })));
+            }
         }
-        Ok(changed.then(|| {
-            Expression::Call(CallExpr {
-                resolved_builtin: call.resolved_builtin,
-                name: call.name.clone(),
-                args,
-                span: call.span,
-            })
-        }))
+        Ok(normalized.map(Expression::Call))
     }
 
     fn validate_builtin_call_arity(&self, call: &CallExpr) -> CompileResult<()> {
@@ -15426,6 +15412,18 @@ fn stateful_placement_error(operator: &str, context: &str, span: Span) -> Semant
         )),
         span,
     )
+}
+
+/// Separate the instance setup operand from the arguments executed at
+/// each time point. A retained idt assertion has already reduced to zero.
+pub(crate) fn integration_arguments(call: &CallExpr) -> (&[Expression], Option<&Expression>) {
+    let count = match (call.name.as_str(), call.args.len()) {
+        ("ddt", 2) => 1,
+        ("idt", 4) => 2,
+        ("idtmod", 5) => 4,
+        _ => return (&call.args, None),
+    };
+    (&call.args[..count], call.args.last())
 }
 
 /// Canonical name of a source-level analog operator whose state must be

@@ -71,7 +71,7 @@ impl SemanticAnalyzer {
     /// Whether `call` is the built-in `idt` with an initial condition and an
     /// assert that can change while the instance runs. An assert fixed for
     /// the instance keeps the simpler forms of
-    /// [`Self::strip_integral_operator_options`].
+    /// [`Self::normalize_integral_options`].
     pub(super) fn is_resettable_integral(&self, call: &CallExpr) -> bool {
         call.name == "idt"
             && self.user_function_for_call(call).is_none()

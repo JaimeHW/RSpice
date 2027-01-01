@@ -1198,6 +1198,10 @@ pub struct HirModel {
     #[serde(default)]
     pub executed_correspondence: HirExecutedCorrespondence,
     pub expressions: Vec<HirExpression>,
+    /// Setup-only tolerances keyed by ddt, idt and idtmod expression.
+    /// The executed and authored copies each name their own operator.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub integration_tolerances: std::collections::BTreeMap<ExprId, HirExprRef>,
     pub internal_nodes: Vec<HirInternalNode>,
     /// Strictly increasing local node indices (ports then internals).
     /// Only explicit nature constraints are stored.
@@ -1635,6 +1639,7 @@ impl HirModel {
             body,
             executed_correspondence,
             expressions,
+            integration_tolerances: lowerer.integration_tolerances,
             internal_nodes: module
                 .internal_nodes
                 .iter()
@@ -2035,6 +2040,23 @@ impl HirModel {
         ));
         self.validate_branches(&mut diagnostics);
         self.validate_contributions(&mut diagnostics);
+        if !self.integration_tolerances.is_empty() {
+            let parameters = self.parameters.iter().map(|p| p.name.as_str()).collect();
+            for (&operator, tolerance) in &self.integration_tolerances {
+                self.validate_expr_ref(&mut diagnostics, "integration tolerance", tolerance);
+                if !matches!(
+                    self.expressions.get(usize::from(operator)).map(|expr| &expr.kind),
+                    Some(HirExprKind::Call { name, .. }) if matches!(name.as_str(), "ddt" | "idt" | "idtmod")
+                ) || !is_parameter_expression(&self.expressions, tolerance.id, &parameters)
+                {
+                    diagnostics.push(IrDiagnostic::error(
+                        CompilerPhase::HirValidation,
+                        "integration tolerance must bind a ddt, idt or idtmod site to a parameter-only expression",
+                        tolerance.span,
+                    ));
+                }
+            }
+        }
         self.validate_statements(&mut diagnostics, &self.statements, true, false);
         self.validate_body(&mut diagnostics);
 
@@ -3936,6 +3958,7 @@ fn lower_regions(
 #[derive(Debug, Default)]
 struct HirLowerer {
     expressions: Vec<HirExpression>,
+    integration_tolerances: std::collections::BTreeMap<ExprId, HirExprRef>,
     task_arguments: HashMap<u32, Vec<ExprId>>,
     declared_branches: HashSet<SmolStr>,
     replication_work: usize,
@@ -3945,6 +3968,7 @@ impl HirLowerer {
     fn new(declared_branches: HashSet<SmolStr>) -> Self {
         Self {
             expressions: Vec::new(),
+            integration_tolerances: Default::default(),
             task_arguments: HashMap::new(),
             declared_branches,
             replication_work: 0,
@@ -4096,12 +4120,22 @@ impl HirLowerer {
                 then_expr: self.lower_expr(&conditional.then_expr).id,
                 else_expr: self.lower_expr(&conditional.else_expr).id,
             },
-            Expression::Call(call) => self
-                .lower_noise_call(&call.name, &call.args)
-                .unwrap_or_else(|| HirExprKind::Call {
-                    name: call.name.clone(),
-                    args: self.lower_expr_ids(&call.args),
-                }),
+            Expression::Call(call) => {
+                let (args, tolerance) = crate::semantic::integration_arguments(call);
+                let kind =
+                    self.lower_noise_call(&call.name, args)
+                        .unwrap_or_else(|| HirExprKind::Call {
+                            name: call.name.clone(),
+                            args: self.lower_expr_ids(args),
+                        });
+                if let Some(operand) = tolerance {
+                    let value = self.lower_expr(operand);
+                    // lower_expr appends this call immediately after its children.
+                    self.integration_tolerances
+                        .insert(ExprId::from(self.expressions.len()), value);
+                }
+                kind
+            }
             Expression::BranchAccess(access) => self.lower_branch_access_kind(access),
             Expression::ArrayAccess(array) => {
                 let index = self.lower_expr(&array.index).id;

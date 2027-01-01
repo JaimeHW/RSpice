@@ -527,6 +527,14 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
             hasher.update(&[u8::from(explicit)]);
         }
     }
+    if !model.integration_tolerances.is_empty() {
+        hasher.update(b"integration-tolerances\0");
+        usize_field(&mut hasher, model.integration_tolerances.len());
+        for control in &model.integration_tolerances {
+            usize_field(&mut hasher, control.slot);
+            string_field(&mut hasher, control.operator.name());
+        }
+    }
     usize_field(&mut hasher, model.evaluation_input_variables.len());
     for &slot in &model.evaluation_input_variables {
         usize_field(&mut hasher, slot);
@@ -1555,6 +1563,8 @@ pub struct VerilogADevice {
     branch_active: Shared<Vec<bool>>,
     /// Parameter-resolved tolerances; zero slots for direct branch equations.
     branch_equation_abstols: std::sync::Arc<Vec<f64>>,
+    /// Sparse control state in the order of the model's explicit bounds.
+    integration_controls: Vec<IntegrationControl>,
     /// Pre-computed matrix indices for O(1) stamping
     matrix_indices: std::sync::Arc<MatrixIndices>,
     /// Byte-addressable mirror of `program_active` for the fused drivers,
@@ -1637,6 +1647,7 @@ impl Clone for VerilogADevice {
             program_active,
             branch_active,
             branch_equation_abstols,
+            integration_controls,
             matrix_indices,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
@@ -1678,6 +1689,7 @@ impl Clone for VerilogADevice {
             program_active: program_active.clone(),
             branch_active: branch_active.clone(),
             branch_equation_abstols: branch_equation_abstols.clone(),
+            integration_controls: integration_controls.clone(),
             matrix_indices: matrix_indices.clone(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active: fused_program_active.clone(),
@@ -1722,6 +1734,7 @@ impl Clone for VerilogADevice {
             program_active,
             branch_active,
             branch_equation_abstols,
+            integration_controls,
             matrix_indices,
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active,
@@ -1760,6 +1773,7 @@ impl Clone for VerilogADevice {
         self.program_active.clone_from(program_active);
         self.branch_active.clone_from(branch_active);
         share(&mut self.branch_equation_abstols, branch_equation_abstols);
+        self.integration_controls.clone_from(integration_controls);
         share(&mut self.matrix_indices, matrix_indices);
         #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
         self.fused_program_active.clone_from(fused_program_active);
@@ -1875,6 +1889,11 @@ pub struct SolvedStep {
     /// The rules of the `ddt` operands and of the filters.
     ddt_rule: crate::vm::IntegrationCoefficients,
     state_rule: crate::vm::IntegrationCoefficients,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IntegrationControl {
+    abstol: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -4437,6 +4456,7 @@ impl VerilogADevice {
             program_active: vec![true; num_stamp_programs].into(),
             branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
+            integration_controls: Vec::new(),
             matrix_indices: std::sync::Arc::default(),
             #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             fused_program_active: vec![1; num_stamp_programs].into(),
@@ -5811,15 +5831,74 @@ impl VerilogADevice {
                 equation_abstols.push(value);
             }
         }
-        // Publish both derived configuration tables only after validation.
+        let controls = self.resolve_integration_controls()?;
+        // Publish the derived configuration tables only after validation.
         self.try_refresh_static_conditions()?;
         self.branch_equation_abstols = std::sync::Arc::new(equation_abstols);
+        self.integration_controls = controls;
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
         {
             self.stamp_prefixes = vm_prefix::prepare(&self.model, &mut self.context);
         }
 
         Ok(())
+    }
+
+    fn resolve_integration_controls(&mut self) -> Result<Vec<IntegrationControl>, VmError> {
+        use crate::canonical_ir::CanonicalStateOperator as Operator;
+        if self.model.integration_tolerances.is_empty() {
+            return Ok(Vec::new());
+        }
+        let layout = self.facts.runtime_layout(&self.model);
+        let mut previous = None;
+        for site in &self.model.integration_tolerances {
+            let slot = site.slot;
+            let valid = match site.operator {
+                Operator::Ddt => self.dynamic_charge_slots.binary_search(&slot).is_ok(),
+                Operator::Idt => {
+                    layout.integral_slots.binary_search(&slot).is_ok()
+                        && layout.idtmod_slots.binary_search(&slot).is_err()
+                }
+                Operator::IdtMod => layout.idtmod_slots.binary_search(&slot).is_ok(),
+                _ => false,
+            };
+            if !valid || previous.is_some_and(|last| last >= slot) {
+                return Err(VmError::InvalidRuntimeConfiguration(format!(
+                    "invalid {} tolerance at integration slot {slot}",
+                    site.operator.name()
+                )));
+            }
+            previous = Some(slot);
+        }
+        let (setup, model, context) = self.setup();
+        let mut controls = Vec::with_capacity(model.integration_tolerances.len());
+        for (index, site) in model.integration_tolerances.iter().enumerate() {
+            let abstol = setup.value(
+                SetupValue::Operand(index),
+                &site.program.instructions,
+                context,
+            )?;
+            if !abstol.is_finite() || abstol <= 0.0 {
+                return Err(VmError::InvalidRuntimeConfiguration(format!(
+                    "{} tolerance at integration slot {} must be finite and positive, got {abstol}",
+                    site.operator.name(),
+                    site.slot
+                )));
+            }
+            controls.push(IntegrationControl { abstol });
+        }
+        Ok(controls)
+    }
+
+    /// Instance-resolved bounds in the same order as the runtime ABI.
+    pub fn integration_tolerances(
+        &self,
+    ) -> impl Iterator<Item = (usize, crate::canonical_ir::CanonicalStateOperator, f64)> + '_ {
+        self.model
+            .integration_tolerances
+            .iter()
+            .zip(&self.integration_controls)
+            .map(|(site, control)| (site.slot, site.operator, control.abstol))
     }
 
     #[cfg(feature = "native")]
@@ -8480,6 +8559,11 @@ impl VerilogADevice {
             .parameters
             .iter()
             .chain(self.branch_equation_abstols.iter())
+            .chain(
+                self.integration_controls
+                    .iter()
+                    .map(|control| &control.abstol),
+            )
         {
             hasher.update(&value.to_bits().to_le_bytes());
         }
@@ -16493,6 +16577,7 @@ endmodule
             program_active: vec![true; num_stamp_programs].into(),
             branch_active: vec![true; num_branch_unknowns].into(),
             branch_equation_abstols: std::sync::Arc::default(),
+            integration_controls: Vec::new(),
             matrix_indices: std::sync::Arc::default(),
             #[cfg(feature = "frame-oracle")]
             frame_oracle_artifact: None,

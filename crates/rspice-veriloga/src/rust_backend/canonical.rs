@@ -119,6 +119,12 @@ pub(crate) fn generate_device_measured(
                 .unwrap_or_else(|| "canonical artifact validation failed".to_string()),
         )
     })?;
+    if !artifact.hir.integration_tolerances.is_empty() {
+        return Err(unsupported(
+            artifact,
+            "ddt, idt or idtmod integration tolerance requires local error control",
+        ));
+    }
     let plan = ModelPlan::build(artifact, measurements)?;
 
     let names = RustDeviceNames::new(

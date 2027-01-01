@@ -437,6 +437,7 @@ mod tests {
             variable_names: Vec::new(),
             event_state_variables: Vec::new(),
             timer_explicit_tolerances: None,
+            integration_tolerances: Vec::new(),
             evaluation_input_variables: Vec::new(),
             evaluation_input_derivatives: Vec::new(),
             event_state_derivatives: Vec::new(),
