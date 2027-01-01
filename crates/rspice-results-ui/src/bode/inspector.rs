@@ -429,11 +429,8 @@ fn response_card(
                 ui,
                 "Stability margins are read from a loop gain: run a stability (.STB) analysis.",
             );
-            if !metrics.adc_is_dc {
-                crate::presentation::panel_note(
-                    ui,
-                    "Sweep starts above the dominant pole; lower fstart for DC gain.",
-                );
+            if starts_above_dc(&metrics) {
+                crate::presentation::panel_note(ui, START_LOWER_FOR_DC);
             }
             return picked;
         }
@@ -456,15 +453,23 @@ fn response_card(
     if !phase_available {
         crate::presentation::panel_note(
             ui,
-            "Phase data unavailable for this response — re-run the analysis to compute margins.",
+            "The run kept this loop gain without its phase, so its margins cannot be read. Run \
+             the analysis again to keep both.",
         );
-    } else if !metrics.adc_is_dc {
-        crate::presentation::panel_note(
-            ui,
-            "Sweep starts above the dominant pole; lower fstart for DC gain.",
-        );
+    } else if starts_above_dc(&metrics) {
+        crate::presentation::panel_note(ui, START_LOWER_FOR_DC);
     }
     picked
+}
+
+/// What a card says under a gain that [`starts_above_dc`].
+const START_LOWER_FOR_DC: &str = "A(f_min) is the gain at the lowest frequency of the sweep, which may not be the gain at DC. \
+     Start the sweep at a lower frequency to read that one.";
+
+/// Whether the card's first gain is one a sweep from a lower frequency would
+/// read at DC instead. A signal that is 0 has no gain at any frequency.
+fn starts_above_dc(metrics: &AcBodeMetrics) -> bool {
+    !metrics.adc_is_dc && metrics.adc_db.is_some_and(f64::is_finite)
 }
 
 /// A family's response figures, one row per member: its value in the
@@ -1217,10 +1222,17 @@ mod tests {
             ..Default::default()
         };
         let margins = |text: &String| text.starts_with("Stability margins are read");
-        let pole = |text: &String| text.starts_with("Sweep starts above the dominant pole");
+        let pole = |text: &String| text.starts_with("A(f_min) is the gain at the lowest frequency");
         let response = painted_card(metrics, ResponseKind::Response);
         assert!(response.iter().any(margins), "{response:?}");
         assert!(response.iter().any(pole), "{response:?}");
+        // A signal that is 0 has no gain a lower start would read.
+        let zero = AcBodeMetrics {
+            adc_db: Some(f64::NEG_INFINITY),
+            ..metrics
+        };
+        let zero = painted_card(zero, ResponseKind::Response);
+        assert!(!zero.iter().any(pole), "{zero:?}");
         assert!(response.iter().any(|text| text == "Unity-gain freq"));
 
         let conversion = painted_card(
