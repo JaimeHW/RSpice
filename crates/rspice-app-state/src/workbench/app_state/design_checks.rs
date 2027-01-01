@@ -63,7 +63,7 @@ pub struct CellViewCheckReceipt {
     pub(crate) subject: CellViewRef,
     pub(crate) input_digest: ContentDigest,
     pub result: DrcResult,
-    /// The open pins a live pass found that no check or run has asked about:
+    /// The open pins and taps a live pass found that no check or run has asked about:
     /// they are marked on the sheet and are no findings yet.
     unwired: Vec<DrcViolation>,
     /// How much of the design the check stated.
@@ -253,8 +253,9 @@ pub struct DesignCheckRuntime {
     ///
     /// [`site_fingerprint`]: rspice_schematic_editor::view::violations::DrawnObjects::site_fingerprint
     pub drc_sites: Vec<u64>,
-    /// The pins of the active drawing nothing is wired to yet, which are no
-    /// findings until a check or a run asks for them, and where each sat.
+    /// The pins and bus taps of the active drawing nothing is wired to yet,
+    /// which are no findings until a check or a run asks for them, and where
+    /// each sat.
     pub unwired: Vec<DrcViolation>,
     pub unwired_sites: Vec<u64>,
     /// The same for the active drawing's cellview check, taken while it was

@@ -247,6 +247,47 @@ fn the_pins_of_a_part_not_wired_yet_are_no_findings_until_a_check_asks() {
     assert_eq!(quiet(&state).len(), 2, "the next part's");
 }
 
+/// A bus is tapped before a wire is drawn from the tap, so a tap just placed
+/// is as quiet as an open pin: marked, and neither listed nor counted until a
+/// check asks. The next tap is quiet again.
+#[test]
+fn a_bus_tap_not_wired_yet_is_no_finding_until_a_check_asks() {
+    use rspice_app_state::state::{BusDeclaration, BusSlice, BusTapOrientation};
+    let mut state = open_state();
+    let start = Instant::now();
+    let _ = state.refresh_live_checks(start);
+    let bus = (state.model.schematic)
+        .add_bus(
+            vec![Point::new(400, 400), Point::new(600, 400)],
+            Some(BusDeclaration::parse("DATA[3:0]").expect("the bus's name")),
+        )
+        .expect("the bus is drawn");
+    let tap = |state: &mut AppState, bit: &str, x: i32| {
+        let slice = BusSlice::parse(bit).expect("the bit");
+        let (from, to) = (Point::new(x, 400), Point::new(x, 420));
+        let id = (state.model.schematic)
+            .place_bus_tap(bus, from, to, slice, BusTapOrientation::Down)
+            .expect("the bus is tapped");
+        settle(state, start);
+        format!("Bus tap #{id}")
+    };
+    let quiet = |state: &AppState| state.model.design_checks.unwired.len();
+
+    let first = tap(&mut state, "DATA[3]", 440);
+    assert!(rows_about(&state, &first).is_empty(), "{:?}", rows(&state));
+    assert_eq!(quiet(&state), 1);
+    state
+        .check_active_cellview()
+        .expect("the open cellview checks");
+    assert_eq!(rows_about(&state, &first).len(), 1, "{:?}", rows(&state));
+    assert_eq!(quiet(&state), 0);
+
+    let second = tap(&mut state, "DATA[2]", 480);
+    assert_eq!(rows_about(&state, &first).len(), 1, "asked about already");
+    assert!(rows_about(&state, &second).is_empty(), "{:?}", rows(&state));
+    assert_eq!(quiet(&state), 1);
+}
+
 /// A live finding and a check of the cellview's finding of the same rule and
 /// object are one finding under one identity, whichever stated it last.
 #[test]

@@ -53,6 +53,19 @@ impl DrcViolation {
         }
     }
 
+    /// What this says is not joined yet, as a pin of a part just placed is:
+    /// the pin by its part's number and its name, or a bus tap by its number.
+    pub fn open_end(&self) -> Option<(u64, Option<&str>)> {
+        match self.location.drawn() {
+            DrcLocation::BusTap { id }
+                if self.violation_type == DrcViolationType::DanglingBusTap =>
+            {
+                Some((*id, None))
+            }
+            _ => self.open_pin().map(|(part, pin)| (part, Some(pin))),
+        }
+    }
+
     /// Every open pin the row states, its own first.
     pub fn open_pins(&self) -> Vec<&str> {
         let beside = self.related.iter().filter_map(|related| {

@@ -27,8 +27,8 @@ const OPEN_HALF: f32 = 3.5;
 pub struct Marks<'a> {
     pub findings: &'a [DrcViolation],
     pub badges: &'a [BadgeGroup],
-    /// Each is a pin nothing is wired to yet, which is no finding: it has a
-    /// small open square and no severity.
+    /// Each is a pin or a bus tap nothing is wired to yet, which is no
+    /// finding: it has a small open square and no severity.
     pub open_pins: bool,
 }
 
@@ -369,7 +369,8 @@ const CARD_LINE: f32 = 340.0;
 
 /// The hover card: for each finding at the badge, its severity with the
 /// message, and what to do about it, in an elevated box clamped to the
-/// canvas. A pin that is not wired yet, one of `open_pins`, is only named.
+/// canvas. A pin or tap that is not wired yet, one of `open_pins`, is only
+/// named.
 fn draw_hover_card(
     painter: &Painter,
     viewport: &Viewport,

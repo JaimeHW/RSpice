@@ -209,15 +209,16 @@ impl Model {
         facts: SlotFacts,
     ) -> Result<(), String> {
         config.waivers.apply(&mut result);
-        // A part is placed before it is wired. Its open pins are findings
+        // A part is placed before it is wired, and a bus is tapped before a
+        // wire is drawn from the tap. The open pins and taps are findings
         // once a check or a run has met them; until then the sheet marks
         // them and nothing counts them.
-        let asked = self.open_pins_asked_about(&subject);
+        let asked = self.open_ends_asked_about(&subject);
         let unwired = result.take_where(|finding| {
             finding.counts()
                 && finding
-                    .open_pin()
-                    .is_some_and(|(part, pin)| !asked.contains(&(part, pin.to_owned())))
+                    .open_end()
+                    .is_some_and(|(of, pin)| !asked.contains(&(of, pin.map(str::to_owned))))
         });
         let inputs = DiagnosticInputs::LiveCheck {
             subject: subject.clone(),
@@ -243,21 +244,23 @@ impl Model {
         Ok(())
     }
 
-    /// The pins of `subject`'s drawing the last checks and runs over it found
-    /// open, by their part's number.
-    fn open_pins_asked_about(
+    /// The pins and bus taps of `subject`'s drawing the last checks and runs
+    /// over it found open, as [`DrcViolation::open_end`] names them.
+    ///
+    /// [`DrcViolation::open_end`]: rspice_design::drc::DrcViolation::open_end
+    fn open_ends_asked_about(
         &self,
         subject: &CellViewRef,
-    ) -> std::collections::HashSet<(u64, String)> {
+    ) -> std::collections::HashSet<(u64, Option<String>)> {
         let here = owner_key(subject);
         let mut asked = std::collections::HashSet::new();
         for check in self.design_checks.receipts.values() {
             for finding in check.result.violations() {
-                let Some((part, pin)) = finding.open_pin() else {
+                let Some((of, pin)) = finding.open_end() else {
                     continue;
                 };
                 if owner_key(drawn_place(&check.subject, &finding.location).0) == here {
-                    asked.insert((part, pin.to_owned()));
+                    asked.insert((of, pin.map(str::to_owned)));
                 }
             }
         }
