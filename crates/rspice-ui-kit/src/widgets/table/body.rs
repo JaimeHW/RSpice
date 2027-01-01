@@ -889,14 +889,18 @@ impl DataTable<'_> {
                     Some(lead) => format!("{lead} {}", column.head),
                     None => column.head.clone(),
                 };
+                let edit_font = if self.edits_as_read {
+                    font
+                } else {
+                    theme::mono(tokens::FS_0, FontWeight::Regular)
+                };
                 // A refused text keeps its field, as wide as the text, and
                 // the note takes the room after it.
                 let field = match refused {
                     Some(_) => {
-                        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
                         let text = ui
                             .painter()
-                            .layout_no_wrap(open.text.clone(), font, t.color.text)
+                            .layout_no_wrap(open.text.clone(), edit_font.clone(), t.color.text)
                             .size()
                             .x;
                         let width = (text + REFUSED_FIELD_SLACK).clamp(
@@ -905,10 +909,11 @@ impl DataTable<'_> {
                         );
                         after_lead.with_max_x(after_lead.min.x + width)
                     }
+                    None if self.edits_as_read => cell_rect.with_min_x(span.min - CELL_PAD),
                     None => after_lead,
                 };
                 let (outcome, onward) =
-                    self.edit_cell(ui, (index, &name), column, field, clip, open);
+                    self.edit_cell(ui, (index, &name), (column, edit_font), field, clip, open);
                 open_field = Some(field.intersect(clip));
                 if refused.is_some() {
                     noted = Some(Noted {
@@ -1486,13 +1491,14 @@ impl DataTable<'_> {
     /// report how it closed, and, when Tab or Shift+Tab closed it, which way
     /// the reader moved on.
     ///
-    /// The field's words sit where the cell's did: the same mono face, the same
-    /// edge, the same padding, so opening a cell moves nothing but the caret.
+    /// The field's words sit where the cell's did: in `font`, on the same
+    /// edge, with the same padding, so opening a cell moves nothing but the
+    /// caret.
     pub(super) fn edit_cell(
         &self,
         ui: &mut Ui,
         (index, name): (usize, &str),
-        column: &Column,
+        (column, font): (&Column, egui::FontId),
         cell: Rect,
         clip: Rect,
         editor: &mut CellEditor<'_>,
@@ -1529,14 +1535,14 @@ impl DataTable<'_> {
         let mut place = ui.new_child(egui::UiBuilder::new().max_rect(field));
         place.set_clip_rect(clip);
         let hint = egui::RichText::new(self.editing_hint.unwrap_or_default())
-            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+            .font(font.clone())
             .color(Tokens::get(ui.ctx()).color.text_faint);
         let response = place.put(
             field,
             egui::TextEdit::singleline(editor.text)
                 .id(id)
                 .hint_text(hint)
-                .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+                .font(font)
                 .horizontal_align(match column.align {
                     Align::Left => egui::Align::LEFT,
                     Align::Right => egui::Align::RIGHT,

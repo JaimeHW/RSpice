@@ -154,7 +154,7 @@ impl DataTable<'_> {
                     .edit_cell(
                         ui,
                         (usize::MAX, column.head()),
-                        column,
+                        (column, theme::mono(tokens::FS_0, FontWeight::Regular)),
                         cell,
                         clip,
                         &mut field,

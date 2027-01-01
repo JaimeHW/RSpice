@@ -1381,6 +1381,8 @@ pub struct DataTable<'a> {
     editor: Option<CellEditor<'a>>,
     /// What the open cell's field shows faint while it is empty.
     editing_hint: Option<&'a str>,
+    /// The open cell's field holds its words as the cell shows them.
+    edits_as_read: bool,
     editor_refusal: Option<&'a str>,
     state: Option<&'a mut TableState>,
     keys: Option<&'a [RowKey]>,
@@ -1856,6 +1858,7 @@ impl<'a> DataTable<'a> {
             panel: PanelFit::Free,
             editor: None,
             editing_hint: None,
+            edits_as_read: false,
             editor_refusal: None,
             state: None,
             keys: None,
@@ -1984,6 +1987,14 @@ impl<'a> DataTable<'a> {
     /// The cell open for entry, painted as a field in its place.
     pub fn editing(mut self, editor: Option<CellEditor<'a>>) -> Self {
         self.editor = editor;
+        self
+    }
+
+    /// The open cell's field holds its words in the face, at the size and in
+    /// the place the cell shows them, for names that are words. Without it
+    /// the field is in mono, as values are typed.
+    pub fn edits_as_read(mut self) -> Self {
+        self.edits_as_read = true;
         self
     }
 
