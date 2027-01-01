@@ -8,7 +8,9 @@ use super::Desk;
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows};
 use crate::workbench::cloud::commands::CloudCommand;
 use crate::workbench::publish::words;
-use crate::workbench::window_parts::{WIDE, keep_within, parted_bar, sentence, small};
+use crate::workbench::window_parts::{
+    BAR_HEIGHT, WIDE, faint, keep_within, parted_bar, sentence, small,
+};
 
 const TITLE: &str = "Save to cloud";
 
@@ -201,8 +203,9 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
     }
     let Some(storage) = facts.storage else {
         if !facts.no_connection {
-            rows.content("Storage", |ui, _| storage_bar(ui, 0.0, 0.0));
-            rows.derived("Asking the server");
+            rows.content("Storage", |ui, _| {
+                storage_bar(ui, 0.0, 0.0, "Asking the server");
+            });
         }
         return;
     };
@@ -212,21 +215,24 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
     });
     let (used, limit) = (storage.used_bytes, storage.limit_bytes);
     let share = |bytes: u64| (bytes as f64 / limit.max(1) as f64) as f32;
-    rows.content("Storage", |ui, _| storage_bar(ui, share(used), share(size)));
     let mut said = format!("{} used", words::part_of(used, limit));
     if size > 0 {
         let after = words::in_unit(used + size, limit);
         said.push_str(&format!(", {after} with this project"));
     }
-    rows.derived(&said);
+    rows.content("Storage", |ui, _| {
+        storage_bar(ui, share(used), share(size), &said);
+    });
 }
 
-/// The bar of the storage, level with its label.
-fn storage_bar(ui: &mut Ui, used: f32, added: f32) {
+/// The bar of the storage, level with its label, and what it says close
+/// under it.
+fn storage_bar(ui: &mut Ui, used: f32, added: f32, said: &str) {
     let height = crate::ui::tokens::Tokens::get(ui.ctx()).metrics.ctl_h;
-    let line = egui::vec2(ui.available_width(), height);
-    let middle = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(line, middle, |ui| parted_bar(ui, used, added));
+    ui.add_space((height - BAR_HEIGHT) * 0.5);
+    parted_bar(ui, used, added);
+    ui.add_space(6.0);
+    ui.add(faint(ui, said).wrap());
 }
 
 /// "2 files outside the project's folder stay on this computer: nmos.lib and

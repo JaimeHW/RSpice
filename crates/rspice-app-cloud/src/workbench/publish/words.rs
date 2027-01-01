@@ -229,3 +229,31 @@ pub(crate) fn joined<T: AsRef<str>>(names: &[T]) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_said_in_the_unit_of_the_whole() {
+        assert_eq!(size(96_000), "96 KB");
+        assert_eq!(size(5_400_000), "5.4 MB");
+        assert_eq!(size(214_000_000), "214 MB");
+        // Rounded up to a thousand, it is the next unit.
+        assert_eq!(size(999_600_000), "1.0 GB");
+        assert_eq!(size(20_000_000_000), "20 GB");
+        assert_eq!(part_of(1_200_000_000, 1_900_000_000), "1.2 GB of 1.9 GB");
+        assert_eq!(part_of(700_000_000, 20_000_000_000), "0.7 GB of 20 GB");
+        assert_eq!(part_of(0, 1_900_000_000), "0 KB of 1.9 GB");
+        assert_eq!(part_of(12_000_000, 1_900_000_000), "12 MB of 1.9 GB");
+        // What does not fit never reads as if it did.
+        let limit = 20_000_000_000;
+        let said = |needs, free| {
+            let (needs, free) = needs_and_free(needs, free, limit);
+            format!("{needs}, {free}")
+        };
+        assert_eq!(said(1_900_000_000, 700_000_000), "1.9 GB, 0.7 GB");
+        assert_eq!(said(1_912_000_000, 1_908_000_000), "1912 MB, 1908 MB");
+        assert_eq!(said(1_912_400_000, 1_912_100_000), "1912400 KB, 1912100 KB");
+    }
+}

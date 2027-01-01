@@ -2298,7 +2298,12 @@ impl<'a> Dialog<'a> {
                     }
                     return;
                 }
-                ui.horizontal(|ui| {
+                // As tall as `footer_height` counts it, so the strip fills
+                // the surface to its bottom edge.
+                let height = large_targets.unwrap_or(ui.spacing().interact_size.y);
+                let row = vec2(ui.available_width(), height);
+                let middle = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, middle, |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for (index, (label, enabled, _)) in self.leading.iter().enumerate() {
                         let button = crate::widgets::Button::new(label).enabled(*enabled);

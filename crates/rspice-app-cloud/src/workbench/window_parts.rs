@@ -17,7 +17,7 @@ pub(crate) const SMALL: f32 = 460.0;
 /// How long something is read before a window says so.
 pub(crate) const QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 
-const BAR_HEIGHT: f32 = 4.0;
+pub(crate) const BAR_HEIGHT: f32 = 4.0;
 
 /// A small window about `says`.
 pub(crate) fn small(title: &str, primary: &str, says: &str) -> Dialog<'static> {

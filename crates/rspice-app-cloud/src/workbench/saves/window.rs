@@ -242,10 +242,15 @@ fn table_height(ui: &Ui, rows: usize, below: f32) -> f32 {
     lines.head + (rows as f32).min(fit.max(FEWEST_ROWS)) * lines.row
 }
 
-/// Remember how tall what stands under a table is, for the next time that the
-/// table is drawn.
+/// Draw the rule between a table and what stands under it, and remember how
+/// tall that is for the next time that the table is drawn.
 fn keep_below(ui: &Ui, table_end: f32, below: &mut f32) {
     let now = ui.min_rect().bottom() - table_end;
+    if now > 0.5 {
+        let rule = egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border);
+        let across = ui.max_rect().x_range();
+        ui.painter().hline(across, table_end - 0.5, rule);
+    }
     if (now - *below).abs() > 0.5 {
         *below = now;
         ui.ctx()

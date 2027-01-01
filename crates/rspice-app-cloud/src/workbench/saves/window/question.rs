@@ -257,11 +257,12 @@ fn draw_both(ui: &mut Ui, cloud: &ProjectVersion, here: &LocalVersion) {
     let fitted = |ui: &Ui, head: &str, index: usize| {
         fitted_standard_width(ui, head, cells.iter().map(|row| &row[index]))
     };
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
     let columns = [
-        Column::words("Where", fitted(ui, "Where", 0)).unsortable(),
+        Column::words("Where", fitted(ui, "Where", 0) + edge).unsortable(),
         Column::words("Saved", fitted(ui, "Saved", 1)).unsortable(),
         Column::reading("Computer", 100.0).unsortable(),
-        Column::number("Size", fitted(ui, "Size", 3) + DIALOG_BODY_INSET - CELL_PAD).unsortable(),
+        Column::number("Size", fitted(ui, "Size", 3) + edge).unsortable(),
     ];
     DataTable::new("rspice.two-versions", &columns, cells.len())
         .standard_rows()

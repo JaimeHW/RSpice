@@ -451,15 +451,14 @@ fn draw_table<'a>(
     computers.dedup();
     let computers: Vec<Cell> = computers.into_iter().map(Cell::text).collect();
     let computer = fitted_standard_width(ui, "Computer", &computers).min(WIDEST_COMPUTER);
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let saved = fitted_standard_width(ui, "Saved", &dates) + edge;
+    let size = fitted_standard_width(ui, "Size", &sizes) + edge;
     let columns = [
-        Column::words("Saved", fitted_standard_width(ui, "Saved", &dates)).unsortable(),
+        Column::words("Saved", saved).unsortable(),
         Column::words("Computer", computer).unsortable(),
         Column::reading("Contents", 120.0).unsortable(),
-        Column::number(
-            "Size",
-            fitted_standard_width(ui, "Size", &sizes) + DIALOG_BODY_INSET - CELL_PAD,
-        )
-        .unsortable(),
+        Column::number("Size", size).unsortable(),
     ];
     let size = egui::vec2(
         ui.available_width(),

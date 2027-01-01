@@ -69,3 +69,32 @@ pub(super) fn is_a_question(sending: &Sending) -> bool {
         }
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time_compat::Instant;
+
+    #[test]
+    fn a_save_says_how_far_it_is_only_after_a_few_seconds() {
+        let sending = |seconds, bytes| {
+            let ago = std::time::Duration::from_secs(seconds);
+            said(&Sending::UnderWay {
+                bytes,
+                since: Instant::now().checked_sub(ago).expect("a moment ago"),
+                size: 1_900_000_000,
+                saved_at: "2026-12-29T20:02:00Z".to_owned(),
+            })
+            .expect("it says something")
+        };
+        let bytes = Some((1_200_000_000, 1_900_000_000));
+        let first = sending(1, bytes);
+        assert_eq!(first.words, "Sending…");
+        assert!(first.says_more_in.is_some());
+        let later = sending(4, bytes);
+        assert_eq!(later.words, "Sending, 1.2 GB of 1.9 GB");
+        // Nothing asks for a new picture while nothing changes.
+        assert_eq!(later.says_more_in, None);
+        assert_eq!(sending(4, None).says_more_in, None);
+    }
+}
