@@ -21,6 +21,7 @@ mod here;
 mod made;
 mod netlist;
 mod outline;
+mod picture;
 mod project;
 mod results;
 mod texts;

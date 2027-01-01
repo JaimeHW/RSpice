@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rspice_design::connectivity::summary::DesignNet;
+use rspice_design::library::LibraryCatalog;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::document::SchematicDocument;
@@ -14,6 +15,8 @@ use rspice_design::schematic::owned::Schematic;
 use rspice_design::schematic::value_label::component_value_label;
 use rspice_design::schematic::wire::WireSegment;
 use rspice_design::symbol_resolver::SymbolResolver;
+use rspice_design_model::cell_view::CellViewRef;
+use rspice_design_model::design_management::SheetId;
 use rspice_hardcopy::render::{
     PART_NAME_INK, PART_VALUE_INK, SceneFill, SceneFont, ScenePoint, ScenePrimitive,
     SceneTextRotation, SemanticColor, SheetObject, SheetObjects, StrokePattern, StrokeStyle,
@@ -24,6 +27,7 @@ use rspice_hardcopy::sources::{
 };
 use rspice_hardcopy_contract::HardcopyScope;
 use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
+use rspice_project::ProjectWorkspace;
 use rspice_publication::format::{Align, Drawing, Ink, Item, Shape, Step};
 use uuid::Uuid;
 
@@ -43,6 +47,24 @@ pub(crate) struct SheetDrawing {
     pub references: ConnectorReferences,
 }
 
+/// What a project draws its sheets from.
+pub(crate) struct Sources<'a> {
+    pub content: &'a ProjectWorkspace,
+    pub catalog: &'a LibraryCatalog,
+    pub labels: SchematicParameterLabelVisibility,
+}
+
+/// Which sheet of a project is drawn.
+pub(crate) struct SheetOf<'a> {
+    pub reference: &'a CellViewRef,
+    pub page: Option<SheetId>,
+    pub name: &'a str,
+    /// The nets that its wires belong to.
+    pub nets: &'a [DesignNet],
+    /// The sheet that each of its blocks opens, by the block's id.
+    pub opens: HashMap<u64, usize>,
+}
+
 /// Draws the sheet `index` of `circuit`. `None` for a sheet with nothing on
 /// it.
 pub(crate) fn draw(
@@ -53,25 +75,45 @@ pub(crate) fn draw(
 ) -> Result<Option<SheetDrawing>, BuildError> {
     let sheet = &circuit.sheets[index];
     let master = &circuit.masters[sheet.master];
-    let failed = |reason: String| BuildError::Sheet {
-        name: sheet.name.clone(),
-        reason,
-    };
     let Some(authored) = drawing_of(model, &master.reference) else {
         return Ok(None);
     };
-    let content = &model.workspace.content;
+    let sources = Sources {
+        content: &model.workspace.content,
+        catalog: model.library_manager.catalog(),
+        labels,
+    };
+    let of = SheetOf {
+        reference: &master.reference,
+        page: sheet.page,
+        name: &sheet.name,
+        nets: &master.nets,
+        opens: (master.opens.iter())
+            .filter_map(|(id, key)| Some((*id, circuit.first_page(key)?)))
+            .collect(),
+    };
+    draw_sheet(&sources, &authored, of)
+}
+
+/// Draws one sheet of the schematic `authored`. `None` when nothing is on it.
+pub(crate) fn draw_sheet(
+    sources: &Sources<'_>,
+    authored: &Schematic,
+    sheet: SheetOf<'_>,
+) -> Result<Option<SheetDrawing>, BuildError> {
+    let failed = |reason: String| BuildError::Sheet {
+        name: sheet.name.to_owned(),
+        reason,
+    };
+    let content = sources.content;
     let stimuli = &content.stimulus_library;
-    let schematic = stimuli.lettered(&authored);
+    let schematic = stimuli.lettered(authored);
     let document = schematic.document();
     if is_empty(document) {
         return Ok(None);
     }
-    let resolver = SymbolResolver::<Schematic>::new(
-        model.library_manager.catalog(),
-        &content.schematic_buffers,
-    );
-    let key = master.reference.key();
+    let resolver = SymbolResolver::<Schematic>::new(sources.catalog, &content.schematic_buffers);
+    let key = sheet.reference.key();
     let settings = content.design_management.drawing_sheet_settings();
     let identity = HardcopySourceIdentity::try_new(
         format!("page:{key}"),
@@ -81,7 +123,7 @@ pub(crate) fn draw(
         ))
         .map_err(|error| failed(error.to_string()))?,
         content.project.revision(),
-        sheet.name.clone(),
+        sheet.name.to_owned(),
     )
     .map_err(|error| failed(error.to_string()))?;
     let source = resolve_schematic_source(SchematicHardcopySource {
@@ -99,7 +141,7 @@ pub(crate) fn draw(
         project_title_block_field_values: Some(&settings.title_block_field_values),
         project_owner_logo: None,
         scope: HardcopyScope::CurrentSheet,
-        parameter_labels: labels,
+        parameter_labels: sources.labels,
         stimulus_marks: stimuli.marks(document),
         // The page letters the values of the run its reader chooses.
         solved_values: None,
@@ -122,12 +164,8 @@ pub(crate) fn draw(
     let items = Items {
         scale,
         document,
-        nets: NetsOfSheet::new(document, &master.nets),
-        opens: master
-            .opens
-            .iter()
-            .filter_map(|(id, key)| Some((*id, circuit.first_page(key)?)))
-            .collect(),
+        nets: NetsOfSheet::new(document, sheet.nets),
+        opens: sheet.opens,
     }
     .of(drawn);
     let Some(bounds) = bounds_of(&items) else {
