@@ -159,6 +159,28 @@ impl Cursor {
 }
 
 impl CalculatorExpr {
+    /// Every signal the expression reads, in the order it names them, each
+    /// with the other run it reads it from, where it names one.
+    #[must_use]
+    pub fn signals(&self) -> Vec<(&str, Option<&str>)> {
+        let mut signals = Vec::new();
+        let mut pending = vec![self];
+        while let Some(expr) = pending.pop() {
+            match expr {
+                Self::WaveformRef { signal, dataset } => {
+                    signals.push((signal.as_str(), dataset.as_deref()));
+                }
+                Self::BinaryOp { left, right, .. } => {
+                    pending.extend([right.as_ref(), left.as_ref()]);
+                }
+                Self::UnaryOp { operand, .. } => pending.push(operand),
+                Self::FunctionCall { args, .. } => pending.extend(args.iter().rev()),
+                Self::Number(_) | Self::Constant(_) | Self::Keyword(_) => {}
+            }
+        }
+        signals
+    }
+
     /// Helper to create a binary operation
     pub fn binary(op: BinaryOp, left: Self, right: Self) -> Self {
         Self::BinaryOp {

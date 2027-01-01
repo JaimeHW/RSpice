@@ -119,29 +119,13 @@ fn read(values: &crate::waveform::WaveformValues, what: &str) -> Result<Vec<f64>
 #[must_use]
 pub fn named_runs(expr: &CalculatorExpr) -> Vec<(String, String)> {
     let mut named: Vec<(String, String)> = Vec::new();
-    let mut pending = vec![expr];
-    while let Some(expr) = pending.pop() {
-        match expr {
-            CalculatorExpr::WaveformRef {
-                signal,
-                dataset: Some(dataset),
-            } => {
-                if !named
-                    .iter()
-                    .any(|(_, run)| run.eq_ignore_ascii_case(dataset))
-                {
-                    named.push((signal.clone(), dataset.clone()));
-                }
-            }
-            CalculatorExpr::BinaryOp { left, right, .. } => {
-                pending.extend([right.as_ref(), left.as_ref()]);
-            }
-            CalculatorExpr::UnaryOp { operand, .. } => pending.push(operand),
-            CalculatorExpr::FunctionCall { args, .. } => pending.extend(args.iter().rev()),
-            CalculatorExpr::WaveformRef { dataset: None, .. }
-            | CalculatorExpr::Number(_)
-            | CalculatorExpr::Constant(_)
-            | CalculatorExpr::Keyword(_) => {}
+    for (signal, dataset) in expr.signals() {
+        let Some(dataset) = dataset else { continue };
+        if !named
+            .iter()
+            .any(|(_, run)| run.eq_ignore_ascii_case(dataset))
+        {
+            named.push((signal.to_owned(), dataset.to_owned()));
         }
     }
     named

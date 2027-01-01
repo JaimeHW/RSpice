@@ -140,9 +140,7 @@ pub fn engine_event_saves(
             // them.
             return None;
         };
-        let mut signals = Vec::new();
-        waveform_signals(&expression, &mut signals);
-        for signal in signals {
+        for signal in waveform_signals(&expression) {
             let signal = signal.trim();
             let Some(net) = signal
                 .get(..2)
@@ -340,12 +338,10 @@ impl EngineSaveList {
             rspice_results::spice_value::parse_spice_literal,
         )
         .map_err(|_| Unreadable)?;
-        let mut signals = Vec::new();
-        waveform_signals(&expression, &mut signals);
-        for signal in signals {
+        for signal in waveform_signals(&expression) {
             let named = outputs
                 .iter()
-                .find(|other| other.name.eq_ignore_ascii_case(&signal));
+                .find(|other| other.name.eq_ignore_ascii_case(signal));
             match named {
                 Some(named) if !naming.contains(&signal.to_ascii_lowercase()) => {
                     self.add_output(named, outputs, naming)?;
@@ -358,7 +354,7 @@ impl EngineSaveList {
                     if !signal.contains('(')
                         && !signal.eq_ignore_ascii_case(output.source_expression.trim()) => {}
                 _ => {
-                    if let Some(signal) = deck_signal(&signal) {
+                    if let Some(signal) = deck_signal(signal) {
                         self.push(signal);
                     }
                 }
@@ -397,11 +393,9 @@ impl EngineSaveList {
                         rspice_results::spice_value::parse_spice_literal,
                     )
                     .map_err(|_| Unreadable)?;
-                    let mut signals = Vec::new();
-                    waveform_signals(&expression, &mut signals);
-                    signals
-                        .iter()
-                        .filter_map(|signal| deck_signal(signal))
+                    waveform_signals(&expression)
+                        .into_iter()
+                        .filter_map(deck_signal)
                         .for_each(|signal| self.push(signal));
                 } else {
                     self.push(deck_signal(output).ok_or(Unreadable)?);
@@ -415,27 +409,12 @@ impl EngineSaveList {
 
 /// Every signal an expression reads from the run it is evaluated on, as the
 /// calculator spells it. A signal read from another run is that run's.
-fn waveform_signals(expression: &CalculatorExpr, out: &mut Vec<String>) {
-    match expression {
-        CalculatorExpr::WaveformRef {
-            signal,
-            dataset: None,
-        } => out.push(signal.clone()),
-        CalculatorExpr::BinaryOp { left, right, .. } => {
-            waveform_signals(left, out);
-            waveform_signals(right, out);
-        }
-        CalculatorExpr::UnaryOp { operand, .. } => waveform_signals(operand, out),
-        CalculatorExpr::FunctionCall { args, .. } => {
-            for argument in args {
-                waveform_signals(argument, out);
-            }
-        }
-        CalculatorExpr::WaveformRef { .. }
-        | CalculatorExpr::Number(_)
-        | CalculatorExpr::Constant(_)
-        | CalculatorExpr::Keyword(_) => {}
-    }
+fn waveform_signals(expression: &CalculatorExpr) -> Vec<&str> {
+    let signals = expression.signals().into_iter();
+    signals
+        .filter(|(_, run)| run.is_none())
+        .map(|(signal, _)| signal)
+        .collect()
 }
 
 /// `signal` as the deck's save statement names it: a voltage or current
