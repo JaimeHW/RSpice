@@ -90,6 +90,9 @@ pub struct CaseSpec {
     /// Root selected by the suite's `-s` flag.
     pub top_module: Option<String>,
     pub plusargs: Vec<String>,
+    /// `-gno-icarus-misc`, unless a later `-gicarus-misc` restores them.
+    #[serde(default)]
+    pub no_icarus_misc: bool,
     /// Read the extended keyword set for `-gverilog-ams` only.
     pub ams: bool,
     /// Explicit SV mode even for the suite's .v sources. Only the Icarus
@@ -118,11 +121,18 @@ impl CaseSpec {
             .rev()
             .find_map(|arg| arg.strip_prefix("-T"))
             .map(str::to_owned);
+        let no_icarus_misc = entry
+            .args
+            .iter()
+            .rev()
+            .find(|arg| *arg == "-gno-icarus-misc" || *arg == "-gicarus-misc")
+            .is_some_and(|arg| arg == "-gno-icarus-misc");
         Self {
             root: root.to_path_buf(),
             source: PathBuf::from(entry.source.to_string_lossy().replace('\\', "/")),
             top_module: entry.module.clone(),
             plusargs: entry.plusargs.clone(),
+            no_icarus_misc,
             ams: entry.args.iter().any(|arg| arg == super::select::AMS_FLAG),
             systemverilog: super::select::sv_generation(entry).is_some(),
             specify: entry.args.iter().any(|arg| arg == "-gspecify"),
@@ -244,7 +254,12 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
             Schedule::Source => HdlSchedule::Source,
             Schedule::Reverse => HdlSchedule::ReverseActive,
         },
-        icarus_extensions: true,
+        icarus_extensions: !spec.no_icarus_misc,
+        // Icarus reads a module that declares no time scale in seconds.
+        default_time_scale: Some(
+            rspice_core::xspice::verilog::ModuleTimeScale::new(0, 0)
+                .expect("one second is a time scale"),
+        ),
         ..HdlTestbenchOptions::default()
     };
     let sources = [(spec.source.clone(), text)];
