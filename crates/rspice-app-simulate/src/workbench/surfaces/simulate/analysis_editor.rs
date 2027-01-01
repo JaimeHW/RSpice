@@ -178,12 +178,7 @@ pub(super) fn analysis_editor(
         Some(DraftEdit::Analysis { draft, .. }) => (**draft).clone(),
         _ => selected.draft.clone(),
     };
-    drafts::begin_form(
-        ui,
-        held,
-        cx.model.preferences.quantity_presentation_policy(),
-        cx.wb.number_locale,
-    );
+    drafts::begin_form(ui, held, cx.model, cx.wb.number_locale);
     // The names picked on the schematic for this analysis's fields. A pick
     // the reader came back from without a click is given up: its field is in
     // view again, and a later click on the drawing must not land in it.
@@ -1045,12 +1040,7 @@ pub(crate) fn inline_form(
         Some(DraftEdit::Analysis { draft, .. }) => (**draft).clone(),
         _ => committed.clone(),
     };
-    drafts::begin_form(
-        ui,
-        held,
-        cx.model.preferences.quantity_presentation_policy(),
-        cx.wb.number_locale,
-    );
+    drafts::begin_form(ui, held, cx.model, cx.wb.number_locale);
     let pick_owner = pick_owner(id);
     let picked = name_field::take_picked_names(cx.wb, &pick_owner)
         .into_iter()

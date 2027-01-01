@@ -11,13 +11,17 @@
 use egui::{Id, Response, Stroke, Ui};
 use rspice_simulation::test_values::TestValues;
 use rspice_simulation_contract::design_variable_quantity::typed_quantity;
-use rspice_simulation_contract::field_expressions::is_typed_expression;
+use rspice_simulation_contract::field_expressions::{holds_expression, is_typed_expression};
 
 use crate::product::AnalysisInstanceId;
-use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
+use crate::quantity::{
+    QuantityPresentationPolicy, StatedUnit, UiNumberLocale, format_engineering_value,
+    parse_engineering_value,
+};
 use crate::simulation::plan::{AnalysisDraft, NumericOverrideOption};
 use crate::state::SimulationPage;
-use crate::ui::tokens::Tokens;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -274,10 +278,77 @@ fn unit_slot() -> Id {
     Id::new("rspice.simulate.typed-unit")
 }
 
-/// Where the form of an analysis notes that its fields take expressions of
-/// the test's variables.
+/// Where the form of an analysis leaves what the expressions in its fields
+/// are worth: only its fields take expressions of the test's variables.
 fn expressions_slot() -> Id {
     Id::new("rspice.simulate.takes-expressions")
+}
+
+/// What the expressions in the fields of the form that draws are worth.
+#[derive(Clone)]
+struct ExpressionValues {
+    values: std::sync::Arc<TestValues>,
+    /// The test's own temperature.
+    celsius: f64,
+    /// How many significant digits the reader has numbers shown with.
+    digits: usize,
+}
+
+impl ExpressionValues {
+    /// What `text`, held by a field of `unit`, is worth, as its reader writes
+    /// numbers, where it holds an expression and every number in it reads.
+    fn result(&self, text: &str, unit: &str) -> Option<String> {
+        if !holds_expression(text) {
+            return None;
+        }
+        let worked_out = self.values.work_out_text(text, self.celsius).ok()?;
+        let numbers = worked_out
+            .split(',')
+            .map(|entry| parse_engineering_value(entry.trim()).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some(match numbers.as_slice() {
+            [number] => rspice_results::number_format::fmt_reading(*number, unit, self.digits),
+            numbers => numbers
+                .iter()
+                .map(|number| format_engineering_value(*number))
+                .collect::<Vec<_>>()
+                .join(", "),
+        })
+    }
+}
+
+/// State what the expression in the field `response` drew is worth, muted at
+/// the field's right end behind its `text`. Where the two do not both fit,
+/// the pointer over the field shows it.
+fn state_result(ui: &Ui, response: Response, text: &str, unit: &str) -> Response {
+    let Some(result) = ui
+        .data(|data| data.get_temp::<ExpressionValues>(expressions_slot()))
+        .and_then(|values| values.result(text, unit))
+    else {
+        return response;
+    };
+    let result = format!("= {result}");
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(result.clone());
+    });
+    let t = Tokens::get(ui.ctx());
+    let painter = ui.painter();
+    let typed = painter.layout_no_wrap(text.to_owned(), theme::field_mono(), t.color.text);
+    let stated = painter.layout_no_wrap(
+        result.clone(),
+        theme::mono(tokens::FS_0, FontWeight::Regular),
+        t.color.text_dim,
+    );
+    let needed = typed.size().x + stated.size().x + 2.0 * tokens::FIELD_TEXT_INSET;
+    if needed + tokens::FORM_ROW_GAP > response.rect.width() {
+        return response.on_hover_text(result);
+    }
+    let at = egui::pos2(
+        response.rect.right() - tokens::FIELD_TEXT_INSET - stated.size().x,
+        response.rect.center().y - stated.size().y * 0.5,
+    );
+    painter.galley(at, stated, t.color.text_dim);
+    response
 }
 
 /// What an analysis's field of `unit` is to hold for the typed `text`, as
@@ -377,8 +448,8 @@ pub(crate) fn value_text(
         let read = match expected {
             Some(Expected::Number(unit, policy, locale)) => {
                 let takes_expressions = ui
-                    .data(|data| data.get_temp::<bool>(expressions_slot()))
-                    .unwrap_or_default();
+                    .data(|data| data.get_temp::<ExpressionValues>(expressions_slot()))
+                    .is_some();
                 if takes_expressions {
                     read_number_or_expression(&text, unit, policy, locale)
                 } else {
@@ -409,7 +480,11 @@ pub(crate) fn value_text(
     } else if response.lost_focus() {
         ui.data_mut(|data| data.remove::<TypedValue>(typed_slot()));
     }
-    response
+    let unit = match expected {
+        Some(Expected::Number(unit, ..)) => unit.unit(),
+        Some(Expected::List) | None => "",
+    };
+    state_result(ui, response, value, unit)
 }
 
 /// Where a form keeps, while a field of it holds text it did not commit, the
@@ -449,13 +524,14 @@ pub(super) fn unread_field(ui: &Ui, field: Id) -> Option<String> {
         .map(|(_, reason)| reason.clone())
 }
 
-/// Before a form draws: tell `open`'s field what to do this frame, forget
-/// which field had the keyboard last frame, and note how the reader writes
-/// numbers.
+/// Before the form of an analysis of `model`'s open test draws: tell
+/// `open`'s field what to do this frame, forget which field had the keyboard
+/// last frame, and note how the reader writes numbers and what the
+/// expressions in the form's fields are worth.
 pub(super) fn begin_form(
     ui: &Ui,
     open: Option<&mut OpenDraft>,
-    policy: QuantityPresentationPolicy,
+    model: &Model,
     locale: UiNumberLocale,
 ) {
     if open.is_none() {
@@ -467,9 +543,14 @@ pub(super) fn begin_form(
         refocus: std::mem::take(&mut open.refocus),
         refusal: open.refusal.clone(),
     });
-    note_spelling(ui, policy, locale);
+    note_spelling(ui, model.preferences.quantity_presentation_policy(), locale);
+    let values = ExpressionValues {
+        values: model.field_values(),
+        celsius: model.sim_setup.reference_pvt.temperature_celsius,
+        digits: super::page_variables::significant_digits(model),
+    };
     ui.data_mut(|data| {
-        data.insert_temp(expressions_slot(), true);
+        data.insert_temp(expressions_slot(), values);
         data.insert_temp(cue_slot(), cue);
         data.remove::<OpenField>(mark_slot());
     });
@@ -479,7 +560,7 @@ pub(super) fn begin_form(
 pub(super) fn end_form(ui: &Ui) -> Option<OpenField> {
     ui.data_mut(|data| {
         data.remove::<FieldCue>(cue_slot());
-        data.remove::<bool>(expressions_slot());
+        data.remove::<ExpressionValues>(expressions_slot());
         let open = data.get_temp::<OpenField>(mark_slot());
         data.remove::<OpenField>(mark_slot());
         open

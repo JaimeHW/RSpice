@@ -16,7 +16,9 @@ use rspice_simulation_contract::design_variable_resolution::{
     is_known_to_the_engine, parameters_named_in,
 };
 use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
-use rspice_simulation_contract::field_expressions::{Unreadable, reads_expressions, work_out};
+use rspice_simulation_contract::field_expressions::{
+    Unreadable, reads_expressions, work_out, worked_out_text,
+};
 use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_vocabulary::product::AnalysisInstanceId;
 
@@ -212,6 +214,18 @@ impl TestValues {
         let mut context = self.context();
         context.set_circuit_temperature(celsius);
         work_out(draft, &mut |expression| self.number(expression, &context))
+    }
+
+    /// `text`, what a field holds, with the number each expression in it
+    /// gives at `celsius` in the expression's place.
+    ///
+    /// # Errors
+    ///
+    /// Why an expression in it gives no number.
+    pub fn work_out_text(&self, text: &str, celsius: f64) -> Result<String, String> {
+        let mut context = self.context();
+        context.set_circuit_temperature(celsius);
+        worked_out_text(text, &mut |expression| self.number(expression, &context))
     }
 
     /// `plan` with every analysis's fields worked out at `celsius`, or `None`
