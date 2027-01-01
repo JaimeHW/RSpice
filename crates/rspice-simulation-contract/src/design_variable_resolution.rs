@@ -181,18 +181,13 @@ pub(crate) fn resolve_in_scopes(
             .iter()
             .find(|&&other| !matches!(values[other], Some(Ok(_))));
         let value = if let Some(&other) = failed {
-            Err(Unresolved::Reason(format!(
-                "uses {}, which has no value",
-                variables[other].name
-            )))
+            Err(uses_one_without_a_value(&variables[other]))
         } else {
             let expression = parsed[index]
                 .as_ref()
                 .expect("a variable with no parse error was parsed");
             match evaluate(expression, &context) {
-                Ok(value) if value.is_finite() => {
-                    within_bounds(&variables[index], value, &context).map(|()| value)
-                }
+                Ok(value) if value.is_finite() => Ok(value),
                 Ok(_) => Err(Unresolved::Reason(
                     "does not resolve to a finite number".to_owned(),
                 )),
@@ -218,10 +213,35 @@ pub(crate) fn resolve_in_scopes(
                 .copied()
                 .find(|&other| unresolved[other])
                 .expect("a variable left out of the deck order reads one with no value");
-            values[index] = Some(Err(Unresolved::Reason(format!(
-                "uses {}, which has no value",
-                variables[other].name
-            ))));
+            values[index] = Some(Err(uses_one_without_a_value(&variables[other])));
+        }
+    }
+
+    // A bound may name any other variable, so bounds are read once every
+    // variable has its value. One outside its own has none, nor has a
+    // variable that uses it.
+    let refused = values
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let Some(Ok(value)) = value else { return None };
+            within_bounds(&variables[index], *value, &context)
+                .err()
+                .map(|refusal| (index, refusal))
+        })
+        .collect::<Vec<_>>();
+    if !refused.is_empty() {
+        for (index, refusal) in refused {
+            values[index] = Some(Err(refusal));
+        }
+        for &index in &deck_order {
+            if matches!(values[index], Some(Ok(_)))
+                && let Some(&other) = needs[index]
+                    .iter()
+                    .find(|&&other| !matches!(values[other], Some(Ok(_))))
+            {
+                values[index] = Some(Err(uses_one_without_a_value(&variables[other])));
+            }
         }
     }
 
@@ -234,8 +254,13 @@ pub(crate) fn resolve_in_scopes(
     }
 }
 
+/// Why a variable that names `other`, which has no value, has none.
+fn uses_one_without_a_value(other: &DesignVariable) -> Unresolved {
+    Unresolved::Reason(format!("uses {}, which has no value", other.name))
+}
+
 /// Check `value` against the variable's bounds, each resolved against the
-/// values already known.
+/// values of every variable.
 fn within_bounds(
     variable: &DesignVariable,
     value: f64,
@@ -440,6 +465,44 @@ mod tests {
 
     fn reason(words: &str) -> Result<f64, Unresolved> {
         Err(Unresolved::Reason(words.to_owned()))
+    }
+
+    /// A bound names another variable wherever its name stands in the
+    /// alphabet, and a value outside such a bound is refused, as is what uses
+    /// it.
+    #[test]
+    fn a_bound_may_name_a_variable_that_comes_later() {
+        let bounded = |value: &str| {
+            let mut load = variable("RLOAD", value);
+            load.allowed_range = Some(DesignVariableRange {
+                minimum: "ZMIN".to_owned(),
+                maximum: "2*ZMAX".to_owned(),
+            });
+            resolve_design_variables(&[
+                load,
+                variable("ZMIN", "100"),
+                variable("ZMAX", "5k"),
+                variable("SHUNT", "RLOAD/2"),
+            ])
+        };
+        let within = bounded("1k");
+        assert_eq!(within.value(0), Some(&Ok(1e3)));
+        assert_eq!(within.value(3), Some(&Ok(500.0)));
+
+        let below = bounded("50");
+        assert_eq!(
+            below.value(0),
+            Some(&Err(Unresolved::OutsideRange {
+                value: 50.0,
+                minimum: "ZMIN".to_owned(),
+                maximum: "2*ZMAX".to_owned(),
+            }))
+        );
+        assert_eq!(below.value(1), Some(&Ok(100.0)));
+        assert_eq!(
+            below.value(3),
+            Some(&reason("uses RLOAD, which has no value"))
+        );
     }
 
     /// `W2 = 2*W1`, `VCM = VDD/2` and `fc = 1/(2*pi*R*C)` resolve, each after
