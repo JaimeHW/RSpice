@@ -17,7 +17,7 @@ use crate::results::visualization_document::{
     FamilyXDimension, FamilyXOrdering, MissingPointPolicy, Pane, ValueType,
 };
 
-const NO_FAMILY: &str = "The result holds no sweep, corner or Monte Carlo family.";
+const NO_FAMILY: &str = "No curve of this analysis runs across the points of the run.";
 
 /// Where the reader's family policy is kept.
 #[derive(Clone, Copy)]

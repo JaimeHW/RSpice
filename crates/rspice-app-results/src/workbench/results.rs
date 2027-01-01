@@ -769,7 +769,7 @@ impl CommandSet for ResultsCommand {
                     CommandAvailability::Available
                 } else if on_results_surface && retained.has_results() {
                     CommandAvailability::Disabled(
-                        "the result holds no sweep, corner or Monte Carlo family",
+                        "no curve of this analysis runs across the points of the run",
                     )
                 } else if !on_results_surface {
                     CommandAvailability::Disabled("open a result in Results")
