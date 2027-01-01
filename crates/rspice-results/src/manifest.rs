@@ -585,7 +585,7 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             ..
         } => format!(
             "{} / {} / {}",
-            floquet_manifest_count_label(multipliers.len(), floquet_evidence, "PSS multipliers"),
+            floquet_manifest_count_label(multipliers.len(), floquet_evidence),
             floquet_manifest_evidence_label(floquet_evidence),
             floquet_manifest_verdict_label(*stability_verdict),
         ),
@@ -673,8 +673,12 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
 fn floquet_manifest_count_label(
     count: usize,
     evidence: &crate::floquet::FloquetSpectrumEvidence,
-    noun: &str,
 ) -> String {
+    let noun = if count == 1 {
+        "PSS multiplier"
+    } else {
+        "PSS multipliers"
+    };
     if matches!(
         evidence,
         crate::floquet::FloquetSpectrumEvidence::Qualified { .. }

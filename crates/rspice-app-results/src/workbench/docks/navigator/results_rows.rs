@@ -368,8 +368,8 @@ pub fn retained_result_artifacts(
                 ResultArtifactKind::Array,
                 multipliers.len(),
                 Some(format!(
-                    "{} multipliers{} · {}",
-                    multipliers.len(),
+                    "{}{} · {}",
+                    counted(multipliers.len(), "multiplier", "multipliers"),
                     floquet_orbit_navigator_label(*orbit_kind),
                     floquet_verdict_navigator_label(*stability_verdict),
                 )),

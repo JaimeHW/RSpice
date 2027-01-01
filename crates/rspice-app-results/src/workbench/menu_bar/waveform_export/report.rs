@@ -126,7 +126,7 @@ pub(super) fn report_detail(summary: TypedCsvSummary) -> String {
             complete,
         } => format!(
             "{} with qualification results",
-            floquet_export_count_label(multiplier_count, complete, "PSS Floquet multipliers")
+            floquet_export_count_label(multiplier_count, complete)
         ),
         TypedCsvSummary::Sensitivity { row_count } => format!("{row_count} sensitivity rows"),
         TypedCsvSummary::Scalars { value_count } => format!("{} scalar values", value_count),
@@ -179,7 +179,12 @@ pub(super) fn report_detail(summary: TypedCsvSummary) -> String {
     }
 }
 
-fn floquet_export_count_label(count: usize, complete: bool, noun: &str) -> String {
+fn floquet_export_count_label(count: usize, complete: bool) -> String {
+    let noun = if count == 1 {
+        "PSS Floquet multiplier"
+    } else {
+        "PSS Floquet multipliers"
+    };
     if complete {
         format!("{count} complete {noun}")
     } else {
