@@ -169,7 +169,6 @@ pub(crate) fn take_focus(ui: &Ui, label: &str) -> bool {
 /// field's name dropped where the sentence opens with it, since the field
 /// stands right above, as "Must be a whole number…" under From harmonic.
 pub(crate) fn under_field(label: &str, reason: &str) -> String {
-    const VERBS: [&str; 6] = ["must ", "is ", "needs ", "cannot ", "has ", "does "];
     let mut rest = reason.trim();
     while let Some(after) = rest
         .get(..label.len())
@@ -179,7 +178,7 @@ pub(crate) fn under_field(label: &str, reason: &str) -> String {
         let next = if let Some(detail) = after.strip_prefix(':') {
             detail.trim_start()
         } else if let Some(spaced) = after.strip_prefix(' ')
-            && VERBS.iter().any(|verb| spaced.starts_with(verb))
+            && PREDICATES.iter().any(|verb| spaced.starts_with(verb))
         {
             spaced
         } else {
@@ -191,6 +190,25 @@ pub(crate) fn under_field(label: &str, reason: &str) -> String {
         rest = next;
     }
     capitalised(rest)
+}
+
+/// How what is said of a field goes on after the field's name.
+const PREDICATES: [&str; 6] = ["must ", "is ", "needs ", "cannot ", "has ", "does "];
+
+/// `reason` with the end the lines under a form's fields have: a full stop
+/// after a sentence, and none after what is only a part of one, as "Must be
+/// above 0" and "No net vref in amp" are.
+pub(crate) fn closed(reason: &str) -> String {
+    let line = reason.trim_end();
+    let opening = line.to_lowercase();
+    let part = !line.contains(". ")
+        && (opening.starts_with("no ") || PREDICATES.iter().any(|verb| opening.starts_with(verb)));
+    let words = line.trim_end_matches('.');
+    if part {
+        words.to_owned()
+    } else {
+        format!("{words}.")
+    }
 }
 
 /// `text` opening with a capital letter, as a sentence that stands on its
@@ -949,6 +967,28 @@ mod tests {
             under_field("Stop", "Stop must not be below Start"),
             "Must not be below Start"
         );
+    }
+
+    /// A line under a field ends with a full stop where it is a sentence,
+    /// whether its reason was written with one or not.
+    #[test]
+    fn the_lines_under_fields_end_alike() {
+        for (reason, line) in [
+            ("Must be above 0", "Must be above 0"),
+            ("Must be above 0.", "Must be above 0"),
+            ("No net vref in amp", "No net vref in amp"),
+            ("Enter a value.", "Enter a value."),
+            (
+                "Start time must be below Stop time",
+                "Start time must be below Stop time.",
+            ),
+            (
+                "Is set by a later rule. Remove one of the two.",
+                "Is set by a later rule. Remove one of the two.",
+            ),
+        ] {
+            assert_eq!(closed(reason), line);
+        }
     }
 
     /// An analysis is filled in one field at a time: what its other fields

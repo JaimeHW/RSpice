@@ -108,6 +108,7 @@ pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
 /// line, wrapped only where the row is too narrow for the sentence, so
 /// nothing of it is cut.
 pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason: &str) {
+    let reason = &drafts::closed(reason);
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
     let (left, _) = control_columns(ui, width);
@@ -116,7 +117,7 @@ pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason
     let ink = t.color.err;
     let room = (width - 2.0 * left - advance).max(1.0);
     let galley = ui.painter().layout(
-        reason.to_owned(),
+        reason.clone(),
         theme::sans(tokens::FS_0, FontWeight::Regular),
         ink,
         room,
