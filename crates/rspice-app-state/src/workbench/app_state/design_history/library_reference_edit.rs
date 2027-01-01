@@ -39,8 +39,8 @@ pub(crate) struct LibraryPlace {
     record: Option<Library>,
     /// Its drawings and sources, as its folder's files hold them.
     parts: Option<LibraryImage>,
-    /// What every part encodes to, the access flag aside, for the exact
-    /// comparison.
+    /// What every part encodes to, the access flag and the marks of a save
+    /// aside, for the exact comparison.
     content: Option<BTreeMap<LibraryFile, ContentDigest>>,
     session: Option<ReferenceSession>,
 }
@@ -75,6 +75,13 @@ impl Model {
                 .collect::<BTreeMap<_, _>>();
             let mut catalog = record.clone();
             catalog.read_only = false;
+            // A save changes these, and nothing of what the library holds.
+            for cell in catalog.cells.values_mut() {
+                for view in cell.views.values_mut() {
+                    view.modified = false;
+                    view.saved_at = None;
+                }
+            }
             if let Ok(encoded) = encode_library_file(&catalog) {
                 content.insert(LibraryFile::Manifest, encoded.digest);
             }
