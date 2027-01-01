@@ -833,8 +833,12 @@ impl AppState {
         // opens on what the disk holds. The text the project file keeps is
         // what it holds where that text is an unsaved edit, as in a copy of
         // recovered work, and when a file cannot be read.
-        #[cfg(not(target_arch = "wasm32"))]
         let mut project = project;
+        if !self.platform.results_elsewhere.is_empty() {
+            project
+                .file
+                .warn_of_missing_results(&self.platform.results_elsewhere);
+        }
         #[cfg(target_arch = "wasm32")]
         let unread: Vec<String> = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1031,6 +1035,38 @@ impl AppState {
         }
     }
 
+    /// Open another version of the open project, which its file `binding`
+    /// has already. Returns whether it opened.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn open_browser_version(
+        &mut self,
+        project: ProjectSnapshot,
+        binding: PersistenceBinding,
+        transaction: TransactionId,
+    ) -> bool {
+        let PersistenceBinding::Browser {
+            handle_id,
+            binding: kept,
+        } = &binding;
+        let (handle_id, name) = (*handle_id, kept.display_name.clone());
+        let origin = ProjectLoadOrigin::BrowserCanonical(&name);
+        let opened = self.apply_loaded_project_authorized(
+            project,
+            origin,
+            Some(binding.clone()),
+            transaction,
+        );
+        opened
+            && project_workflow::settle_browser_canonical_open(
+                &self.model,
+                &mut self.platform,
+                opened,
+                handle_id,
+                name,
+                binding,
+            )
+    }
+
     /// Reopen the recent project the browser keeps under `path`, through the
     /// file handle it kept, in place of the open project. Returns whether the
     /// read started.
@@ -1125,6 +1161,46 @@ impl AppState {
             Some(binding),
             transaction,
         )
+    }
+
+    /// Open the project file at `path` in place of the open project, once
+    /// `put` has put another version of it there. The version before is kept as
+    /// a checkpoint. When the new one does not open, `put_back` brings the one
+    /// before back, and the open project stays.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_replaced_project<T>(
+        &mut self,
+        path: &std::path::Path,
+        put: impl FnOnce(&mut Self) -> Result<T, String>,
+        put_back: impl FnOnce(T) -> Result<(), String>,
+    ) -> Result<T, String> {
+        use rspice_app_services::workbench::lifecycle::project_checkpoint;
+
+        let transaction = project_lifecycle::begin_project_replacement(self)
+            .map_err(|error| format!("The project stays open: {error}."))?;
+        let budget = project_checkpoint::budget_bytes(&self.model);
+        let kept = project_checkpoint::before_replacing(path, budget);
+        let put = match kept.and_then(|()| put(self)) {
+            Ok(put) => put,
+            Err(why) => {
+                project_lifecycle::cancel_transaction(&mut self.platform);
+                return Err(why);
+            }
+        };
+        let why = match project_lifecycle::read_native_binding(path) {
+            Ok((project, binding)) => {
+                if self.open_read_project(project, binding, transaction) {
+                    return Ok(put);
+                }
+                "This version could not be opened.".to_owned()
+            }
+            Err(error) => format!("This version could not be opened: {error}."),
+        };
+        project_lifecycle::cancel_transaction(&mut self.platform);
+        Err(match put_back(put) {
+            Ok(()) => why,
+            Err(left) => format!("{why} {left}"),
+        })
     }
 
     /// Open the last session's project as its file holds it now, where the

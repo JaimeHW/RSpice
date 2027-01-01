@@ -77,13 +77,14 @@ use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForHostsProject,
     CopyVerilogAModel, EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid,
-    ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify,
-    OpenPropertyEditor, OpenPublishedPage, OpenRunSetup, OpenSharedProject, OpenStimulusDefinition,
-    OpenTestAt, OpenWebPage, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
-    RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
-    SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
-    ShowRunInVerify, ShowSavedOutput, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
-    StateFile, VoidVerilogAEvidence,
+    ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenCloudFile, OpenInDesign,
+    OpenInVerify, OpenPropertyEditor, OpenPublishedPage, OpenRunSetup, OpenSharedProject,
+    OpenStimulusDefinition, OpenTestAt, OpenWebPage, PrintActiveView, ProjectFileAction,
+    PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel,
+    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
+    ShowPlacedInstance, ShowProjectDeck, ShowRunInVerify, ShowSavedOutput,
+    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, TakeCloudVersion,
+    VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -963,6 +964,16 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, OpenSharedProject| answer_shared_project(app),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, OpenCloudFile(file)| app.open_cloud_file(file),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, TakeCloudVersion| app.answer_cloud_version(),
         );
         requests::drain(
             self,

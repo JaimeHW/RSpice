@@ -322,6 +322,7 @@ impl RSpiceApp {
                 }
             }
             ConfirmationAction::OpenShared => self.open_shared_project(),
+            ConfirmationAction::TakeCloudVersion => self.take_cloud_version(),
             // The frame update closes the window. What was given up goes only
             // once RSpice really closes, since the close can still be called off.
             // A simulation is stopped first, so that what it has is kept.

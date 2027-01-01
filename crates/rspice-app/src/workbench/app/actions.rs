@@ -8,6 +8,9 @@
 
 pub(in crate::workbench) mod export_image;
 pub(in crate::workbench) mod file;
+mod from_cloud;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use from_cloud::CloudVersion;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(in crate::workbench) mod linked_page;
 

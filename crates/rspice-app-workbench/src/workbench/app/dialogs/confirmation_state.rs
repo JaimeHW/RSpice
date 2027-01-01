@@ -30,6 +30,8 @@ pub enum ConfirmationAction {
     OpenRecovered,
     /// Open the project of somebody's page, which is loaded
     OpenShared,
+    /// Put another version of the project from the cloud in its place
+    TakeCloudVersion,
     /// Close the application
     Exit,
     /// Close the application, with nothing to save, while a simulation runs:
@@ -57,7 +59,8 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
-            | ConfirmationAction::OpenShared => named(),
+            | ConfirmationAction::OpenShared
+            | ConfirmationAction::TakeCloudVersion => named(),
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => named(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +88,7 @@ impl ConfirmationAction {
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
             | ConfirmationAction::OpenShared
+            | ConfirmationAction::TakeCloudVersion
             | ConfirmationAction::Exit => "Save",
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => "Save",
@@ -111,7 +115,10 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
-            | ConfirmationAction::OpenShared => "Your changes will be lost if you don't save them.",
+            | ConfirmationAction::OpenShared
+            | ConfirmationAction::TakeCloudVersion => {
+                "Your changes will be lost if you don't save them."
+            }
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => {
                 "Your changes will be lost if you don't save them."
@@ -195,6 +202,14 @@ impl ConfirmationDialogState {
     pub fn show_example(&mut self, example: &str) {
         self.show(ConfirmationAction::ProjectNew);
         self.pending_example = Some(example.to_owned());
+    }
+
+    /// Whether the person still has to answer for `action`, or a save that it
+    /// waits for is not done.
+    pub fn asks_about(&self, action: ConfirmationAction) -> bool {
+        self.pending_action == Some(action)
+            || (self.awaiting_canonical_save.as_ref())
+                .is_some_and(|pending| pending.action == action)
     }
 
     /// Close the dialog and clear pending action

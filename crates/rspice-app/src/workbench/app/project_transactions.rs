@@ -13,7 +13,7 @@ use rspice_app_project::workbench::workflows::project_workflow::ProjectLoadOrigi
 use rspice_app_project::workbench::workflows::project_workflow::report_lifecycle_error;
 #[cfg(test)]
 use rspice_app_services::io::ProjectSnapshot;
-use rspice_app_services::services::recent_files::project_folder;
+use rspice_app_services::services::recent_files::{RecentKind, project_folder};
 use rspice_app_state::state::workspace::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
 use rspice_app_state::workbench::examples::Example;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;

@@ -123,6 +123,9 @@ pub struct RSpiceApp {
     pub(crate) code: rspice_app_code::workbench::documents::source_editing::SourceHandles,
     /// What the cloud feature runs: the account, and the live session.
     pub(crate) cloud: rspice_app_cloud::workbench::live_session::CloudHandles,
+    /// A version of the cloud that takes the place of the open project.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) cloud_version: Option<crate::workbench::app::actions::CloudVersion>,
     /// File workflow IO backend (native in production, injectable in tests).
     pub(crate) file_workflow_io: Box<dyn rspice_app_services::io::FileWorkflowIo>,
     /// Export workflow IO backend (native in production, injectable in tests).
@@ -244,6 +247,8 @@ impl RSpiceApp {
                 publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
                 saves: rspice_app_cloud::workbench::saves::Saves::default(),
             },
+            #[cfg(target_arch = "wasm32")]
+            cloud_version: None,
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
             read_system_contrast: crate::workbench::system_contrast::read,
             export_workflow_io: Box::new(
@@ -337,6 +342,8 @@ impl RSpiceApp {
         cc.egui_ctx.set_zoom_factor(1.0);
 
         state.restore_active_schematic_from_workspace();
+        let saves = rspice_app_cloud::workbench::saves::Saves::default();
+        state.platform.results_elsewhere = saves.results_elsewhere();
         state.open_session_project();
         #[cfg(target_arch = "wasm32")]
         let shared_page = rspice_app_cloud::workbench::publish::take_link_from_address();
@@ -405,7 +412,10 @@ impl RSpiceApp {
                 )),
                 live: rspice_app_cloud::workbench::live_session::Live::default(),
                 publishing,
+                saves,
             },
+            #[cfg(target_arch = "wasm32")]
+            cloud_version: None,
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
             read_system_contrast: crate::workbench::system_contrast::read,
             export_workflow_io: Box::new(
