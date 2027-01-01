@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use rspice_design::library::folder::{HostPlatform, RootTable};
+use rspice_design::project_sources::ProjectSourceBundle;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::owned::{FileText, Schematic};
 use rspice_design_model::cell_view::CellViewRef;
@@ -205,8 +206,15 @@ impl<'a> Reads<'a> {
         for (key, sheet) in sheets {
             all.extend(CellViewRef::from_key(key).map(|key| names_on_sheet(key, sheet)));
         }
-        let sources = content.project_sources.iter_bundles();
-        all.extend(sources.map(|source| Names::Source(Box::new(source.clone()))));
+        // A project that moved has its sources where it is now.
+        let source_here = |source: &ProjectSourceBundle| {
+            let mut source = source.clone();
+            if let Some(file) = source.file_path(Some(self.folder)) {
+                source.follow_moved_project(&file);
+            }
+            Names::Source(Box::new(source))
+        };
+        all.extend(content.project_sources.iter_bundles().map(source_here));
         for stimulus in content.stimulus_library.definitions() {
             if stimulus.reads_a_file() {
                 all.push(Names::Stimulus {
@@ -239,8 +247,7 @@ impl<'a> Reads<'a> {
                     let key = CellViewRef::new(&library.name, cell, name);
                     all.push(names_on_sheet(key, sheet));
                 }
-                let source = view.record.source.as_ref();
-                all.extend(source.map(|source| Names::Source(Box::new(source.clone()))));
+                all.extend(view.record.source.as_ref().map(source_here));
             }
         }
         all
