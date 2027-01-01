@@ -614,6 +614,10 @@ const WORKBENCH_LAYERS: &[&str] = &[
     // Following somebody in a live session: it moves the features to what the
     // other person looks at, and lends the cloud feature its context.
     "session/live_follow",
+    // Another version of the cloud takes the place of the open project: it asks
+    // about unsaved changes as the menu does, and lends the cloud feature its
+    // context.
+    "session/cloud_version",
     // The one dispatcher every command runs through: its prologue, then the
     // feature that declares the command, the part a routed command goes to,
     // or the shell itself for its own commands.
@@ -1147,11 +1151,13 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "live_sessions"),
             ("lib.rs", "presence"),
             ("lib.rs", "publish"),
+            ("lib.rs", "saves"),
             ("lib.rs", "services"),
             ("lib.rs", "shared_page"),
             ("lib.rs", "slots"),
             ("lib.rs", "update_check"),
             ("lib.rs", "workbench"),
+            ("services/saves.rs", "test_cloud"),
             ("workbench/cloud.rs", "commands"),
             ("workbench/live_session.rs", "together"),
         ],
@@ -1746,6 +1752,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "diagnostics"),
             ("lib.rs", "edit_authority"),
             ("lib.rs", "examples"),
+            ("lib.rs", "files_read"),
             ("lib.rs", "fixture_root"),
             ("lib.rs", "import_report"),
             ("lib.rs", "model"),

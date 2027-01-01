@@ -21,6 +21,7 @@ use crate::ui::widgets::{
 use crate::workbench::publish::words;
 use crate::workbench::window_parts::{QUIET, WITH_PREVIEW, note, sentence, small};
 
+const ABOUT: &str = "The versions of a project in the cloud, the newest first.";
 const EACH_SAVE: [EachSave; 3] = [
     EachSave::WithResults,
     EachSave::WithoutResults,
@@ -299,9 +300,10 @@ fn show_list(
     };
     let mut deletes = false;
     let mut dialog = match &facts.download {
-        Some(loading) => download::buttons(loading, title.to_owned(), false),
+        Some(loading) => download::buttons(loading, title.to_owned(), ABOUT, false),
         None => {
             let mut dialog = Dialog::new(title, "Close")
+                .description(ABOUT)
                 .leading_enabled(
                     "Delete…",
                     version.is_some() && !desk.is_busy(),
@@ -319,7 +321,6 @@ fn show_list(
         }
     };
     dialog = dialog
-        .description("The versions of a project in the cloud, the newest first.")
         .size(DialogSize::WideWorkflow)
         .width_from_content(WITH_PREVIEW)
         .flush_body()

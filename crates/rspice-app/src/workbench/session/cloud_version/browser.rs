@@ -3,7 +3,6 @@
 //! checkpoint, the new one is written and read, and then it opens. When it
 //! does not open, the saved version comes back.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use rspice_app_cloud::workbench::cloud::CloudFeature;
@@ -12,43 +11,12 @@ use rspice_app_services::io::ProjectSnapshot;
 use rspice_app_services::workbench::browser::file_import::request_browser_import_repaint;
 use rspice_app_services::workbench::lifecycle::project_checkpoint;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-    self, PersistenceBinding, ReplacedBrowserProject, working_stamp,
+    self, ReplacedBrowserProject, working_stamp,
 };
-use rspice_app_state::product::TransactionId;
 
-use super::InFront;
 use crate::workbench::app::RSpiceApp;
+use crate::workbench::app::cloud_version::{CloudVersion, InFront, Slot, Step, Undone};
 use crate::workbench::features;
-
-/// Another version on its way to the place of the open project.
-pub(crate) struct CloudVersion {
-    transaction: TransactionId,
-    in_front: InFront,
-    step: Step,
-}
-
-enum Step {
-    /// The version is written and read.
-    Comes(Slot<Result<(Taken, ProjectSnapshot), Undone>>),
-    /// It did not open, and the version before comes back.
-    GoesBack(Slot<Undone>),
-}
-
-/// The version before is back.
-struct Undone {
-    why: String,
-    /// The open project's file, when it was written.
-    file: Option<PersistenceBinding>,
-}
-
-impl From<String> for Undone {
-    fn from(why: String) -> Self {
-        Self { why, file: None }
-    }
-}
-
-/// What a step ends with, once it ends.
-type Slot<T> = Rc<RefCell<Option<T>>>;
 
 /// Do `step` between the page's frames.
 fn start<T: 'static>(step: impl Future<Output = T> + 'static) -> Slot<T> {

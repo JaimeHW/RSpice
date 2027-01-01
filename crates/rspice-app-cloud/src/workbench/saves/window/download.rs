@@ -14,9 +14,19 @@ use crate::workbench::window_parts::{bar, note};
 /// The most letters of a project's name in a line that says more.
 const SHORT_NAME: usize = 48;
 
-/// Give `dialog` the buttons that go with a download.
-pub(super) fn buttons(download: &Download, title: String, has_folder: bool) -> Dialog<'static> {
-    let dialog = |primary| Dialog::new(title, primary).primary_on_enter(false);
+/// The dialog `title`, for what `description` says, with the buttons that go
+/// with a download.
+pub(super) fn buttons(
+    download: &Download,
+    title: String,
+    description: &'static str,
+    has_folder: bool,
+) -> Dialog<'static> {
+    let dialog = |primary| {
+        Dialog::new(title, primary)
+            .description(description)
+            .primary_on_enter(false)
+    };
     match &download.trouble {
         None => dialog("Cancel").plain_primary(),
         Some(trouble) => dialog(way_on(trouble, has_folder)).ghost("Cancel"),

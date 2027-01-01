@@ -1,3 +1,6 @@
+//! A version of the cloud comes to this computer whole, in the background, and
+//! goes on where it stopped.
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 

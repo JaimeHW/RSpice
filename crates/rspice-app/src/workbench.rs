@@ -64,6 +64,7 @@ pub(crate) mod system_contrast;
 /// The shell's transactions over the whole project, run where a feature's
 /// work asks for one.
 pub(crate) mod session {
+    mod cloud_version;
     pub(crate) mod deck_transactions;
     mod live_follow;
     mod live_session;

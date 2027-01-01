@@ -25,6 +25,7 @@ use crate::workbench::window_parts::{
 };
 
 const TITLE: &str = "Open from cloud";
+const ABOUT: &str = "Your projects in the cloud.";
 const NAME: usize = 0;
 
 /// What the window keeps while it is open.
@@ -193,10 +194,14 @@ fn show_list(
     let has_place = file.is_some() || window.folder.is_some() || cfg!(target_arch = "wasm32");
     let (mut versions, mut renames, mut deletes) = (false, false, false);
     let mut dialog = match &facts.download {
-        Some(loading) => {
-            download::buttons(loading, TITLE.to_owned(), cfg!(not(target_arch = "wasm32")))
-        }
+        Some(loading) => download::buttons(
+            loading,
+            TITLE.to_owned(),
+            ABOUT,
+            cfg!(not(target_arch = "wasm32")),
+        ),
         None => Dialog::new(TITLE, "Open")
+            .description(ABOUT)
             .leading_enabled("Versions…", can_change, &mut versions)
             .leading_enabled("Rename…", can_change, &mut renames)
             .leading_enabled("Delete…", can_change, &mut deletes)
@@ -205,7 +210,6 @@ fn show_list(
             .primary_on_enter(!is_renaming),
     };
     dialog = dialog
-        .description("Your projects in the cloud.")
         .size(DialogSize::WideWorkflow)
         .width_from_content(WITH_PREVIEW)
         .flush_body()

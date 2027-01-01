@@ -81,6 +81,7 @@ pub(crate) mod actions;
 mod browser_history;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod browser_touch;
+pub(crate) mod cloud_version;
 pub(crate) mod code_adapters;
 pub(crate) mod dialogs;
 pub(crate) mod project_transactions;
@@ -125,7 +126,7 @@ pub struct RSpiceApp {
     pub(crate) cloud: rspice_app_cloud::workbench::live_session::CloudHandles,
     /// A version of the cloud that takes the place of the open project.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) cloud_version: Option<crate::workbench::app::actions::CloudVersion>,
+    pub(crate) cloud_version: Option<crate::workbench::app::cloud_version::CloudVersion>,
     /// File workflow IO backend (native in production, injectable in tests).
     pub(crate) file_workflow_io: Box<dyn rspice_app_services::io::FileWorkflowIo>,
     /// Export workflow IO backend (native in production, injectable in tests).

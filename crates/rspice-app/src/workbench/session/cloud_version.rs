@@ -5,15 +5,15 @@ use std::path::PathBuf;
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app::project_transactions::LeavesLiveSession;
-use crate::workbench::app_state::AppState;
 use crate::workbench::menu_bar::require_project_save_confirmation_if_dirty;
 use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
 use rspice_app_services::workbench::lifecycle::project_lifecycle::working_stamp;
-use rspice_app_state::state::{CellViewRef, SheetId};
-use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
-use rspice_app_workbench::workbench::framework::requests::SheetRequest;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::app::cloud_version::InFront;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::app_state::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::workbench::features;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,44 +22,7 @@ use rspice_app_cloud::workbench::cloud::CloudFeature;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use browser::CloudVersion;
-
 const TAKES: ConfirmationAction = ConfirmationAction::TakeCloudVersion;
-
-/// What was in front before another version of the project took its place.
-struct InFront {
-    workspace: Workspace,
-    view: CellViewRef,
-    sheet: Option<SheetId>,
-}
-
-impl InFront {
-    fn of(state: &AppState) -> Self {
-        Self {
-            workspace: state.workbench.workspace,
-            view: state.model.workspace.content.active_view.clone(),
-            sheet: state.model.active_sheet_id(),
-        }
-    }
-
-    /// Go back there, as far as the new version has it.
-    fn show(self, app: &mut RSpiceApp) {
-        app.restore_workspace_after_project_load();
-        let state = &mut app.state;
-        if state.model.cell_view_type(&self.view).is_some() {
-            state.open_workspace_view(self.view);
-        }
-        let sheets = state.model.active_sheet_catalog();
-        if let Some(sheet) = self.sheet
-            && state.model.active_sheet_id() != Some(sheet)
-            && sheets.is_some_and(|sheets| sheets.find(sheet).is_some())
-        {
-            state.workbench.outbox.push(SheetRequest::Open(sheet));
-        }
-        state.workbench.activate(self.workspace);
-    }
-}
 
 impl RSpiceApp {
     pub(crate) fn open_cloud_file(&mut self, file: PathBuf) {

@@ -13,6 +13,8 @@ use crate::ui::widgets::{DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone
 use crate::workbench::publish::words;
 use crate::workbench::window_parts::{WIDE, note, sentence, small};
 
+const ABOUT: &str = "The version in the cloud and the one on this computer.";
+
 /// The most letters of a computer's name on a button.
 const SHORT_NAME: usize = 24;
 
@@ -107,8 +109,9 @@ fn show_newer(
     let facts = desk.facts;
     let can = !desk.is_busy();
     let mut dialog = match &facts.download {
-        Some(loading) => download::buttons(loading, TITLE.to_owned(), false),
+        Some(loading) => download::buttons(loading, TITLE.to_owned(), ABOUT, false),
         None => Dialog::new(TITLE, "Take the newer one")
+            .description(ABOUT)
             .secondary("Open mine")
             .secondary_enabled(can)
             .primary_enabled(can)
@@ -150,8 +153,9 @@ fn show_saved_elsewhere(
         _ => "Take the other one".to_owned(),
     };
     let dialog = match &facts.download {
-        Some(loading) => download::buttons(loading, title, false),
+        Some(loading) => download::buttons(loading, title, ABOUT, false),
         None => Dialog::new(title, "Keep mine")
+            .description(ABOUT)
             .leading_enabled("Versions…", can, shows_versions)
             .secondary(take)
             .secondary_enabled(can)
@@ -202,7 +206,6 @@ fn show_deleted(ctx: &Context, desk: &mut Desk<'_>) -> bool {
 
 fn wide(dialog: Dialog<'_>) -> Dialog<'_> {
     dialog
-        .description("The version in the cloud and the one on this computer.")
         .size(DialogSize::Transaction)
         .width_from_content(WIDE)
         .flush_body()
