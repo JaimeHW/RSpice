@@ -998,3 +998,76 @@ fn a_supply_drawn_as_an_ac_source_is_scaled_from_its_dc_level() {
     let host = crate::simulation::controller::test_execution::pvt::divider();
     assert_eq!(SupplyLevels::of(&host.model).volts("VDD"), Some(1.8));
 }
+
+/// One text is one number in a variable, a sweep, a corner's voltage, a
+/// setting of the simulator and an analysis's field, with the reader's own
+/// decimal mark in each; and each refuses alike what can be read in two ways.
+#[test]
+fn one_text_is_one_number_in_every_field() {
+    use super::super::analysis_form::read_typed_quantity;
+    use super::super::{page_solver, page_variables};
+    use crate::quantity::{StatedUnit, UiNumberLocale};
+
+    /// What each field holds of `typed`, or why it refuses it.
+    fn read(comma: bool, typed: &str) -> Vec<Result<String, String>> {
+        let mut harness = seeded(&[("RL", "1")]);
+        harness.wb.number_locale = UiNumberLocale {
+            decimal_separator: comma.then_some(','),
+        };
+        let locale = harness.wb.number_locale;
+        let plan = page_variables::plan_id(&harness.model).expect("a stable plan");
+        let own = |harness: &FeatureHarness<SimulateFeature>| {
+            page_variables::listed_variables(&harness.model, plan)[0].clone()
+        };
+        let id = own(&harness).id;
+        let set = page_variables::set_value(&mut harness.cx(), id, typed)
+            .map(|()| own(&harness).expression);
+        add_row(&mut harness.cx(), AddRow::Variable("RL".to_owned()));
+        let axis = axis_named(&harness, "RL");
+        let swept = paste_values(&mut harness, axis, typed)
+            .map(|()| state(&harness).dimensions[0].values()[0].lexical.clone());
+        let shunt = page_solver::commit_field(&mut harness.cx(), page_solver::Field::Rshunt, typed)
+            .map(|_| {
+                harness
+                    .model
+                    .sim_setup
+                    .options
+                    .rshunt
+                    .unwrap_or_default()
+                    .to_string()
+            });
+        let analysis = read_typed_quantity(
+            typed,
+            StatedUnit::of("\u{3a9}"),
+            harness.model.preferences.quantity_presentation_policy(),
+            locale,
+        )
+        .map(|read| read.unwrap_or_else(|| typed.to_owned()));
+        vec![set, swept, shunt, analysis]
+    }
+    for (comma, typed, held, number) in [
+        (false, "10 k", "10k", "10000"),
+        (false, "3.3k", "3.3k", "3300"),
+        (false, "4k7", "4.7k", "4700"),
+        (false, "2 M", "2Meg", "2000000"),
+        (true, "3,3k", "3.3k", "3300"),
+        (true, "3.3k", "3.3k", "3300"),
+    ] {
+        let [set, swept, shunt, analysis] = &read(comma, typed)[..] else {
+            unreachable!("four fields");
+        };
+        // A sweep's cell is a list, where a comma stands between values
+        // whatever the decimal mark is.
+        let first = if typed == "3,3k" { "3" } else { held };
+        assert_eq!(set.as_deref(), Ok(held), "a variable: {typed}");
+        assert_eq!(swept.as_deref(), Ok(first), "a sweep: {typed}");
+        assert_eq!(shunt.as_deref(), Ok(number), "a setting: {typed}");
+        assert_eq!(analysis.as_deref(), Ok(held), "an analysis: {typed}");
+    }
+    for refused in read(false, "3,3k").into_iter().enumerate() {
+        match refused {
+            (1, read) => assert_eq!(read, Ok("3".to_owned())),
+            (_, read) => assert_eq!(read, Err("Decimals take a point: 3.3k.".to_owned())),
+        }
+    }
+}

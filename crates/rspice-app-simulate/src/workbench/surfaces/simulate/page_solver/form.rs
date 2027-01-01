@@ -10,10 +10,12 @@
 //! deck writes and its default; right-clicking one offers Reset to default.
 
 use egui::Ui;
+use rspice_simulation_contract::design_variable_quantity::typed_quantity;
 use rspice_ui_kit::panels::{
     panel_body, property_row_control, property_row_input_with_default, section_header,
 };
 
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::{
     DampingStrategy, IntegrationMethod, MatrixSolver, SimulationCompatibility, SimulationOptions,
 };
@@ -168,10 +170,16 @@ impl Field {
         }
     }
 
-    /// The unit the field's value is read in, where the label does not say.
+    /// The unit the field's value is read in; `None` for a ratio or a count.
     const fn unit(self) -> Option<&'static str> {
         match self {
             Self::Tnom => Some("\u{b0}C"),
+            Self::Vntol | Self::BypassAbstol | Self::LteAbstol => Some("V"),
+            Self::Iabstol => Some("A"),
+            Self::Chgtol => Some("C"),
+            Self::Gmin => Some("S"),
+            Self::Rshunt => Some("\u{3a9}"),
+            Self::MinTimestep | Self::MaxTimestep => Some("s"),
             _ => None,
         }
     }
@@ -543,19 +551,29 @@ pub(crate) fn commit_field(
 ) -> Result<bool, String> {
     let committed = cx.model.sim_setup.options.clone();
     let mut draft = OptionsDialogState::from_options(&committed);
-    *field.text_mut(&mut draft) = cx
-        .model
-        .preferences
-        .quantity_presentation_policy()
-        .deck_spelling(text);
-    let outcome = match draft
-        .to_options()
-        .ok()
-        .filter(|options| options.validate().is_ok())
-    {
-        Some(options) => commit_options_transaction(cx, &options),
-        None => Err(field.what_to_change(&committed)),
+    // The text the field already holds, or takes back as its default, is the
+    // plan's own.
+    let read = if text == field.text(&draft) || text == field.default_text() {
+        Ok(text.to_owned())
+    } else {
+        typed_quantity(
+            text,
+            StatedUnit::of(field.unit().unwrap_or_default()),
+            cx.model.preferences.quantity_presentation_policy(),
+            cx.wb.number_locale,
+        )
     };
+    let outcome = read.and_then(|read| {
+        *field.text_mut(&mut draft) = read;
+        match draft
+            .to_options()
+            .ok()
+            .filter(|options| options.validate().is_ok())
+        {
+            Some(options) => commit_options_transaction(cx, &options),
+            None => Err(field.what_to_change(&committed)),
+        }
+    });
     cx.model.sim_setup.session.options_draft =
         OptionsDialogState::from_options(&cx.model.sim_setup.options);
     match outcome {

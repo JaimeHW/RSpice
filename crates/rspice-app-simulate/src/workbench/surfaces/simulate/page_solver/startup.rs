@@ -30,6 +30,7 @@ use rspice_simulation::netlist_preparation::startup_nets::{settable, startup_net
 use rspice_simulation::output_contract::selection::OccurrenceNets;
 use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::design_variable::DesignVariable;
+use rspice_simulation_contract::design_variable_quantity::typed_quantity;
 use rspice_simulation_contract::options::{
     NodeVoltage, SimulationOptions, StartupKind, net_name_problem, parse_si_value,
 };
@@ -37,6 +38,7 @@ use rspice_ui_kit::input::paste;
 use rspice_ui_kit::panels::{panel_body, section_header};
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 
+use crate::quantity::StatedUnit;
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TableState,
@@ -856,18 +858,21 @@ fn close_cell(
     nets: Nets<'_>,
     variables: &[DesignVariable],
 ) -> bool {
-    let text = match cell.col {
-        Col::Value => cx
-            .model
-            .preferences
-            .quantity_presentation_policy()
-            .deck_spelling(&cell.text),
-        Col::Node => cell.text.trim().to_owned(),
+    let read = match cell.col {
+        Col::Value => typed_quantity(
+            &cell.text,
+            StatedUnit::of("V"),
+            cx.model.preferences.quantity_presentation_policy(),
+            cx.wb.number_locale,
+        ),
+        Col::Node => Ok(cell.text.trim().to_owned()),
     };
+    let text = read.as_deref().unwrap_or_default().to_owned();
     let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
     let names = cx.model.design_names();
     let grid = &mut cx.state.options.grids[slot(kind)];
     let outcome = match (cell.place, cell.col) {
+        (_, Col::Value) if read.is_err() => read.map(|_| None),
         // A new row with no net was never wanted.
         (Place::New, Col::Node) if text.is_empty() => {
             grid.adding = None;

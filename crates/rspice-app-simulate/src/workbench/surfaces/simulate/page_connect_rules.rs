@@ -941,6 +941,10 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) -> bool {
     let Some(block) = draft.connect_rule_block.as_mut() else {
         return false;
     };
+    let typed = (
+        cx.model.preferences.quantity_presentation_policy(),
+        cx.wb.number_locale,
+    );
     let applied = match &edit {
         Edit::Select(on) => {
             connect_rules::set_selected(block, module, *on);
@@ -951,7 +955,7 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) -> bool {
                 .connect_rules
                 .refused
                 .retain(|cell| cell.module != module || cell.column != *column);
-            connect_rules::set_cell(block, module, *column, text)
+            connect_rules::set_cell(block, module, *column, text, typed)
         }
     };
     match applied {

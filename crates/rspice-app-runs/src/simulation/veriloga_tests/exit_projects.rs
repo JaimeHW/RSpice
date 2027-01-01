@@ -566,7 +566,7 @@ impl Drawing {
             .connect_rule_block
             .get_or_insert_with(|| connect_rules::started_from(connect_rules::DEFAULT_BASE));
         for (module, column, text) in cells {
-            connect_rules::set_cell(block, module, *column, text)
+            connect_rules::set_cell(block, module, *column, text, Default::default())
                 .unwrap_or_else(|error| panic!("{module} {column:?} = {text}: {error}"));
         }
         let options = draft.to_options().expect("the draft reads");

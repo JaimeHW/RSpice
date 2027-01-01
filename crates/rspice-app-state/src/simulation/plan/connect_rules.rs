@@ -13,9 +13,8 @@
 
 use rspice_simulation_contract::options::{
     RunConnectParameter, RunConnectRules, RunConnectStatement, RunConnectSupply, format_si_value,
-    parse_si_value,
 };
-use rspice_vocabulary::property::deck_number_spelling;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
 /// The shipped set a new run block starts from unless another is selected.
 pub const DEFAULT_BASE: &str = "rspice_builtin";
@@ -345,12 +344,21 @@ fn with_unit(value: f64, unit: &str) -> String {
 /// fraction of the supply written with `%` (`70%`); writing one form drops
 /// the other, since a statement may not give both. Everything else is a
 /// number with an SI suffix (`100p`, `20`).
+///
+/// The number is read in the reader's units and with their decimal mark.
 pub fn set_cell(
     block: &mut RunConnectRules,
     module: &str,
     column: ConnectRuleColumn,
     text: &str,
+    (policy, locale): (QuantityPresentationPolicy, UiNumberLocale),
 ) -> Result<(), String> {
+    let number =
+        |text: &str, unit: &str| match StatedUnit::of(unit).read_understood(text, policy, locale) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.asks_for_another_spelling() => Err(error.to_string()),
+            Err(_) => Ok(None),
+        };
     let names = column.parameters(module);
     if names.is_empty() {
         return Err(format!("{module} takes no {}", column.label()));
@@ -377,7 +385,7 @@ pub fn set_cell(
             (supply, from_base)
         } else if text.eq_ignore_ascii_case("deck") {
             (None, false)
-        } else if let Ok(volts) = parse_volts(text) {
+        } else if let Some(volts) = number(text, "V")? {
             if !(volts.is_finite() && volts > 0.0) {
                 return Err(format!(
                     "a supply is a level above zero in volts, not '{text}'"
@@ -424,14 +432,17 @@ pub fn set_cell(
         [volts, fraction] => match text.strip_suffix('%') {
             Some(percent) => (
                 *fraction,
-                parse_number(percent.trim()).map_err(|_| refused())? / 100.0,
+                number(percent.trim(), "")?.ok_or_else(refused)? / 100.0,
             ),
-            None => (*volts, parse_volts(text).map_err(|_| refused())?),
+            None => (*volts, number(text, "V")?.ok_or_else(refused)?),
         },
-        [name] => (
-            *name,
-            parse_number(text.trim_end_matches(['s', '\u{3a9}']).trim()).map_err(|_| refused())?,
-        ),
+        [name] => {
+            let unit = match column {
+                ConnectRuleColumn::DriveHigh | ConnectRuleColumn::DriveLow => "\u{3a9}",
+                _ => "s",
+            };
+            (*name, number(text, unit)?.ok_or_else(refused)?)
+        }
         _ => unreachable!("a column states one or two parameters"),
     };
     let in_range = match column {
@@ -471,22 +482,6 @@ fn set_parameter(statement: &mut RunConnectStatement, name: &str, value: f64) {
         value,
         from_base: false,
     });
-}
-
-/// A number with an optional SI suffix, read with or without a space
-/// before the suffix, as a cell shows it (`100 p`).
-fn parse_number(text: &str) -> Result<f64, String> {
-    let joined: String = text.split_whitespace().collect();
-    parse_si_value(&deck_number_spelling(&joined)).map_err(|_| format!("'{text}' is not a number"))
-}
-
-fn parse_volts(text: &str) -> Result<f64, String> {
-    let trimmed = text.trim();
-    let trimmed = trimmed
-        .strip_suffix('V')
-        .or_else(|| trimmed.strip_suffix('v'))
-        .map_or(trimmed, str::trim_end);
-    parse_number(trimmed)
 }
 
 fn is_net_name(text: &str) -> bool {
@@ -627,6 +622,47 @@ fn declaration_line(content: &str, name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cell typed with a decimal point, as the preferences start.
+    fn set_cell(
+        block: &mut RunConnectRules,
+        module: &str,
+        column: ConnectRuleColumn,
+        text: &str,
+    ) -> Result<(), String> {
+        super::set_cell(block, module, column, text, Default::default())
+    }
+
+    /// A cell reads a number as every field does: with its unit after a
+    /// space, and with the reader's decimal mark.
+    #[test]
+    fn a_cell_reads_a_number_as_every_field_does() {
+        let mut block = started_from("rspice_1v8_fast");
+        let comma = UiNumberLocale {
+            decimal_separator: Some(','),
+        };
+        let mut set = |column, text: &str, locale| {
+            super::set_cell(
+                &mut block,
+                "d2a",
+                column,
+                text,
+                (Default::default(), locale),
+            )
+            .map(|()| cell(block.statement("d2a").expect("d2a"), column).map(|cell| cell.text))
+        };
+        let rise = ConnectRuleColumn::Rise;
+        assert_eq!(
+            set(rise, "100 ps", Default::default()),
+            set(rise, "0.1n", Default::default())
+        );
+        assert_eq!(
+            set(rise, "1,5 ns", comma),
+            set(rise, "1.5n", Default::default())
+        );
+        let million = set(rise, "1M", Default::default());
+        assert!(million.is_err_and(|reason| reason.contains("1Meg")));
+    }
 
     /// A block in a source that includes the standard headers, as every file
     /// declaring its own connect modules does, is listed at its own line, its
