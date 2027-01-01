@@ -234,9 +234,9 @@ const DIALOG_GATE: &[DialogRow] = &[
         });
     }),
     ("plan_removal_review", |dialogs| {
-        dialogs.simulate.plan_removal_review.target = Some(PlanRemovalTarget::Analysis(
+        dialogs.simulate.plan_removal_review.target = Some(PlanRemovalTarget::Analyses(vec![
             rspice_app_state::product::AnalysisInstanceId::new(),
-        ));
+        ]));
     }),
     ("plan_removal_refusal", |dialogs| {
         dialogs.simulate.plan_removal_refusal.analysis =

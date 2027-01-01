@@ -1318,27 +1318,3 @@ pub(crate) fn duplicate_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[Analys
         record_failure(cx, &error);
     }
 }
-
-/// Delete each of `ids`, the last in the plan first, so an analysis goes
-/// after the ones that use it. One that has to be asked about first (its
-/// results are kept in earlier runs) stops there and asks.
-pub(crate) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
-    let position = |cx: &Cx<'_, SimulateFeature>, id: AnalysisInstanceId| {
-        cx.model
-            .sim_setup
-            .stable_analysis_plan()
-            .ok()
-            .and_then(|plan| plan.instances().iter().position(|other| other.id() == id))
-            .unwrap_or(usize::MAX)
-    };
-    let mut ordered = ids.to_vec();
-    ordered.sort_by_key(|id| std::cmp::Reverse(position(cx, *id)));
-    for id in ordered {
-        remove_analysis_instance(cx, id);
-        let asked = cx.state.plan_removal_review.target.is_some()
-            || cx.state.plan_removal_refusal.analysis.is_some();
-        if asked {
-            break;
-        }
-    }
-}

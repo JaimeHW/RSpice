@@ -48,10 +48,9 @@ use workflows::*;
 pub(crate) use add_to_outputs::add_to_outputs;
 pub(crate) use analysis_editor::inline_form;
 pub use analysis_list::{AnalysisListState, commit_analysis_name};
-pub(crate) use analysis_list::{
-    ListRow, delete_analyses, duplicate_analyses, kept_plan_rows, set_analyses_enabled,
-};
+pub(crate) use analysis_list::{ListRow, duplicate_analyses, kept_plan_rows, set_analyses_enabled};
 pub use contract_card::{engineering_statement, plan_statement_for};
+pub(crate) use lifecycle::delete_analyses;
 pub use pages::reads_foreign_answers;
 pub use tests_list::TestsListState;
 

@@ -383,18 +383,21 @@ pub fn apply_analysis_action(
     }
 }
 
-/// Retained runs holding a result attributed to this analysis.
-fn retained_runs_for_analysis(model: &Model, id: AnalysisInstanceId) -> usize {
+/// Retained runs holding a result attributed to one of these analyses.
+fn retained_runs_for(model: &Model, ids: &[AnalysisInstanceId]) -> usize {
     model
         .simulation
         .retained
         .runs
         .iter()
-        .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
+        .filter(|run| {
+            ids.iter()
+                .any(|id| run.analyses_by_authored_instance(*id).next().is_some())
+        })
         .count()
 }
 
-/// The analyses bound to this one as a prerequisite, in plan order.
+/// The analyses outside `ids` bound to `id` as a prerequisite, in plan order.
 ///
 /// Both halves are carried. The name is what a reader knows the analysis by —
 /// a notice listing "Transient, Transient" tells them nothing about what is in
@@ -402,6 +405,7 @@ fn retained_runs_for_analysis(model: &Model, id: AnalysisInstanceId) -> usize {
 fn analyses_depending_on(
     model: &Model,
     id: AnalysisInstanceId,
+    ids: &[AnalysisInstanceId],
 ) -> Vec<(AnalysisInstanceId, String)> {
     model
         .sim_setup
@@ -410,7 +414,7 @@ fn analyses_depending_on(
         .map(|plan| {
             plan.instances()
                 .iter()
-                .filter(|instance| instance.id() != id)
+                .filter(|instance| !ids.contains(&instance.id()))
                 .filter(|instance| {
                     instance
                         .dependencies()
@@ -423,101 +427,125 @@ fn analyses_depending_on(
         .unwrap_or_default()
 }
 
-/// What this analysis shows under, or a phrase that stands in for it.
-fn analysis_display_name(model: &Model, id: AnalysisInstanceId) -> String {
-    model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| {
-            plan.instances()
-                .iter()
-                .find(|instance| instance.id() == id)
-                .map(|instance| instance.display_name().to_owned())
-        })
-        .unwrap_or_else(|| "this analysis".to_owned())
+/// Remove one analysis, as [`delete_analyses`] removes a selection.
+pub fn remove_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
+    delete_analyses(cx, &[id]);
 }
 
-/// Remove one analysis: refuse it, review it, or do it.
+/// Remove a selection of analyses: refuse it, review it, or do it, all of it
+/// together and as one step of the setup's Undo.
 ///
 /// Three outcomes, decided before anything opens.
 ///
-/// An analysis another one is bound to is *refused*. The plan's removal
-/// transaction refuses that case on exactly this predicate, so a confirmation
-/// could have only one ending, a removal that does not happen. A refusal is not
-/// a question, so it is not asked as one.
+/// A selection holding an analysis that one outside it is bound to is
+/// *refused*. The plan's removal transaction refuses that case on exactly this
+/// predicate, so a confirmation could have only one ending, a removal that does
+/// not happen. A refusal is not a question, so it is not asked as one.
 ///
-/// An analysis with retained results, or one an output, a specification or a
-/// tolerance names, and nothing bound to it is *reviewed*. That decision is
-/// genuinely the reader's: the removal will succeed, and what it costs is the
-/// attribution of results that stay in the project either way, and whatever
-/// was set up to read this analysis alone.
+/// One with retained results, or with an analysis an output, a specification
+/// or a tolerance names, is *reviewed*. That decision is genuinely the
+/// reader's: the removal will succeed, and what it costs is the attribution of
+/// results that stay in the project either way, and whatever was set up to read
+/// these analyses alone.
 ///
 /// Anything else is removed at once, because a confirmation with nothing behind
 /// it only teaches the reader to click through the ones that matter.
-pub fn remove_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
-    let dependents = analyses_depending_on(cx.model, id);
-    if !dependents.is_empty() {
-        let label = analysis_display_name(cx.model, id);
-        cx.state.plan_removal_refusal.open(id, label, dependents);
+pub(crate) fn delete_analyses(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+    // The selection in the order of the plan, without what it no longer holds.
+    let selected = cx.model.sim_setup.stable_analysis_plan().ok().map(|plan| {
+        plan.instances()
+            .iter()
+            .filter(|instance| ids.contains(&instance.id()))
+            .map(|instance| (instance.id(), instance.display_name().to_owned()))
+            .collect::<Vec<_>>()
+    });
+    let Some(selected) = selected.filter(|selected| !selected.is_empty()) else {
+        return;
+    };
+    let ids = selected.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+
+    let mut held = Vec::new();
+    let mut blockers = Vec::new();
+    for (id, name) in &selected {
+        let dependents = analyses_depending_on(cx.model, *id, &ids);
+        if !dependents.is_empty() {
+            held.push((*id, name.as_str()));
+            blockers.extend(dependents);
+        }
+    }
+    if let Some((first, _)) = held.first() {
+        let mut seen = HashSet::new();
+        blockers.retain(|(id, _)| seen.insert(*id));
+        let names = held.iter().map(|(_, name)| *name).collect::<Vec<_>>();
+        cx.state
+            .plan_removal_refusal
+            .open(*first, names.join(", "), blockers);
         return;
     }
 
-    let retained_runs = retained_runs_for_analysis(cx.model, id);
-    let named = named_by(cx.model, id);
+    let retained_runs = retained_runs_for(cx.model, &ids);
+    let named = named_by(cx.model, &ids);
     if retained_runs == 0 && named.is_empty() {
-        commit_analysis_removal(cx, id);
+        commit_analysis_removal(cx, &ids);
         return;
     }
 
-    let label = analysis_display_name(cx.model, id);
+    let names = selected.iter().map(|(_, name)| name.as_str());
+    let label = names.collect::<Vec<_>>().join(", ");
+    let (its, it) = if ids.len() == 1 {
+        ("its", "it")
+    } else {
+        ("their", "them")
+    };
     // Rows in the order the review states them; each paragraph is carried by
     // the row it explains, and the dialog puts the warnings before the asides.
-    let mut retained =
-        PlanRemovalConsequence::stated("Retained runs holding its results", counted(retained_runs));
+    let mut retained = PlanRemovalConsequence::stated(
+        format!("Retained runs holding {its} results"),
+        counted(retained_runs),
+    );
     if retained_runs > 0 {
         retained = retained.explained(PlanRemovalTone::Aside, "Results of earlier runs are kept.");
     }
     // Always "none" — a dependent sends the request to the refusal above and
     // never reaches this review. It is still stated, because a reader deciding
     // what retained results cost needs to know that nothing else is at stake.
-    let dependents = PlanRemovalConsequence::stated("Analyses bound to it", "none");
+    let dependents = PlanRemovalConsequence::stated(format!("Analyses bound to {it}"), "none");
     cx.state.plan_removal_review.open(
-        PlanRemovalTarget::Analysis(id),
+        PlanRemovalTarget::Analyses(ids),
         label,
         vec![
             retained,
             dependents,
             naming(
-                "Outputs chosen for it",
+                &format!("Outputs chosen for {it}"),
                 &named.outputs,
                 PlanRemovalTone::Warn,
                 "An output chosen for no other analysis stays in the test, and is not saved \
                  until you choose an analysis for it.",
             ),
             naming(
-                "Specifications that read it",
+                &format!("Specifications that read {it}"),
                 &named.specifications,
                 PlanRemovalTone::Aside,
                 "Each specification is kept, and reads its value from whichever analysis \
                  measures it.",
             ),
             naming(
-                "Reference tolerances in it",
+                &format!("Reference tolerances in {it}"),
                 &named.tolerances,
                 PlanRemovalTone::Warn,
-                "The tolerances are removed with the analysis.",
+                "The tolerances are removed too.",
             ),
         ],
     );
 }
 
-/// What of the active test names the analysis `id`.
-fn named_by(model: &Model, id: AnalysisInstanceId) -> AnalysisNamers {
+/// What of the active test names one of the analyses `ids`.
+fn named_by(model: &Model, ids: &[AnalysisInstanceId]) -> AnalysisNamers {
     model
         .active_plan_revision()
         .and_then(|(test, _)| model.workspace.content.plan_data(test))
-        .map(|data| data.naming_analyses(|named| named == id))
+        .map(|data| data.naming_analyses(|named| ids.contains(&named)))
         .unwrap_or_default()
 }
 
@@ -550,8 +578,8 @@ fn naming(
 /// Called once per frame from the surface, so the modal records an answer
 /// rather than reaching into the plan itself.
 pub fn apply_confirmed_analysis_removal(cx: &mut Cx<'_, SimulateFeature>) {
-    if let Some(id) = cx.state.plan_removal_review.take_confirmed_analysis() {
-        commit_analysis_removal(cx, id);
+    if let Some(ids) = cx.state.plan_removal_review.take_confirmed_analyses() {
+        commit_analysis_removal(cx, &ids);
     }
 }
 
@@ -570,76 +598,84 @@ pub fn apply_requested_blocker_reveal(state: &mut SimulateState) {
     }
 }
 
-/// Perform the removal itself, after any review has been answered.
-fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanceId) {
-    let prior_run_ids = cx
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
-        .map(|run| run.run_id)
-        .collect();
-    let position = cx
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .ok()
-        .and_then(|plan| {
-            plan.instances()
-                .iter()
-                .position(|instance| instance.id() == id)
-        })
-        .unwrap_or(0);
+/// Perform the removal itself, after any review has been answered, as one
+/// step of the setup's Undo. The analyses go last in the plan first, so one
+/// goes after those of the selection that start from it.
+fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, ids: &[AnalysisInstanceId]) {
+    let plan = cx.model.sim_setup.stable_analysis_plan().ok();
+    let place = |id| plan?.instances().iter().position(|held| held.id() == id);
+    let mut ordered = ids.iter().map(|id| (place(*id), *id)).collect::<Vec<_>>();
+    ordered.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let position = ordered.iter().filter_map(|(at, _)| *at).min().unwrap_or(0);
     // The typed refusal is carried out of the borrow rather than stringified
     // inside it: the plan speaks in instance ids and is right to, and the names
     // that make a refusal readable are only resolvable out here, against the
     // plan a refused transaction left standing.
     let test = cx.model.active_plan_revision().map(|(test, _)| test);
-    let named = !named_by(cx.model, id).is_empty();
+    let named = !named_by(cx.model, ids).is_empty();
     let step = cx.model.setup_snapshot(if named {
         SetupParts::ANALYSES.and(SetupParts::PLAN_DATA)
     } else {
         SetupParts::ANALYSES
     });
-    let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
-        Ok(plan) => plan
-            .remove(id, prior_run_ids)
-            .map_err(RemovalFailure::Refused),
-        Err(error) => Err(RemovalFailure::Unavailable(error)),
-    };
-    // The outputs, specifications and tolerances that name the analysis let
-    // go of it in the same step.
-    if let (Ok(_), Some(test), true) = (&result, test, named) {
-        cx.model.workspace.content.forget_analysis(test, id);
+    let mut receipts = Vec::new();
+    let mut failure = None;
+    for (_, id) in ordered {
+        let prior_run_ids = cx
+            .model
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
+            .map(|run| run.run_id)
+            .collect();
+        let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
+            Ok(plan) => plan
+                .remove(id, prior_run_ids)
+                .map_err(RemovalFailure::Refused),
+            Err(error) => Err(RemovalFailure::Unavailable(error)),
+        };
+        match result {
+            Ok(receipt) => receipts.push(receipt),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+        // The outputs, specifications and tolerances that name the analysis
+        // let go of it in the same step.
+        if let (Some(test), true) = (test, named) {
+            cx.model.workspace.content.forget_analysis(test, id);
+        }
     }
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
-    match result {
-        Ok(receipt) => {
-            invalidate_after_analysis_edit(cx);
-            let next = cx
-                .model
-                .sim_setup
-                .stable_analysis_plan()
-                .ok()
-                .and_then(|plan| {
-                    let next_position = position.min(plan.instances().len().saturating_sub(1));
-                    plan.instances()
-                        .get(next_position)
-                        .map(|instance| instance.id())
-                });
-            cx.state.active_analysis_instance = next;
-            record_receipt(cx, &receipt);
-        }
-        Err(RemovalFailure::Unavailable(error)) => {
-            record_failure(cx, &error);
-        }
-        Err(RemovalFailure::Refused(error)) => {
+    if !receipts.is_empty() {
+        invalidate_after_analysis_edit(cx);
+        let next = cx
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .ok()
+            .and_then(|plan| {
+                let next_position = position.min(plan.instances().len().saturating_sub(1));
+                plan.instances()
+                    .get(next_position)
+                    .map(|instance| instance.id())
+            });
+        cx.state.active_analysis_instance = next;
+    }
+    for receipt in &receipts {
+        record_receipt(cx, receipt);
+    }
+    match failure {
+        Some(RemovalFailure::Unavailable(error)) => record_failure(cx, &error),
+        Some(RemovalFailure::Refused(error)) => {
             let message = plan_refusal(cx.model, &error);
             record_failure(cx, &message);
         }
+        None => {}
     }
 }
 

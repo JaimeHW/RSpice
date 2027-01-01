@@ -61,7 +61,7 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
     remove_analysis_instance(&mut harness.cx(), ac);
     assert_eq!(
         harness.state.plan_removal_review.target,
-        Some(crate::workbench::app::PlanRemovalTarget::Analysis(ac)),
+        Some(crate::workbench::app::PlanRemovalTarget::Analyses(vec![ac])),
         "a removal that orphans retained results must still be reviewed"
     );
     assert!(
@@ -216,6 +216,98 @@ fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
             .instance(ac)
             .is_some()
     );
+}
+
+/// A selection is asked about once, whichever of it has results, removed
+/// together and brought back by one Undo. While an analysis outside it still
+/// uses one of them, nothing of it is removed.
+#[test]
+fn a_selection_of_analyses_is_removed_in_one_question_and_one_step() {
+    use super::super::AnalysisAction;
+    use super::super::lifecycle::{
+        apply_analysis_action, apply_confirmed_analysis_removal, delete_analyses,
+    };
+    use crate::product::{ContentDigest, ObjectRevision};
+    use crate::simulation::plan::AnalysisKind;
+    use crate::state::{AnalysisResult, AnalysisResultProvenance, AnalysisType, SimulationRun};
+
+    let mut harness = SimulateTestHost::harness();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let gain = plan.insert(AnalysisKind::Ac).expect("AC inserts").0;
+    let noise = plan.insert(AnalysisKind::Noise).expect("Noise inserts").0;
+    let spectrum = plan.insert(AnalysisKind::Fft).expect("FFT inserts").0;
+    apply_analysis_action(
+        &mut harness.cx(),
+        spectrum,
+        AnalysisAction::RepairDependencies,
+    );
+    let listed = |harness: &crate::workbench::framework::feature::harness::FeatureHarness<
+        crate::workbench::simulate::SimulateFeature,
+    >| {
+        let plan = harness.model.sim_setup.stable_analysis_plan();
+        let instances = plan.expect("stable plan").instances();
+        instances.iter().map(|held| held.id()).collect::<Vec<_>>()
+    };
+    let settling = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("stable plan")
+        .instance(spectrum)
+        .expect("FFT is in the plan")
+        .dependencies()[0]
+        .target();
+    let mut run = SimulationRun::new(1);
+    for (id, source, kind) in [(1, gain, AnalysisType::Ac), (2, noise, AnalysisType::Noise)] {
+        let provenance = AnalysisResultProvenance::new(
+            source,
+            ObjectRevision::INITIAL,
+            ContentDigest::from_bytes([0x5a; 32]),
+            Vec::new(),
+        );
+        run.add_analysis(
+            AnalysisResult::new(id, kind, "kept").with_provenance(provenance.expect("a source")),
+        );
+    }
+    harness.model.simulation.retained.runs = vec![run].into();
+    let before = listed(&harness);
+
+    delete_analyses(&mut harness.cx(), &[gain, settling]);
+    let refusal = &harness.state.plan_removal_refusal;
+    assert_eq!(refusal.analysis, Some(settling));
+    assert_eq!(refusal.blockers[0].0, spectrum);
+    assert_eq!(listed(&harness), before, "nothing of it is removed");
+    harness.state.plan_removal_refusal.close();
+
+    let selection = [gain, noise, settling, spectrum];
+    delete_analyses(&mut harness.cx(), &selection);
+    assert!(harness.state.plan_removal_refusal.analysis.is_none());
+    let review = &mut harness.state.plan_removal_review;
+    assert!(review.target.is_some(), "asked about once, for all four");
+    assert_eq!(
+        (
+            review.consequences[0].fact.as_str(),
+            review.consequences[0].value.as_str()
+        ),
+        ("Retained runs holding their results", "1")
+    );
+    review.confirmed = true;
+    assert_eq!(listed(&harness), before, "removed once it is answered");
+    apply_confirmed_analysis_removal(&mut harness.cx());
+    assert!(
+        listed(&harness).iter().all(|id| !selection.contains(id)),
+        "all four are removed"
+    );
+    harness
+        .model
+        .undo_simulation_setup()
+        .expect("the removal is a step")
+        .expect("the step is undone");
+    assert_eq!(listed(&harness), before, "one Undo brings all four back");
 }
 
 /// A removal with nothing behind it still goes on the click that asked.

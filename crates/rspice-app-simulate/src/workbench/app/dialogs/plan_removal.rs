@@ -1,4 +1,4 @@
-//! Confirming the removal of one record from the analysis plan.
+//! Confirming the removal of analyses from the plan.
 //!
 //! Removal is only staged when it costs something. A record that nothing
 //! depends on and that has produced nothing is removed immediately — asking
@@ -25,14 +25,15 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, kv_row};
 
-/// What one staged plan removal is about to take out of the plan.
+/// What one staged plan removal is about to take out of the plan: every
+/// analysis of the selection, answered for together.
 ///
 /// An analysis instance is identified plan-wide, so a confirmation answered
 /// while the active plan changed underneath the modal applies to nothing
 /// rather than to whatever now holds that position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRemovalTarget {
-    Analysis(crate::product::AnalysisInstanceId),
+    Analyses(Vec<crate::product::AnalysisInstanceId>),
 }
 
 /// How hard one consequence row's paragraph reads.
@@ -75,7 +76,7 @@ impl PlanRemovalConsequence {
     }
 }
 
-/// Destructive review for removing one record from the analysis plan.
+/// Destructive review for removing analyses from the plan.
 ///
 /// Only raised where removal actually costs something: an analysis with
 /// retained results, or one the test's outputs, specifications or tolerances
@@ -95,7 +96,7 @@ pub struct PlanRemovalReview {
 }
 
 impl PlanRemovalReview {
-    /// Stage a review for one record.
+    /// Stage a review.
     pub fn open(
         &mut self,
         target: PlanRemovalTarget,
@@ -110,23 +111,11 @@ impl PlanRemovalReview {
         };
     }
 
-    /// The analysis the reader confirmed removing, taken exactly once.
-    pub fn take_confirmed_analysis(&mut self) -> Option<crate::product::AnalysisInstanceId> {
-        self.take_confirmed(|target| match target {
-            PlanRemovalTarget::Analysis(id) => Some(id),
-        })
-    }
-
-    /// A confirmed answer of one kind, taken exactly once.
-    ///
-    /// The review is only closed when `extract` claims it. A registry that
-    /// asked for a kind it did not stage must leave the answer standing for
-    /// the registry that did, or one page reading the review would silently
-    /// discard another page's confirmed removal.
-    fn take_confirmed<T>(&mut self, extract: impl Fn(PlanRemovalTarget) -> Option<T>) -> Option<T> {
-        let taken = self.target.filter(|_| self.confirmed).and_then(extract)?;
+    /// The analyses the reader confirmed removing, taken exactly once.
+    pub fn take_confirmed_analyses(&mut self) -> Option<Vec<crate::product::AnalysisInstanceId>> {
+        let PlanRemovalTarget::Analyses(ids) = self.target.take_if(|_| self.confirmed)?;
         self.close();
-        Some(taken)
+        Some(ids)
     }
 
     pub fn close(&mut self) {
@@ -134,7 +123,7 @@ impl PlanRemovalReview {
     }
 }
 
-/// Why one analysis cannot be removed at all, and what has to move first.
+/// Why analyses cannot be removed at all, and what has to move first.
 ///
 /// This is not a review. A review asks a question the reader's answer decides;
 /// this states a decision the plan has already made. The plan's removal
@@ -148,10 +137,13 @@ impl PlanRemovalReview {
 /// by, and the id is what the hop to it needs.
 #[derive(Debug, Clone, Default)]
 pub struct PlanRemovalRefusal {
+    /// The first analysis something else is bound to.
     pub analysis: Option<crate::product::AnalysisInstanceId>,
-    /// The analysis the reader asked to remove, by the name it shows under.
+    /// Every analysis of the selection something else is bound to, by the
+    /// names they show under.
     pub label: String,
-    /// Every analysis bound to it, in plan order.
+    /// Every analysis bound to one of them that the reader did not ask to
+    /// remove, in plan order.
     pub blockers: Vec<(crate::product::AnalysisInstanceId, String)>,
     /// Set by the dialog when the reader asks to be shown the first blocker.
     /// The surface that owns the plan performs the hop on its next frame, so
@@ -201,31 +193,22 @@ impl PlanRemovalRefusal {
 pub(in crate::workbench) const REVEAL_BLOCKER: &str = "Open in Analyses";
 
 impl PlanRemovalTarget {
-    /// The dialog's own title, which names the kind being removed.
-    const fn title(self) -> &'static str {
+    /// How many analyses it takes out.
+    const fn count(&self) -> usize {
         match self {
-            Self::Analysis(_) => "Remove analysis",
+            Self::Analyses(ids) => ids.len(),
         }
     }
 
-    /// The key the first fact row names the record under.
-    const fn subject(self) -> &'static str {
-        match self {
-            Self::Analysis(_) => "Analysis",
-        }
-    }
-
-    /// What removal does, stated before what it costs.
-    ///
-    /// Each of these says the same two things in the terms of its own
-    /// registry: what leaves the plan, and what does not leave with it. A
-    /// destructive review whose description named only the destruction would
-    /// be read as deleting the evidence too.
-    const fn description(self) -> &'static str {
-        match self {
-            Self::Analysis(_) => {
-                "The analysis is removed from the test. Runs that hold its results are kept."
-            }
+    /// What removal does, stated before what it costs: what leaves the plan,
+    /// and what does not leave with it. A destructive review whose
+    /// description named only the destruction would be read as deleting the
+    /// evidence too.
+    const fn description(&self) -> &'static str {
+        if self.count() == 1 {
+            "The analysis is removed from the test. Runs that hold its results are kept."
+        } else {
+            "The analyses are removed from the test. Runs that hold their results are kept."
         }
     }
 }
@@ -234,21 +217,38 @@ impl PlanRemovalReview {
     /// Ask whether to perform the staged removal, while one is staged: a
     /// confirmation is recorded for the page that owns the plan to apply.
     pub(crate) fn process(&mut self, ctx: &Context) {
-        let Some(target) = self.target else {
+        let Some(target) = self.target.clone() else {
             return;
         };
 
         let label = self.label.clone();
         let consequences = self.consequences.clone();
+        let count = target.count();
+        let title = if count == 1 {
+            "Remove analysis".to_owned()
+        } else {
+            format!("Remove {count} analyses")
+        };
 
-        let choice = Dialog::new(target.title(), "Remove")
+        let choice = Dialog::new(&title, "Remove")
             .description(target.description())
             .size(DialogSize::Transaction)
             .ghost("Cancel")
             .destructive()
             .hint("This can be undone with Undo.")
             .show(ctx, |ui| {
-                kv_row(ui, target.subject(), &label);
+                if count == 1 {
+                    kv_row(ui, "Analysis", &label);
+                } else {
+                    // Their names run over as many lines as they need; a row
+                    // of facts holds one.
+                    ui.label(
+                        egui::RichText::new(&label)
+                            .font(theme::field_mono())
+                            .color(Tokens::get(ui.ctx()).color.text),
+                    );
+                    ui.add_space(6.0);
+                }
                 for consequence in &consequences {
                     kv_row(ui, &consequence.fact, &consequence.value);
                 }
@@ -320,12 +320,11 @@ impl PlanRemovalRefusal {
 
         let choice = Dialog::new("Cannot remove analysis", REVEAL_BLOCKER)
             .description(
-                "This analysis is a prerequisite of another one. Removing it is refused by the \
-                 test, so nothing has been staged and nothing has changed.",
+                "Other analyses of the test still use what you chose to remove. Nothing was \
+                 removed.",
             )
             .size(DialogSize::Transaction)
             .ghost("Close")
-            .hint("The test is unchanged; no confirmation is being asked for.")
             .show(ctx, |ui| {
                 kv_row(ui, "Analysis", &label);
                 kv_row(ui, "Bound to it", &blockers.join(", "));
@@ -334,9 +333,7 @@ impl PlanRemovalRefusal {
                 let t = Tokens::get(ui.ctx());
                 ui.label(
                     egui::RichText::new(format!(
-                        "Rebind or remove {} first. An analysis the test still resolves a \
-                         prerequisite through cannot be taken out from under it: what is bound \
-                         to it would be left naming a record that is gone.",
+                        "Remove {} as well, or let it start from another analysis first.",
                         blockers.join(", ")
                     ))
                     .font(theme::sans(tokens::FS_0, FontWeight::Medium))

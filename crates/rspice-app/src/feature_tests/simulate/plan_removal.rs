@@ -526,8 +526,8 @@ fn the_plan_transaction_refuses_a_blocked_removal_and_names_the_analyses() {
     // analysis: the modal's answer reaches the transaction, and the
     // transaction is what refuses it.
     app.state.simulate.plan_removal_review.open(
-        rspice_app_simulate::workbench::app::dialogs::plan_removal::PlanRemovalTarget::Analysis(
-            prerequisite,
+        rspice_app_simulate::workbench::app::dialogs::plan_removal::PlanRemovalTarget::Analyses(
+            vec![prerequisite],
         ),
         "Settling run".to_owned(),
         Vec::new(),
