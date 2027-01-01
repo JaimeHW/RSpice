@@ -64,6 +64,60 @@ fn a_duplicate_differs_in_nothing() {
     assert_eq!(test_differences(&model, first, copy).unwrap(), []);
 }
 
+/// What a test names by an identity of its own, the analysis an output reads,
+/// the transient an AC runs at, a goal's output, is the same in its copy, and
+/// another is listed by its name.
+#[test]
+fn a_duplicate_that_names_its_own_analyses_and_outputs_differs_in_nothing() {
+    use crate::simulation::plan::AnalysisKind;
+    use rspice_simulation_contract::run_set::{GoalKind, OptimizationGoal};
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+    use rspice_simulation_contract::small_signal_at::SmallSignalAt;
+
+    let mut model = model();
+    let first = open(&model);
+    let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
+    let (ac, _) = plan.insert(AnalysisKind::Ac).unwrap();
+    let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+    plan.set_instance_name(ac, "loop").unwrap();
+    plan.set_instance_name(transient, "startup").unwrap();
+    plan.edit(ac, |draft| {
+        *draft.small_signal_at_mut().unwrap() = SmallSignalAt::TransientTimes {
+            transient: Some(transient),
+            times: "1m".to_owned(),
+        };
+    })
+    .unwrap();
+    let output = SavedOutput::new("BW", "V(out)", SavedOutputCompatibility::only(ac)).unwrap();
+    model.sim_setup.run_set.optimization.goals = vec![OptimizationGoal {
+        id: "bandwidth".to_owned(),
+        output: output.id,
+        kind: GoalKind::AtLeast,
+        target: Some(1e6),
+        weight: 1.0,
+    }];
+    let content = &mut model.workspace.content;
+    content.migrate_active_plan_data(first);
+    content.add_saved_output(first, output).unwrap();
+    let copy = model.duplicate_test(first, "ota_ac copy").unwrap();
+    assert_eq!(test_differences(&model, first, copy).unwrap(), []);
+
+    let payload = model.workspace.content.plan_data_mut(copy).unwrap();
+    let plan = model.sim_setup.stable_analysis_plan().unwrap();
+    let transient = plan.instances().last().unwrap().id();
+    payload.saved_outputs[0].compatible_analyses = SavedOutputCompatibility::only(transient);
+    let differences = test_differences(&model, first, copy).unwrap();
+    assert_eq!(
+        rows(&differences),
+        [(
+            "Outputs",
+            "BW · compatible analyses · analyses",
+            Some("loop"),
+            Some("startup")
+        )]
+    );
+}
+
 /// What two tests set differently is listed under the page it is set on,
 /// what only one has beside a gap, and in the order of the pages.
 #[test]

@@ -63,11 +63,13 @@ pub(crate) fn test_differences(
             setup: &first,
             value: &silent,
             stimulus: &|choice| model.choice_names(choice),
+            outside: &|identity| model.name_outside_a_setup(identity),
         },
         &SetupSide {
             setup: &second,
             value: &silent,
             stimulus: &|choice| model.choice_names(choice),
+            outside: &|identity| model.name_outside_a_setup(identity),
         },
         &analysis_line,
         false,

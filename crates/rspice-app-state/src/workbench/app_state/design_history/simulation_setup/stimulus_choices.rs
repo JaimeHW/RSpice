@@ -584,6 +584,27 @@ impl Model {
         self.rewrite_test_choices(test, choices, TESTBENCH_RENAMED);
     }
 
+    /// The name of the run or the design configuration a setup names by
+    /// `identity`; `None` where the project holds neither.
+    #[must_use]
+    pub fn name_outside_a_setup(&self, identity: &str) -> Option<String> {
+        if let Some(run) = identity
+            .parse()
+            .ok()
+            .and_then(|run| self.simulation.retained.run_by_stable_id(run))
+        {
+            return Some(format!("Run {}", run.id));
+        }
+        let configuration = self
+            .workspace
+            .content
+            .configuration_sets
+            .configurations()
+            .iter()
+            .find(|configuration| configuration.id().to_string() == identity)?;
+        Some(configuration.name().to_owned())
+    }
+
     /// The source and the stimulus `choice` names, as the project names
     /// them now: the source by its name on the testbench, the stimulus by
     /// its name in the library; each by the name the choice was made under

@@ -8,21 +8,30 @@
 //! field by field, so a setting added to a page later is compared without
 //! this file learning of it. Identities and revisions are not settings: two
 //! setups of different tests, or of one test before and after an edit,
-//! always differ there.
+//! always differ there. What a setting names by an identity, an analysis, an
+//! output or a point, is written by its name and compared as the thing it
+//! names.
+//!
+//! An analysis, an output, a row and a corner are matched by their identity
+//! and then by their name, so one renamed since a run is the one that ran.
+//! Each row says whether a run would compute other numbers for it: a name, a
+//! note or a setting of a run mode the test does not use changes none.
 //!
 //! An analysis reads as one line of its settings, the line its page shows.
 //! Every field of its form is compared as well, under that line: a field
 //! the line does not show is listed on its own, so no difference is left
 //! out, and one the line does show is not listed twice.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::design_variable::DesignVariable;
+use crate::analysis_run_at::AnalysisRunAt;
 use crate::plan_model::AnalysisInstance;
 use crate::plan_payload::SimulationPlanPayload;
-use crate::run_set::{RunSetCompositionMode, RunSetDimensionKind};
+use crate::run_set::{
+    RunMode, RunSetCompositionMode, RunSetDimensionKind, RunSetState, point_key_label,
+};
 use crate::run_setup::TestSetup;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::stimulus::StimulusChoice;
@@ -47,6 +56,11 @@ pub struct SettingRow {
     pub setting: String,
     pub first: Option<String>,
     pub second: Option<String>,
+    /// Both setups set it, and alike: to one value, or to one thing that has
+    /// been renamed between them.
+    pub alike: bool,
+    /// Whether a run computes or keeps something else for a difference here.
+    pub computes: bool,
 }
 
 /// How a setting of the first setup stands in the second.
@@ -66,7 +80,7 @@ impl SettingRow {
     #[must_use]
     pub fn standing(&self) -> Standing {
         match (&self.first, &self.second) {
-            (Some(first), Some(second)) if first == second => Standing::Same,
+            (Some(_), Some(_)) if self.alike => Standing::Same,
             (Some(_), Some(_)) => Standing::Changed,
             (Some(_), None) => Standing::OnlyFirst,
             (None, _) => Standing::OnlySecond,
@@ -84,15 +98,17 @@ pub struct SetupSide<'a> {
     /// knows them now: a choice is kept by their identities, and the names
     /// it was made under may have changed since.
     pub stimulus: StimulusNames<'a>,
+    /// The name of what the project holds outside the setup, a run or a
+    /// design configuration, by its identity; `None` where it holds none.
+    pub outside: &'a dyn Fn(&str) -> Option<String>,
 }
 
 /// The source and the stimulus a stimulus choice names, in words.
 pub type StimulusNames<'a> = &'a dyn Fn(&StimulusChoice) -> (String, String);
 
 /// A choice's source and stimulus by their identities, which no rename
-/// changes: what two setups are compared by when no one reads the rows.
-#[must_use]
-pub fn choice_identities(choice: &StimulusChoice) -> (String, String) {
+/// changes: what two setups are compared by.
+fn choice_identities(choice: &StimulusChoice) -> (String, String) {
     (
         format!(
             "{}#{}",
@@ -118,20 +134,34 @@ pub fn setting_rows(
     analysis_line: AnalysisLine<'_>,
     all: bool,
 ) -> Vec<SettingRow> {
-    let pages = |side: &SetupSide<'_>| {
+    rows_between(first, second, analysis_line, all, true)
+}
+
+/// [`setting_rows`]; with `told` false no one reads the rows, and a point is
+/// not written by its name.
+fn rows_between(
+    first: &SetupSide<'_>,
+    second: &SetupSide<'_>,
+    analysis_line: AnalysisLine<'_>,
+    all: bool,
+    told: bool,
+) -> Vec<SettingRow> {
+    let pages = |side: &SetupSide<'_>, names: &Names<'_>| {
         let setup = side.setup;
         [
-            analyses(setup, analysis_line),
-            variables(&setup.variables(), side.value),
+            analyses(setup, analysis_line, names),
+            variables(setup, side.value, names),
             stimuli(&setup.payload, side.stimulus),
-            outputs(&setup.payload),
-            sweeps(setup),
-            models(setup),
-            options(setup),
+            outputs(&setup.payload, names),
+            sweeps(setup, names),
+            models(setup, names),
+            options(setup, names),
         ]
     };
+    let left = pages(first, &Names::of(first, told));
+    let right = pages(second, &Names::matched(second, first, told));
     let mut rows = Vec::new();
-    for (group, (left, right)) in pages(first).iter().zip(pages(second).iter()).enumerate() {
+    for (group, (left, right)) in left.iter().zip(right.iter()).enumerate() {
         rows_of(group, left, right, all, &mut rows);
     }
     rows
@@ -143,12 +173,18 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
     !differences(first, second).is_empty()
 }
 
-/// Whether a run of `ran` computes and keeps what a run of `now` would:
-/// every page but Outputs set alike, and the same Save tick on every output
-/// the run held. The rest of Outputs, and the checks and limits on them, are
-/// read from a run after it, so a change to them, or an output added since,
-/// leaves the run as it was; a Save tick turned on an output the run held
-/// does not, since a rerun would keep other signals.
+/// Whether a run of `ran` computes and keeps what a run of `now` would.
+///
+/// Of Outputs only the block rules and the Save tick on an output the run
+/// held are read before a run. The rest, and the checks and limits on them,
+/// are read from a run after it, so a change to them, or an output added
+/// since, leaves the run as it was; a Save tick turned on an output the run
+/// held does not, since a rerun would keep other signals.
+///
+/// Nor is a name compared, of an analysis, a row or a corner, or a variable's
+/// note; nor what the run never read: the form of an analysis switched off,
+/// the values of a row or a corner switched off, and the settings of a run
+/// mode that neither test runs in.
 ///
 /// Nor is the name of the cell the test simulates compared: a cell renamed
 /// since the run is the same circuit, and a test that names none may
@@ -156,55 +192,121 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
 /// for the circuits to say, which are compared beside the setups.
 #[must_use]
 pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
-    ran.payload.runs_keep_the_same(&now.payload)
-        && differences(ran, now)
-            .iter()
-            .all(|row| GROUPS[row.group] == "Outputs" || row.setting == SIMULATES)
+    differences(ran, now).iter().all(|row| !row.computes)
 }
-
-/// The row that says which cell a test simulates.
-const SIMULATES: &str = "Simulates";
 
 /// The settings `first` and `second` set differently, with no values and
 /// no analysis line to read.
 fn differences(first: &TestSetup, second: &TestSetup) -> Vec<SettingRow> {
     let silent = |_: &str| None;
     let line = |_: &AnalysisInstance, _: f64| String::new();
-    setting_rows(
-        &SetupSide {
-            setup: first,
-            value: &silent,
-            stimulus: &choice_identities,
-        },
-        &SetupSide {
-            setup: second,
-            value: &silent,
-            stimulus: &choice_identities,
-        },
-        &line,
-        false,
-    )
+    let side = |setup| SetupSide {
+        setup,
+        value: &silent,
+        stimulus: &choice_identities,
+        outside: &silent,
+    };
+    rows_between(&side(first), &side(second), &line, false, false)
+}
+
+/// One value a setup holds, as its row says it.
+#[derive(Debug, Clone)]
+struct Held {
+    text: String,
+    /// What the value names, where it names something by an identity: two
+    /// setups that name one thing set it alike, whatever it is called.
+    thing: Option<String>,
+}
+
+impl Held {
+    fn naming(text: String, thing: String) -> Self {
+        Self {
+            text,
+            thing: Some(thing),
+        }
+    }
+
+    fn alike(&self, other: &Self) -> bool {
+        match (&self.thing, &other.thing) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            _ => self.text == other.text,
+        }
+    }
+}
+
+impl From<String> for Held {
+    fn from(text: String) -> Self {
+        Self { text, thing: None }
+    }
+}
+
+impl From<&str> for Held {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// One setting under a record.
+struct Detail {
+    /// What it is matched on in the other setup: its name, or the identity
+    /// of the row it is about, which can be renamed.
+    of: String,
+    name: String,
+    held: Held,
+    computes: bool,
+}
+
+impl Detail {
+    fn new(name: impl Into<String>, held: impl Into<Held>, computes: bool) -> Self {
+        let name = name.into();
+        Self {
+            of: name.clone(),
+            name,
+            held: held.into(),
+            computes,
+        }
+    }
 }
 
 /// One thing a page lists: its name, what its row says, and its other
 /// settings by name.
 struct Record {
+    /// What it is matched on in the other setup: the identity it goes by
+    /// there, where it has one, and else its name.
+    of: String,
     key: String,
-    main: String,
-    details: Vec<(String, String)>,
+    /// The name it was given, where it can be renamed and stay itself.
+    name: Option<String>,
+    main: Held,
+    /// Whether its row, and having it at all, changes what a run computes.
+    computes: bool,
+    details: Vec<Detail>,
     /// Settings its row already says: compared only where the rows read
     /// alike, and listed only where they differ then.
-    said: Vec<(String, String)>,
+    said: Vec<Detail>,
 }
 
 impl Record {
     /// A setting with one value and nothing under it.
-    fn plain(key: impl Into<String>, main: impl Into<String>) -> Self {
+    fn plain(key: impl Into<String>, main: impl Into<Held>, computes: bool) -> Self {
+        let key = key.into();
         Self {
-            key: key.into(),
+            of: key.clone(),
+            key,
+            name: None,
             main: main.into(),
+            computes,
             details: Vec::new(),
             said: Vec::new(),
+        }
+    }
+
+    /// The thing `of` under the name `name`, which its row numbers as `key`.
+    fn named(of: String, key: String, name: &str) -> Self {
+        Self {
+            of,
+            name: Some(name.to_owned()),
+            ..Self::plain(key, "", true)
         }
     }
 }
@@ -218,86 +320,296 @@ fn rows_of(
     all: bool,
     into: &mut Vec<SettingRow>,
 ) {
-    let mut push = |setting: String, first: Option<&str>, second: Option<&str>| {
-        if all || first != second {
-            into.push(SettingRow {
-                group,
-                setting,
-                first: first.map(str::to_owned),
-                second: second.map(str::to_owned),
-            });
-        }
-    };
+    let mut push =
+        |setting: String, first: Option<&Held>, second: Option<&Held>, computes: bool| {
+            let alike = first
+                .zip(second)
+                .is_some_and(|(first, second)| first.alike(second));
+            if all || !alike {
+                into.push(SettingRow {
+                    group,
+                    setting,
+                    first: first.map(|held| held.text.clone()),
+                    second: second.map(|held| held.text.clone()),
+                    alike,
+                    computes,
+                });
+            }
+        };
     let theirs = second
         .iter()
-        .map(|record| (record.key.as_str(), record))
+        .map(|record| (record.of.as_str(), record))
         .collect::<HashMap<_, _>>();
     for record in first {
-        let Some(other) = theirs.get(record.key.as_str()) else {
-            push(record.key.clone(), Some(&record.main), None);
+        let key = &record.key;
+        let Some(other) = theirs.get(record.of.as_str()) else {
+            push(key.clone(), Some(&record.main), None, record.computes);
             continue;
         };
-        push(record.key.clone(), Some(&record.main), Some(&other.main));
-        let other_values = other
-            .details
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect::<HashMap<_, _>>();
-        for (name, value) in &record.details {
-            let other_value = other_values.get(name.as_str()).copied();
-            push(detail_name(&record.key, name), Some(value), other_value);
+        push(
+            key.clone(),
+            Some(&record.main),
+            Some(&other.main),
+            record.computes || other.computes,
+        );
+        if let (Some(mine), Some(renamed)) = (&record.name, &other.name)
+            && mine != renamed
+        {
+            push(
+                detail_name(key, "name"),
+                Some(&mine.as_str().into()),
+                Some(&renamed.as_str().into()),
+                false,
+            );
         }
-        for (name, value) in &other.details {
-            if !record.details.iter().any(|(own, _)| own == name) {
-                push(detail_name(&record.key, name), None, Some(value));
-            }
-        }
-        if record.main == other.main {
-            // What the row says reads alike; a setting under it that differs
-            // all the same is one the row does not show.
-            let mut quiet = Vec::new();
-            rows_of_said(&record.said, &other.said, &mut quiet);
-            for (name, mine, theirs) in quiet {
-                push(
-                    detail_name(&record.key, &name),
-                    mine.as_deref(),
-                    theirs.as_deref(),
-                );
-            }
+        // Where the rows read alike, a setting its row says that differs all
+        // the same is one the row does not show.
+        let said = record
+            .main
+            .alike(&other.main)
+            .then(|| beside(&record.said, &other.said))
+            .unwrap_or_default();
+        let quiet = said.into_iter().filter(|(mine, other)| {
+            !mine
+                .zip(*other)
+                .is_some_and(|(mine, other)| mine.held.alike(&other.held))
+        });
+        for (mine, other) in beside(&record.details, &other.details)
+            .into_iter()
+            .chain(quiet)
+        {
+            let both = [mine, other].into_iter().flatten();
+            push(
+                detail_name(key, both.clone().next().map_or("", |detail| &detail.name)),
+                mine.map(|detail| &detail.held),
+                other.map(|detail| &detail.held),
+                both.into_iter().any(|detail| detail.computes),
+            );
         }
     }
     let mine = first
         .iter()
-        .map(|record| record.key.as_str())
+        .map(|record| record.of.as_str())
         .collect::<HashSet<_>>();
     for other in second {
-        if !mine.contains(other.key.as_str()) {
-            push(other.key.clone(), None, Some(&other.main));
+        if !mine.contains(other.of.as_str()) {
+            push(other.key.clone(), None, Some(&other.main), other.computes);
         }
     }
 }
 
-/// The settings two records' rows say that differ, by name.
-fn rows_of_said(
-    mine: &[(String, String)],
-    others: &[(String, String)],
-    into: &mut Vec<(String, Option<String>, Option<String>)>,
-) {
-    let other_values = others
+/// Two records' settings side by side: the first's in its order, each beside
+/// the second's, then what only the second has.
+fn beside<'a>(
+    mine: &'a [Detail],
+    others: &'a [Detail],
+) -> Vec<(Option<&'a Detail>, Option<&'a Detail>)> {
+    let theirs = others
         .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .map(|detail| (detail.of.as_str(), detail))
         .collect::<HashMap<_, _>>();
-    for (name, value) in mine {
-        let other = other_values.get(name.as_str()).copied();
-        if other != Some(value.as_str()) {
-            into.push((name.clone(), Some(value.clone()), other.map(str::to_owned)));
+    let own = mine
+        .iter()
+        .map(|detail| detail.of.as_str())
+        .collect::<HashSet<_>>();
+    mine.iter()
+        .map(|detail| (Some(detail), theirs.get(detail.of.as_str()).copied()))
+        .chain(
+            others
+                .iter()
+                .filter(|detail| !own.contains(detail.of.as_str()))
+                .map(|detail| (None, Some(detail))),
+        )
+        .collect()
+}
+
+/// Which of `first` each of `second` stands for, each an identity and a name:
+/// by identity where `by_identity`, and by name among the rest, in order.
+fn paired(
+    first: &[(String, &str)],
+    second: &[(String, &str)],
+    by_identity: bool,
+) -> Vec<Option<usize>> {
+    let mut stands_for = vec![None; second.len()];
+    let mut left = vec![true; first.len()];
+    if by_identity {
+        let at = first
+            .iter()
+            .enumerate()
+            .map(|(index, (id, _))| (id.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        for (stands, (id, _)) in stands_for.iter_mut().zip(second) {
+            if let Some(index) = at.get(id.as_str()) {
+                *stands = Some(*index);
+                left[*index] = false;
+            }
         }
     }
-    for (name, value) in others {
-        if !mine.iter().any(|(own, _)| own == name) {
-            into.push((name.clone(), None, Some(value.clone())));
+    let mut named = HashMap::<&str, VecDeque<usize>>::new();
+    for (index, (_, name)) in first.iter().enumerate().filter(|(index, _)| left[*index]) {
+        named.entry(*name).or_default().push_back(index);
+    }
+    for (stands, (_, name)) in stands_for.iter_mut().zip(second) {
+        if stands.is_none() {
+            *stands = named.get_mut(name).and_then(VecDeque::pop_front);
         }
     }
+    stands_for
+}
+
+/// What the identities a setup holds read as, and what each goes by in the
+/// comparison: in the second setup, the identity of what it stands for in
+/// the first.
+struct Names<'a> {
+    run_set: &'a RunSetState,
+    /// Each analysis and output by its identity: what it goes by, and its
+    /// name as its row numbers it.
+    things: HashMap<String, (String, String)>,
+    /// What each row and corner of Corners & sweeps goes by.
+    axes: HashMap<String, String>,
+    outside: &'a dyn Fn(&str) -> Option<String>,
+    /// Someone reads the rows.
+    told: bool,
+}
+
+impl<'a> Names<'a> {
+    fn of(side: &SetupSide<'a>, told: bool) -> Self {
+        let mut things = HashMap::new();
+        for named in [analysis_names(side.setup), output_names(side.setup)] {
+            let mut seen = HashMap::new();
+            things.extend(named.into_iter().map(|(id, name)| {
+                let shown = numbered(&mut seen, name.to_owned());
+                (id.clone(), (id, shown))
+            }));
+        }
+        Self {
+            run_set: &side.setup.document.run_set,
+            things,
+            axes: HashMap::new(),
+            outside: side.outside,
+            told,
+        }
+    }
+
+    /// The names of `side`, each thing going by what it stands for in
+    /// `first`. Rows and corners are numbered within a test, so their
+    /// identities say nothing between two tests.
+    fn matched(side: &SetupSide<'a>, first: &SetupSide<'_>, told: bool) -> Self {
+        let mut names = Self::of(side, told);
+        let (mine, theirs) = (side.setup, first.setup);
+        for (ours, others) in [
+            (analysis_names(mine), analysis_names(theirs)),
+            (output_names(mine), output_names(theirs)),
+        ] {
+            for ((id, _), stands) in ours.iter().zip(paired(&others, &ours, true)) {
+                if let (Some(index), Some((goes_by, _))) = (stands, names.things.get_mut(id)) {
+                    goes_by.clone_from(&others[index].0);
+                }
+            }
+        }
+        let one_test = mine.test() == theirs.test();
+        for (ours, others) in [
+            (row_names(mine), row_names(theirs)),
+            (corner_names(mine), corner_names(theirs)),
+        ] {
+            let stands_for = paired(&others, &ours, one_test);
+            for ((id, _), stands) in ours.into_iter().zip(stands_for) {
+                let goes_by = match stands {
+                    Some(index) => others[index].0.clone(),
+                    None if one_test => id.clone(),
+                    None => format!("{id} of the second"),
+                };
+                names.axes.insert(id, goes_by);
+            }
+        }
+        names
+    }
+
+    /// What the analysis or output `id` goes by.
+    fn thing(&self, id: impl std::fmt::Display) -> String {
+        let id = id.to_string();
+        match self.things.get(&id) {
+            Some((goes_by, _)) => goes_by.clone(),
+            None => id,
+        }
+    }
+
+    /// What the row or corner `id` goes by.
+    fn axis<'b>(&'b self, id: &'b str) -> &'b str {
+        self.axes.get(id).map_or(id, String::as_str)
+    }
+
+    /// The thing the identity `text` names, or the text where it is none.
+    fn read(&self, text: &str) -> Held {
+        if let Some((goes_by, name)) = self.things.get(text) {
+            return Held::naming(name.clone(), goes_by.clone());
+        }
+        let identity = text.len() == IDENTITY_LENGTH && uuid::Uuid::parse_str(text).is_ok();
+        if identity {
+            let name = (self.outside)(text).unwrap_or_else(|| "deleted".to_owned());
+            return Held::naming(name, text.to_owned());
+        }
+        text.into()
+    }
+
+    /// The points `keys` name, by their names and compared by their values.
+    fn points<'b>(&self, keys: impl Iterator<Item = &'b String> + Clone) -> Held {
+        let text = if self.told {
+            let labels = keys
+                .clone()
+                .map(|key| match point_key_label(self.run_set, key) {
+                    label if label.is_empty() => "the nominal point".to_owned(),
+                    label => label,
+                })
+                .collect::<Vec<_>>();
+            if labels.is_empty() {
+                "none".to_owned()
+            } else {
+                labels.join(", ")
+            }
+        } else {
+            String::new()
+        };
+        let mut things = keys
+            .map(|key| crate::run_set::rekeyed_point(key, |id| self.axis(id)))
+            .collect::<Vec<_>>();
+        things.sort_unstable();
+        Held::naming(text, things.join(" "))
+    }
+}
+
+/// How long a stored identity is: thirty-two digits and four hyphens.
+const IDENTITY_LENGTH: usize = 36;
+
+fn analysis_names(setup: &TestSetup) -> Vec<(String, &str)> {
+    let plan = &setup.document.analysis_plan;
+    plan.instances()
+        .iter()
+        .map(|instance| (instance.id().to_string(), instance.display_name()))
+        .collect()
+}
+
+fn output_names(setup: &TestSetup) -> Vec<(String, &str)> {
+    let outputs = &setup.payload.saved_outputs;
+    outputs
+        .iter()
+        .map(|output| (output.id.to_string(), output.name.as_str()))
+        .collect()
+}
+
+fn row_names(setup: &TestSetup) -> Vec<(String, &str)> {
+    let rows = &setup.document.run_set.dimensions;
+    rows.iter()
+        .map(|row| (row.id.clone(), row.name.as_str()))
+        .collect()
+}
+
+fn corner_names(setup: &TestSetup) -> Vec<(String, &str)> {
+    let corners = &setup.document.run_set.corners;
+    corners
+        .iter()
+        .map(|corner| (corner.id.clone(), corner.name.as_str()))
+        .collect()
 }
 
 fn detail_name(key: &str, name: &str) -> String {
@@ -327,28 +639,29 @@ fn words(key: &str) -> String {
     key.replace('_', " ")
 }
 
-/// A value as a table cell reads it.
-fn scalar(value: &Value) -> Option<String> {
+/// A value as a table cell reads it, what it names by an identity by its
+/// name.
+fn scalar(value: &Value, names: &Names<'_>) -> Option<Held> {
     match value {
-        Value::Null => Some("none".to_owned()),
-        Value::Bool(on) => Some(if *on { "on" } else { "off" }.to_owned()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::String(text) if text.is_empty() => Some("empty".to_owned()),
+        Value::Null => Some("none".into()),
+        Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
+        Value::Number(number) => Some(number.to_string().into()),
+        Value::String(text) if text.is_empty() => Some("empty".into()),
         // A stored choice, `all_points`, reads as words: `all points`.
         Value::String(text)
             if text.contains('_') && text.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
         {
-            Some(text.replace('_', " "))
+            Some(text.replace('_', " ").into())
         }
-        Value::String(text) => Some(text.clone()),
+        Value::String(text) => Some(names.read(text)),
         Value::Array(_) | Value::Object(_) => None,
     }
 }
 
 /// `value`'s settings, each by its path of field names under `prefix`.
-fn flatten(prefix: &str, value: &Value, into: &mut Vec<(String, String)>) {
-    if let Some(text) = scalar(value) {
-        into.push((prefix.to_owned(), text));
+fn flatten(prefix: &str, value: &Value, names: &Names<'_>, computes: bool, into: &mut Vec<Detail>) {
+    if let Some(held) = scalar(value, names) {
+        into.push(Detail::new(prefix, held, computes));
         return;
     }
     match value {
@@ -357,23 +670,38 @@ fn flatten(prefix: &str, value: &Value, into: &mut Vec<(String, String)>) {
                 if bookkeeping(key) {
                     continue;
                 }
-                flatten(&detail_name(prefix, &words(key)), field, into);
+                flatten(
+                    &detail_name(prefix, &words(key)),
+                    field,
+                    names,
+                    computes,
+                    into,
+                );
             }
         }
-        Value::Array(items) if items.iter().all(|item| scalar(item).is_some()) => {
-            let joined = items
+        Value::Array(items) if items.is_empty() => {
+            into.push(Detail::new(prefix, "none", computes));
+        }
+        Value::Array(items)
+            if items
                 .iter()
-                .filter_map(scalar)
-                .collect::<Vec<_>>()
-                .join(", ");
-            into.push((
-                prefix.to_owned(),
-                if joined.is_empty() {
-                    "none".to_owned()
-                } else {
-                    joined
-                },
-            ));
+                .all(|item| !item.is_array() && !item.is_object()) =>
+        {
+            let held = items
+                .iter()
+                .filter_map(|item| scalar(item, names))
+                .collect::<Vec<_>>();
+            let joined = |of: fn(&Held) -> &str| held.iter().map(of).collect::<Vec<_>>().join(", ");
+            let text = joined(|held| &held.text);
+            let list = if held.iter().any(|held| held.thing.is_some()) {
+                Held::naming(
+                    text,
+                    joined(|held| held.thing.as_deref().unwrap_or(&held.text)),
+                )
+            } else {
+                text.into()
+            };
+            into.push(Detail::new(prefix, list, computes));
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
@@ -381,7 +709,7 @@ fn flatten(prefix: &str, value: &Value, into: &mut Vec<(String, String)>) {
                     .get("name")
                     .and_then(Value::as_str)
                     .map_or_else(|| (index + 1).to_string(), str::to_owned);
-                flatten(&detail_name(prefix, &label), item, into);
+                flatten(&detail_name(prefix, &label), item, names, computes, into);
             }
         }
         _ => {}
@@ -389,13 +717,18 @@ fn flatten(prefix: &str, value: &Value, into: &mut Vec<(String, String)>) {
 }
 
 /// `value`'s settings under `prefix`, as plain records.
-fn plain_records(prefix: &str, value: &impl serde::Serialize) -> Vec<Record> {
+fn plain_records(
+    prefix: &str,
+    value: &impl serde::Serialize,
+    names: &Names<'_>,
+    computes: bool,
+) -> Vec<Record> {
     let mut rows = Vec::new();
     if let Ok(value) = serde_json::to_value(value) {
-        flatten(prefix, &value, &mut rows);
+        flatten(prefix, &value, names, computes, &mut rows);
     }
     rows.into_iter()
-        .map(|(key, main)| Record::plain(key, main))
+        .map(|detail| Record::plain(detail.name, detail.held, detail.computes))
         .collect()
 }
 
@@ -411,36 +744,40 @@ fn numbered(seen: &mut HashMap<String, usize>, base: String) -> String {
 }
 
 /// A record per named thing in `items`, its row `main` and its other
-/// fields under it; a name two of them share is numbered.
+/// fields under it, each changing what a run computes where `computes` says
+/// so of its stored name; a name two of them share is numbered.
 fn named_records<T: serde::Serialize>(
     items: &[T],
     name: impl Fn(&T) -> String,
     main: impl Fn(&T) -> String,
     shown: &[&str],
+    names: &Names<'_>,
+    computes: impl Fn(&str) -> bool,
 ) -> Vec<Record> {
     let mut seen = HashMap::<String, usize>::new();
     items
         .iter()
         .map(|item| {
-            let key = numbered(&mut seen, name(item));
-            let mut details = Vec::new();
-            if let Ok(Value::Object(mut fields)) = serde_json::to_value(item) {
-                for field in shown {
-                    fields.remove(*field);
+            let mut record = Record::plain(numbered(&mut seen, name(item)), main(item), true);
+            if let Ok(Value::Object(fields)) = serde_json::to_value(item) {
+                for (field, value) in &fields {
+                    if !shown.contains(&field.as_str()) && !bookkeeping(field) {
+                        flatten(
+                            &words(field),
+                            value,
+                            names,
+                            computes(field),
+                            &mut record.details,
+                        );
+                    }
                 }
-                flatten("", &Value::Object(fields), &mut details);
             }
-            Record {
-                key,
-                main: main(item),
-                details,
-                said: Vec::new(),
-            }
+            record
         })
         .collect()
 }
 
-fn analyses(setup: &TestSetup, line: AnalysisLine<'_>) -> Vec<Record> {
+fn analyses(setup: &TestSetup, line: AnalysisLine<'_>, names: &Names<'_>) -> Vec<Record> {
     let reference = setup.document.reference_pvt.temperature_celsius;
     let mut seen = HashMap::<String, usize>::new();
     setup
@@ -449,47 +786,102 @@ fn analyses(setup: &TestSetup, line: AnalysisLine<'_>) -> Vec<Record> {
         .instances()
         .iter()
         .map(|instance| {
-            let key = numbered(&mut seen, instance.display_name().to_owned());
-            let mut details = vec![(
-                "enabled".to_owned(),
-                if instance.enabled() { "on" } else { "off" }.to_owned(),
-            )];
-            if let Ok(value) = serde_json::to_value(instance.run_at()) {
-                flatten("runs at", &value, &mut details);
+            let on = instance.enabled();
+            let shown = instance.display_name();
+            let mut record = Record::named(
+                names.thing(instance.id()),
+                numbered(&mut seen, shown.to_owned()),
+                shown,
+            );
+            record.main = line(instance, reference).into();
+            record.computes = on;
+            let details = &mut record.details;
+            details.push(Detail::new("enabled", if on { "on" } else { "off" }, on));
+            details.extend(prerequisites(instance, names));
+            match instance.run_at() {
+                AnalysisRunAt::SelectedPoints(points) => {
+                    details.push(Detail::new("runs at", names.points(points.iter()), on));
+                }
+                everywhere => {
+                    if let Ok(value) = serde_json::to_value(everywhere) {
+                        flatten("runs at", &value, names, on, details);
+                    }
+                }
             }
             if let Some(numeric) = instance.numeric_override()
                 && let Ok(value) = serde_json::to_value(numeric)
             {
-                flatten("solver", &value, &mut details);
+                flatten("solver", &value, names, on, details);
             }
-            let mut said = Vec::new();
             if let Ok(value) = serde_json::to_value(instance.draft()) {
                 // The draft's fields under the analysis's own name: its kind
                 // is the analysis's and goes without saying.
-                flatten("", value.get("draft").unwrap_or(&value), &mut said);
+                let draft = value.get("draft").unwrap_or(&value);
+                flatten("", draft, names, on, &mut record.said);
             }
-            Record {
-                key,
-                main: line(instance, reference),
-                details,
-                said,
-            }
+            record
         })
         .collect()
 }
 
+/// The analyses `instance` uses, as its form lists them: what it reads, and
+/// what it starts from.
+fn prerequisites(instance: &AnalysisInstance, names: &Names<'_>) -> Vec<Detail> {
+    let on = instance.enabled();
+    let optional = instance.kind().optional_prerequisites();
+    let bound = |kind| {
+        instance
+            .dependencies()
+            .iter()
+            .find(|dependency| dependency.prerequisite() == kind)
+            .map(|dependency| names.read(&dependency.target().to_string()))
+    };
+    let mut seen = HashMap::<String, usize>::new();
+    instance
+        .dependencies()
+        .iter()
+        .filter(|dependency| !optional.contains(&dependency.prerequisite()))
+        .map(|dependency| {
+            let target = names.read(&dependency.target().to_string());
+            Detail::new(numbered(&mut seen, "uses".to_owned()), target, on)
+        })
+        .chain(optional.iter().map(|kind| {
+            let start = bound(*kind).unwrap_or_else(|| "Own DC solve".into());
+            Detail::new("starts from", start, on)
+        }))
+        .collect()
+}
+
 /// The variables a test's run reads, the shared ones it does not set
-/// itself among them.
-fn variables(variables: &[DesignVariable], value: &dyn Fn(&str) -> Option<String>) -> Vec<Record> {
+/// itself among them. A variable is the circuit's by its name, so one
+/// renamed is another. Only an optimization reads which may be tuned, and
+/// between what.
+fn variables(
+    setup: &TestSetup,
+    value: &dyn Fn(&str) -> Option<String>,
+    names: &Names<'_>,
+) -> Vec<Record> {
+    let variables = setup.variables();
+    let tuned = setup.document.run_set.mode == RunMode::Optimization;
     let mut records = named_records(
-        variables,
+        &variables,
         |variable| variable.name.clone(),
         |variable| variable.expression.clone(),
         &["name", "expression"],
+        names,
+        |field| match field {
+            "description" => false,
+            "allowed_range" | "tunable" => tuned,
+            _ => true,
+        },
     );
-    for (record, variable) in records.iter_mut().zip(variables) {
+    for (record, variable) in records.iter_mut().zip(&variables) {
+        // What it comes to follows from the expressions, its own and those
+        // it reads.
         if let Some(number) = value(&variable.name) {
-            record.details.insert(0, ("value".to_owned(), number));
+            record
+                .details
+                .insert(0, Detail::new("value", number, false));
         }
     }
     records
@@ -502,18 +894,29 @@ fn stimuli(payload: &SimulationPlanPayload, names: StimulusNames<'_>) -> Vec<Rec
         .iter()
         .map(|choice| {
             let (source, stimulus) = names(choice);
-            Record::plain(source, stimulus)
+            let (of, thing) = choice_identities(choice);
+            Record {
+                of,
+                ..Record::plain(source, Held::naming(stimulus, thing), true)
+            }
         })
         .collect()
 }
 
-fn outputs(payload: &SimulationPlanPayload) -> Vec<Record> {
+fn outputs(payload: &SimulationPlanPayload, names: &Names<'_>) -> Vec<Record> {
     let mut records = named_records(
         &payload.saved_outputs,
         |output| output.name.clone(),
         |output| output.source_expression.clone(),
         &["name", "source_expression"],
+        names,
+        |field| field == "save",
     );
+    for (record, output) in records.iter_mut().zip(&payload.saved_outputs) {
+        record.of = names.thing(output.id);
+        record.name = Some(output.name.clone());
+        record.computes = false;
+    }
     records.extend(payload.save_blocks.iter().map(|rule| {
         let (key, named) = match &rule.target {
             crate::save_blocks::SaveBlockTarget::Instance(path) => ("Block", path.to_string()),
@@ -525,82 +928,125 @@ fn outputs(payload: &SimulationPlanPayload) -> Vec<Record> {
                 crate::save_blocks::SaveBlockKeep::EveryLevel => "every level",
                 crate::save_blocks::SaveBlockKeep::Skip => "skipped",
             },
+            true,
         )
     }));
     records.extend(plain_records(
         "Specifications",
         &payload.specification_definitions,
+        names,
+        false,
     ));
     records.extend(plain_records(
         "Specification policy",
         &payload.specification_policy,
+        names,
+        false,
     ));
     records.extend(plain_records(
         "Regression tolerances",
         &payload.regression_tolerances,
+        names,
+        false,
     ));
     records.push(Record::plain(
-        "Regression baseline",
+        "Reference run",
         payload
             .regression_baseline_run
-            .map_or_else(|| "none".to_owned(), |run| format!("Run {run}")),
+            .map_or_else(|| "none".into(), |run| names.read(&run.to_string())),
+        false,
     ));
     records
 }
 
-fn sweeps(setup: &TestSetup) -> Vec<Record> {
+fn sweeps(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
     let document = &setup.document;
-    let mut records = vec![Record::plain(
-        "Reference temperature",
-        format!("{} °C", document.reference_pvt.temperature_celsius),
-    )];
     let state = &document.run_set;
-    records.push(Record::plain("Run", state.mode.label()));
-    records.push(Record::plain(
-        "Combination",
-        match state.composition.mode {
-            RunSetCompositionMode::Cartesian => "Every combination",
-            RunSetCompositionMode::Zipped => "Paired",
-        },
-    ));
-    records.push(Record::plain(
-        "Points switched off",
-        state.composition.excluded_points.len().to_string(),
-    ));
+    let several = state.dimensions.iter().filter(|row| row.enabled).count() > 1;
+    let mut records = vec![
+        Record::plain(
+            "Reference temperature",
+            format!("{} °C", document.reference_pvt.temperature_celsius),
+            true,
+        ),
+        Record::plain("Run", state.mode.label(), true),
+        Record::plain(
+            "Combination",
+            match state.composition.mode {
+                RunSetCompositionMode::Cartesian => "Every combination",
+                RunSetCompositionMode::Zipped => "Paired",
+            },
+            several,
+        ),
+        Record::plain(
+            "Points switched off",
+            names.points(state.composition.excluded_points.iter()),
+            true,
+        ),
+    ];
     let mut seen = HashMap::<String, usize>::new();
     for row in &state.dimensions {
-        let mut details = vec![("Kind".to_owned(), kind_word(row.kind()).to_owned())];
-        let names = row.target.names_text();
-        if !names.is_empty() {
-            details.push((row.target.names_label().to_owned(), names));
+        let mut record = Record::named(
+            names.axis(&row.id).to_owned(),
+            numbered(&mut seen, row.name.clone()),
+            &row.name,
+        );
+        record.main = switched(row.enabled).into();
+        record.computes = row.enabled;
+        let mut set = |name: &str, held: String| {
+            record.details.push(Detail::new(name, held, row.enabled));
+        };
+        set("Kind", kind_word(row.kind()).to_owned());
+        let named = row.target.names_text();
+        if !named.is_empty() {
+            set(row.target.names_label(), named);
         }
-        details.push(("Values".to_owned(), row.values_text()));
-        records.push(Record {
-            key: numbered(&mut seen, row.name.clone()),
-            main: switched(row.enabled),
-            details,
-            said: Vec::new(),
-        });
+        set("Values", row.values_text());
+        records.push(record);
     }
     for corner in &state.corners {
-        let details = corner
-            .values()
-            .map(|(axis, value)| {
-                let row = state
-                    .dimension(axis)
-                    .map_or_else(|| axis.to_owned(), |row| row.name.clone());
-                (row, value.lexical.clone())
-            })
-            .collect();
-        records.push(Record {
-            key: numbered(&mut seen, format!("Corner {}", corner.name)),
-            main: switched(corner.enabled),
-            details,
-            said: Vec::new(),
-        });
+        let mut record = Record::named(
+            names.axis(&corner.id).to_owned(),
+            numbered(&mut seen, format!("Corner {}", corner.name)),
+            &corner.name,
+        );
+        record.main = switched(corner.enabled).into();
+        record.computes = corner.enabled;
+        for (axis, value) in corner.values() {
+            let row = state.dimension(axis);
+            let on = corner.enabled && row.is_some_and(|row| row.enabled);
+            record.details.push(Detail {
+                of: names.axis(axis).to_owned(),
+                ..Detail::new(
+                    row.map_or(axis, |row| row.name.as_str()),
+                    value.lexical.as_str(),
+                    on,
+                )
+            });
+        }
+        if let Some(sample) = &corner.sample {
+            let trial = format!("trial {} of {}", sample.trial, sample.run_name);
+            let drawn = serde_json::to_string(sample).unwrap_or_default();
+            record.details.push(Detail::new(
+                "holds",
+                Held::naming(trial, drawn),
+                corner.enabled,
+            ));
+        }
+        records.push(record);
     }
-    records.extend(plain_records("Monte Carlo", &state.monte_carlo));
-    records.extend(plain_records("Optimization", &state.optimization));
+    records.extend(plain_records(
+        "Monte Carlo",
+        &state.monte_carlo,
+        names,
+        state.mode == RunMode::MonteCarlo,
+    ));
+    records.extend(plain_records(
+        "Optimization",
+        &state.optimization,
+        names,
+        state.mode == RunMode::Optimization,
+    ));
     records
 }
 
@@ -621,7 +1067,7 @@ const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
     }
 }
 
-fn models(setup: &TestSetup) -> Vec<Record> {
+fn models(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
     let document = &setup.document;
     let mut records = named_records(
         &document.model_file_choices,
@@ -636,26 +1082,37 @@ fn models(setup: &TestSetup) -> Vec<Record> {
             }
         },
         &["file", "enabled", "sections"],
+        names,
+        |_| true,
     );
+    // Whether two cells are one circuit is for the circuits to say.
     records.push(Record::plain(
-        SIMULATES,
+        "Simulates",
         document.simulated_cell.as_ref().map_or_else(
             || "the project's top cell".to_owned(),
             CellViewRef::display_path,
         ),
+        false,
     ));
     records.extend(plain_records(
         "Design configuration",
         &document.design_configuration,
+        names,
+        true,
     ));
     records
 }
 
-fn options(setup: &TestSetup) -> Vec<Record> {
+fn options(setup: &TestSetup, names: &Names<'_>) -> Vec<Record> {
     let document = &setup.document;
-    let mut records = plain_records("", &document.options);
-    records.extend(plain_records("Saving", &document.save_policy));
-    records.extend(plain_records("Safe operating area", &document.soa_checks));
+    let mut records = plain_records("", &document.options, names, true);
+    records.extend(plain_records("Saving", &document.save_policy, names, true));
+    records.extend(plain_records(
+        "Safe operating area",
+        &document.soa_checks,
+        names,
+        true,
+    ));
     records
 }
 

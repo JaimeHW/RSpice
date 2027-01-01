@@ -154,6 +154,23 @@ pub fn point_key_label(state: &RunSetState, key: &str) -> String {
         .join(COORDINATE_SEPARATOR)
 }
 
+/// The key `key` with each row and corner it is made of going by what
+/// `goes_by` says of its identity: what the point's key would be in a run set
+/// that numbers its rows and corners so.
+pub(crate) fn rekeyed_point<'a>(key: &'a str, goes_by: impl Fn(&'a str) -> &'a str) -> String {
+    let mut parts = key
+        .split(POINT_KEY_SEPARATOR)
+        .map(|part| {
+            let axis = part
+                .rsplit_once(super::VALUE)
+                .map_or(part, |(axis, _)| axis);
+            format!("{}{}", goes_by(axis), &part[axis.len()..])
+        })
+        .collect::<Vec<_>>();
+    parts.sort_unstable();
+    parts.join(POINT_KEY_SEPARATOR)
+}
+
 /// The point of the declared space a Monte Carlo trial's key names, and the
 /// trial: `trial-7` is trial 7 at the nominal point, `<point>+trial-7` trial 7
 /// at that point.

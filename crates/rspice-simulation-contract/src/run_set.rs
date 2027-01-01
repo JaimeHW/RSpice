@@ -35,6 +35,7 @@ pub use optimization::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,
 };
 pub use participation::{nominal_point_key, participating_point_keys};
+pub(crate) use points::rekeyed_point;
 pub use points::{
     RunSetPoint, compose, point_at, point_key_label, point_of_key, resolve, resolve_space,
     retained, trial_label,

@@ -77,11 +77,13 @@ fn read(model: &Model, run: RunId) -> Result<Reading, String> {
             setup: &ran,
             value: &silent,
             stimulus: &|choice| model.choice_names(choice),
+            outside: &|identity| model.name_outside_a_setup(identity),
         },
         &SetupSide {
             setup: now.as_ref().unwrap_or(&ran),
             value: &silent,
             stimulus: &|choice| model.choice_names(choice),
+            outside: &|identity| model.name_outside_a_setup(identity),
         },
         &analysis_line,
         true,

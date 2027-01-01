@@ -109,11 +109,13 @@ fn rows(first: &TestSetup, second: &TestSetup, values: Values<'_>, all: bool) ->
             setup: first,
             value: values.0,
             stimulus: &stored_names,
+            outside: &silent,
         },
         &SetupSide {
             setup: second,
             value: values.1,
             stimulus: &stored_names,
+            outside: &silent,
         },
         &stop_line,
         all,
@@ -350,6 +352,229 @@ fn a_save_tick_turned_since_leaves_a_run_computing_otherwise() {
         compute_alike(&ran, &added),
         "the Save tick of an output the run never held"
     );
+}
+
+/// A test with a temperature row, a corner on it, and two periodic steady
+/// states of which a periodic noise reads the first.
+fn periodic_setup() -> TestSetup {
+    use crate::analysis_draft::AnalysisDraft;
+    use crate::analysis_kind::AnalysisKind;
+    use crate::run_set::{RunSetAction, RunSetDimensionKind, dispatch};
+
+    let mut setup = setup();
+    let plan = &mut setup.document.analysis_plan;
+    let (first, _) = plan.insert(AnalysisKind::Pss).expect("PSS inserts");
+    let (second, _) = plan.insert(AnalysisKind::Pss).expect("another inserts");
+    for pss in [first, second] {
+        plan.edit(pss, |draft| {
+            if let AnalysisDraft::Pss(draft) = draft {
+                draft.tone_sources = "V1".to_owned();
+            }
+        })
+        .expect("the source that drives it");
+    }
+    let (noise, _) = plan.insert(AnalysisKind::Pnoise).expect("noise inserts");
+    plan.bind_dependency(noise, AnalysisKind::Pss, first)
+        .expect("the noise reads the first");
+    let state = &mut setup.document.run_set;
+    dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Temperature),
+    );
+    let row = state.dimensions[0].id.clone();
+    dispatch(
+        state,
+        RunSetAction::SetValues {
+            id: row.clone(),
+            text: "25, 85".to_owned(),
+        },
+    );
+    dispatch(
+        state,
+        RunSetAction::AddCorner {
+            name: "slow".to_owned(),
+        },
+    );
+    let corner = state.corners[0].id.clone();
+    dispatch(
+        state,
+        RunSetAction::SetCornerValue {
+            id: corner,
+            dimension_id: row,
+            text: "125".to_owned(),
+        },
+    );
+    setup
+}
+
+/// What a run computes with that no field of a form says: the analysis
+/// another one reads, which points are off, and the trial a corner holds.
+/// Each is a difference, named, and leaves the run out of date.
+#[test]
+fn a_rebound_analysis_another_point_off_and_a_held_trial_are_differences() {
+    use crate::analysis_kind::AnalysisKind;
+    use crate::run_set::{MonteCarloSample, SamplingMethod, Variation};
+
+    let ran = periodic_setup();
+    let differing = |now: &TestSetup| {
+        assert!(differ(&ran, now));
+        assert!(!compute_alike(&ran, now));
+        let rows = rows(&ran, now, (&silent, &silent), false);
+        let [row] = rows.as_slice() else {
+            panic!("one setting differs: {rows:#?}");
+        };
+        let said = |held: &Option<String>| held.clone().unwrap_or_default();
+        (row.setting.clone(), said(&row.first), said(&row.second))
+    };
+    let triple = |setting: &str, first: &str, second: &str| {
+        (setting.to_owned(), first.to_owned(), second.to_owned())
+    };
+    let pss = AnalysisKind::Pss.label();
+    let noise = AnalysisKind::Pnoise.label();
+
+    let mut rebound = ran.clone();
+    let plan = &mut rebound.document.analysis_plan;
+    let of = |plan: &SimulationPlan, kind| {
+        plan.instances()
+            .iter()
+            .rfind(|instance| instance.kind() == kind)
+            .expect("the plan has it")
+            .id()
+    };
+    let (reader, other) = (of(plan, AnalysisKind::Pnoise), of(plan, AnalysisKind::Pss));
+    plan.bind_dependency(reader, AnalysisKind::Pss, other)
+        .expect("the noise reads the second");
+    assert_eq!(
+        differing(&rebound),
+        triple(&format!("{noise} · uses"), pss, &format!("{pss} (2)"))
+    );
+
+    let keys = crate::run_set::resolve(&ran.document.run_set)
+        .expect("the points resolve")
+        .iter()
+        .map(crate::run_set::RunSetPoint::point_key)
+        .collect::<Vec<_>>();
+    let off = |key: &String| {
+        let mut setup = ran.clone();
+        let composition = &mut setup.document.run_set.composition;
+        composition.excluded_points.insert(key.clone());
+        setup
+    };
+    assert_eq!(
+        differing(&off(&keys[1])),
+        triple("Points switched off", "none", "25 °C")
+    );
+    let another = rows(&off(&keys[1]), &off(&keys[2]), (&silent, &silent), false);
+    assert_eq!(another.len(), 1, "{another:#?}");
+    assert_eq!(another[0].second.as_deref(), Some("85 °C"));
+    assert!(!compute_alike(&off(&keys[1]), &off(&keys[2])));
+
+    let mut held = ran.clone();
+    held.document.run_set.corners[0].sample = Some(MonteCarloSample {
+        run: rspice_vocabulary::product::RunId::new(),
+        run_name: "Run 3".to_owned(),
+        design: None,
+        trial: 8,
+        seed: 12345,
+        variation: Variation::Both,
+        method: SamplingMethod::Random,
+        first_trial: 1,
+        trials: 100,
+        parameters: Vec::new(),
+    });
+    assert_eq!(
+        differing(&held),
+        triple("Corner slow · holds", "", "trial 8 of Run 3")
+    );
+}
+
+/// A name, a note, a setting of a run mode the test does not use, and the
+/// form of an analysis switched off change nothing a run computes, and a
+/// value typed back is the value the run had. Each is still a difference
+/// that Restore takes back, but for the last.
+#[test]
+fn a_change_that_alters_no_number_leaves_a_run_computing_alike() {
+    use crate::analysis_kind::AnalysisKind;
+    use crate::run_set::{RunMode, RunSetAction, dispatch};
+
+    let ran = periodic_setup();
+    let edited = |edit: &dyn Fn(&mut TestSetup)| {
+        let mut now = ran.clone();
+        edit(&mut now);
+        now
+    };
+    let edits: [(&str, &dyn Fn(&mut TestSetup)); 6] = [
+        ("an analysis renamed", &|now| {
+            let plan = &mut now.document.analysis_plan;
+            let pss = plan.instances()[1].id();
+            plan.set_instance_name(pss, "carrier").expect("renamed");
+        }),
+        ("a row renamed", &|now| {
+            let state = &mut now.document.run_set;
+            let id = state.dimensions[0].id.clone();
+            let name = "Junction".to_owned();
+            dispatch(state, RunSetAction::Rename { id, name });
+        }),
+        ("a corner renamed", &|now| {
+            let state = &mut now.document.run_set;
+            let id = state.corners[0].id.clone();
+            let name = "cold".to_owned();
+            dispatch(state, RunSetAction::RenameCorner { id, name });
+        }),
+        ("Monte Carlo's trials", &|now| {
+            now.document.run_set.monte_carlo.trials += 1;
+        }),
+        ("the optimizer's steps", &|now| {
+            now.document.run_set.optimization.steps += 1;
+        }),
+        ("a variable's note", &|now| {
+            now.payload.design_variables[0].description = "the load".to_owned();
+        }),
+    ];
+    for (what, edit) in edits {
+        let now = edited(edit);
+        assert!(differ(&ran, &now), "{what}");
+        assert!(
+            compute_alike(&ran, &now),
+            "{what}: {:#?}",
+            differences(&ran, &now)
+        );
+    }
+    let typed_back = edited(&|now| {
+        let variable = &mut now.payload.design_variables[0];
+        variable.revision = variable.revision.next().expect("another revision");
+    });
+    assert!(compute_alike(&ran, &typed_back));
+    assert!(!differ(&ran, &typed_back));
+
+    // The same settings count where the test uses them.
+    let in_mode = |mode: RunMode, edit: &dyn Fn(&mut TestSetup)| {
+        let of = |edit: &dyn Fn(&mut TestSetup)| {
+            edited(&|now| {
+                now.document.run_set.mode = mode;
+                edit(now);
+            })
+        };
+        compute_alike(&of(&|_| {}), &of(edit))
+    };
+    assert!(!in_mode(RunMode::MonteCarlo, edits[3].1));
+    assert!(!in_mode(RunMode::Optimization, edits[4].1));
+
+    let switched_off = |stop: &str| {
+        edited(&|now| {
+            let plan = &mut now.document.analysis_plan;
+            let transient = plan
+                .instances()
+                .iter()
+                .find(|instance| instance.kind() == AnalysisKind::Transient)
+                .expect("the transient")
+                .id();
+            plan.set_enabled(transient, false).expect("switched off");
+            *now = with_field(now, "stop", Value::from(stop));
+        })
+    };
+    assert!(compute_alike(&switched_off("1m"), &switched_off("2u")));
+    assert!(!compute_alike(&ran, &switched_off("1m")));
 }
 
 /// Corners & sweeps is compared as its page names it: a row and a corner by
