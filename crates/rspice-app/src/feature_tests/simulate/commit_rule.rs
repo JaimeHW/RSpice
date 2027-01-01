@@ -356,6 +356,53 @@ fn a_value_typed_a_keystroke_at_a_time_and_left_is_one_step_of_undo() {
     );
 }
 
+/// Undo in a field takes back what was typed in that field, and nothing that
+/// was typed in the same field of another analysis of its kind.
+#[test]
+fn undo_in_a_field_brings_back_nothing_typed_in_another_analysis() {
+    let mut replay = analyses_page();
+    let plan = replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the plan resolves");
+    let (second, _) = plan
+        .insert(AnalysisKind::Transient)
+        .expect("a second transient inserts");
+    plan.edit(second, |draft| {
+        if let AnalysisDraft::Transient(setup) = draft {
+            setup.stop = "7u".to_owned();
+        }
+    })
+    .expect("the second transient takes its stop time");
+    type_into(&mut replay, "Stop time", "100n");
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    replay.app.state.simulate.active_analysis_instance = Some(second);
+    replay.frames(Vec::new());
+    replay.click("Stop time", Role::TextInput);
+    replay.frame(stroke(Key::Z, PRIMARY));
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    let plan = replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the plan resolves");
+    let AnalysisDraft::Transient(setup) = plan
+        .instance(second)
+        .expect("the second transient stands")
+        .draft()
+    else {
+        panic!("a transient");
+    };
+    assert_eq!(setup.stop, "7u");
+}
+
 /// An option typed and not left is committed before the run F5 starts, and
 /// by a keyboard trip to another workspace, and is still there on return.
 #[test]

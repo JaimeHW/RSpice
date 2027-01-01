@@ -61,9 +61,9 @@ pub struct SimulateState {
     /// that edits the plan drops every check started in it, so a command that
     /// commits the open field first waits for the next frame.
     pub form_committed: bool,
-    /// What the WAV files of an analysis's form last refused, for which
-    /// analysis, and why, while the cell still shows it.
-    pub refused_wave_file: Option<(crate::product::AnalysisInstanceId, String)>,
+    /// What the WAV files' table of each transient holds typed, opened or
+    /// refused.
+    pub wave_files: crate::workbench::surfaces::simulate::WaveFileTables,
     /// The page the reader asked for in Simulate's or Verify's navigator,
     /// until the field being typed in has let go.
     pub asked_page: Option<crate::workbench::surfaces::simulate::AskedPage>,
@@ -125,7 +125,7 @@ impl SimulateState {
         self.open_draft = None;
         self.focus_field = None;
         self.refused_name = None;
-        self.refused_wave_file = None;
+        self.wave_files = Default::default();
         self.tests_list = Default::default();
         self.connect_rules = Default::default();
         *self.run_set = Default::default();
@@ -162,7 +162,7 @@ impl Default for SimulateState {
             refused_name: None,
             open_option_sections: Default::default(),
             form_committed: false,
-            refused_wave_file: None,
+            wave_files: Default::default(),
             asked_page: None,
             connect_rules: Default::default(),
             selected_specification: None,

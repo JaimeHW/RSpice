@@ -525,10 +525,9 @@ fn refused_earlier(cx: &Cx<'_, SimulateFeature>) -> Option<Refused> {
         })
         .or_else(|| {
             cx.state
-                .refused_wave_file
-                .as_ref()
-                .filter(|(instance, _)| committed_draft(cx.model, *instance).is_some())
-                .map(|(_, reason)| Refused::on(SimulationPage::Analyses)(reason.clone()))
+                .wave_files
+                .refused_field(|analysis| committed_draft(cx.model, analysis).is_some())
+                .map(Refused::on(SimulationPage::Analyses))
         })
         .or_else(|| {
             cx.state

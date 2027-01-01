@@ -13,8 +13,14 @@
 //! not hold, carries the same mark and reason on the cell at fault, as the
 //! other Simulate tables mark a row; what the plan refuses the transient
 //! for stands once, over the form. Delete, or the row menu's Remove, removes
-//! the selected rows. With no file, the section says so, with an Add file…
-//! button, held tight under its header.
+//! the selected rows, one whose signals are not typed yet among them, and
+//! Escape in its Signals cell gives such a row up. With no file, the section
+//! says so, with an Add file… button, held tight under its header.
+//!
+//! Each transient has a table of its own, so what is half typed in one is
+//! there when the reader comes back to it and in no other.
+
+use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_core::netlist::wave_file::WAVE_BITS;
@@ -22,6 +28,7 @@ use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::drafts::{TranWaveFile, WaveFileSetting};
 
 use super::{FormNames, sub_header_words};
+use crate::product::AnalysisInstanceId;
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
@@ -109,14 +116,46 @@ struct Grid {
     listed_for: Option<String>,
 }
 
-/// What the table last refused and why, while its cell still shows it.
-pub(in crate::workbench::surfaces::simulate) fn refused_field(
-    ctx: &egui::Context,
-) -> Option<String> {
-    let grid = ctx.data(|data| data.get_temp::<Grid>(egui::Id::new(TABLE_ID)))?;
-    let refused = grid.refused?;
-    let reason = super::super::drafts::not_taken(&refused.text, &refused.reason);
-    Some(format!("WAV files: {reason}"))
+impl Grid {
+    /// How many of the table's rows Delete and the row menu reach: the set
+    /// ones, and the new one once it holds a file.
+    fn removable(&self, files: &[TranWaveFile]) -> usize {
+        files.len() + usize::from(self.adding.is_some())
+    }
+
+    /// Escape in the open cell: it closes without its text. Left at the
+    /// signals it still needs, the new row goes with it.
+    fn cancel(&mut self) {
+        let signals_of_new = self
+            .open
+            .take()
+            .is_some_and(|open| open.place == Place::New && open.col == Col::Signals);
+        if signals_of_new {
+            self.adding = None;
+        }
+        self.refused = None;
+    }
+}
+
+/// The WAV files' table of each transient whose form was drawn.
+#[derive(Debug, Clone, Default)]
+pub struct WaveFileTables(HashMap<AnalysisInstanceId, Grid>);
+
+impl WaveFileTables {
+    /// What the table of an analysis that `stands` last refused and why,
+    /// while its cell still shows it.
+    pub(in crate::workbench::surfaces::simulate) fn refused_field(
+        &self,
+        stands: impl Fn(AnalysisInstanceId) -> bool,
+    ) -> Option<String> {
+        let refused = self
+            .0
+            .iter()
+            .filter(|(analysis, _)| stands(**analysis))
+            .find_map(|(_, grid)| grid.refused.as_ref())?;
+        let reason = super::super::drafts::not_taken(&refused.text, &refused.reason);
+        Some(format!("WAV files: {reason}"))
+    }
 }
 
 /// The signals a cell lists, split at the commas outside brackets and
@@ -291,20 +330,20 @@ fn new_cells(adding: Option<&TranWaveFile>) -> Vec<Cell> {
     }
 }
 
-/// The transient's WAV files under their header: the table, or while there
-/// is none the kit's compact empty state, which takes no more height than
-/// its words and button. `design` is the design's file, whose folder the files
-/// land in.
+/// The WAV files of the transient `analysis` under their header: the table,
+/// or while there is none the kit's compact empty state, which takes no more
+/// height than its words and button. `design` is the design's file, whose
+/// folder the files land in.
 pub(in crate::workbench::surfaces::simulate) fn wave_files(
     ui: &mut Ui,
+    analysis: AnalysisInstanceId,
+    tables: &mut WaveFileTables,
     files: &mut Vec<TranWaveFile>,
     design: Option<&std::path::Path>,
     names: FormNames<'_>,
 ) {
-    let id = egui::Id::new(TABLE_ID);
-    let mut grid = ui
-        .data(|data| data.get_temp::<Grid>(id))
-        .unwrap_or_default();
+    let id = format!("{TABLE_ID}.{analysis}");
+    let grid = tables.0.entry(analysis).or_default();
     sub_header_words(ui, "WAV files", &files.len().to_string());
     // What the run refuses of the files, under their header; the table marks
     // the cell it is about.
@@ -335,16 +374,15 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
             .iter()
             .map(|file| problem(file, design, names))
             .collect::<Vec<_>>();
-        table(ui, &mut grid, files, &problems, names);
-        row_menu(ui, &mut grid, files);
+        table(ui, &id, grid, files, &problems, names);
+        row_menu(ui, &id, grid, files);
     }
-    ui.data_mut(|data| data.insert_temp(id, grid));
 }
 
 /// What a press in the table asked for.
 enum Act {
-    Commit(OpenCell),
-    Cancel,
+    /// The cell closed with its text: by Enter or Tab, or by being left.
+    Commit(OpenCell, EditOutcome),
     Open(Place, Col),
     Remove(Vec<usize>),
     Menu(usize, egui::Pos2),
@@ -352,6 +390,7 @@ enum Act {
 
 fn table(
     ui: &mut Ui,
+    id: &str,
     grid: &mut Grid,
     files: &mut Vec<TranWaveFile>,
     problems: &[Option<(Col, String)>],
@@ -458,7 +497,7 @@ fn table(
         text: &mut open.text,
         focus: std::mem::take(&mut open.focus),
     });
-    let response = DataTable::new(TABLE_ID, &columns, count)
+    let response = DataTable::new(id, &columns, count)
         .state(&mut grid.table)
         .keys(&keys)
         .standard_rows()
@@ -469,13 +508,10 @@ fn table(
 
     let mut acts = Vec::new();
     match response.edited {
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
-            acts.extend(grid.open.take().map(Act::Commit))
+        Some(outcome @ (EditOutcome::Commit | EditOutcome::Left)) => {
+            acts.extend(grid.open.take().map(|cell| Act::Commit(cell, outcome)))
         }
-        Some(EditOutcome::Cancel) => {
-            grid.open = None;
-            acts.push(Act::Cancel);
-        }
+        Some(EditOutcome::Cancel) => grid.cancel(),
         None => {}
     }
     if let Some((index, column)) = response.edit
@@ -488,27 +524,24 @@ fn table(
             .table
             .selected_rows()
             .into_iter()
-            .filter(|&row| row < files.len())
+            .filter(|&row| row < grid.removable(files))
             .collect::<Vec<_>>();
         if !selected.is_empty() {
             acts.push(Act::Remove(selected));
         }
     }
     if let Some(request) = response.context_menu
-        && request.cell.row < files.len()
+        && request.cell.row < grid.removable(files)
     {
         acts.push(Act::Menu(request.cell.row, request.position));
     }
 
     for act in acts {
         match act {
-            Act::Commit(cell) => {
-                if !close_cell(grid, files, cell) {
+            Act::Commit(cell, outcome) => {
+                if !close_cell(grid, files, cell, outcome) {
                     break;
                 }
-            }
-            Act::Cancel => {
-                grid.refused = None;
             }
             Act::Open(place, col) if grid.open.is_none() => open_cell(grid, files, place, col),
             Act::Open(..) => {}
@@ -535,14 +568,9 @@ fn table(
         } else {
             NOTHING_MATCHES
         };
-        let _ = grid.list.show(
-            ui,
-            field,
-            egui::Id::new((TABLE_ID, "list")),
-            &shown,
-            &[],
-            empty,
-        );
+        let _ = grid
+            .list
+            .show(ui, field, egui::Id::new((id, "list")), &shown, &[], empty);
     }
 }
 
@@ -584,7 +612,12 @@ fn open_cell(grid: &mut Grid, files: &[TranWaveFile], place: Place, col: Col) {
 
 /// Apply the entry `cell` closed with. False when the engine refused it: the
 /// cell keeps what was typed behind the failure mark, with the reason.
-fn close_cell(grid: &mut Grid, files: &mut Vec<TranWaveFile>, cell: OpenCell) -> bool {
+fn close_cell(
+    grid: &mut Grid,
+    files: &mut Vec<TranWaveFile>,
+    cell: OpenCell,
+    outcome: EditOutcome,
+) -> bool {
     let refuse = |grid: &mut Grid, reason: String| {
         grid.refused = Some(RefusedCell {
             place: cell.place,
@@ -629,7 +662,10 @@ fn close_cell(grid: &mut Grid, files: &mut Vec<TranWaveFile>, cell: OpenCell) ->
                 }
                 grid.refused = None;
                 grid.adding = Some(adding);
-                // Then its signals.
+                // Then its signals, unless the reader went elsewhere.
+                if outcome == EditOutcome::Left {
+                    return true;
+                }
                 grid.open = Some(OpenCell {
                     place: Place::New,
                     col: Col::Signals,
@@ -651,8 +687,12 @@ fn close_cell(grid: &mut Grid, files: &mut Vec<TranWaveFile>, cell: OpenCell) ->
     }
 }
 
-/// Remove the rows at `rows`, by their place in the transient's list.
+/// Remove the rows at `rows`, by their place in the transient's list, the
+/// new row after it.
 fn remove_rows(grid: &mut Grid, files: &mut Vec<TranWaveFile>, rows: &[usize]) {
+    if rows.contains(&files.len()) {
+        grid.adding = None;
+    }
     let mut index = 0;
     files.retain(|_| {
         let keep = !rows.contains(&index);
@@ -666,11 +706,11 @@ fn remove_rows(grid: &mut Grid, files: &mut Vec<TranWaveFile>, rows: &[usize]) {
 
 /// The row menu, while it is raised: Remove takes the selected rows, or the
 /// row it was raised on.
-fn row_menu(ui: &Ui, grid: &mut Grid, files: &mut Vec<TranWaveFile>) {
+fn row_menu(ui: &Ui, id: &str, grid: &mut Grid, files: &mut Vec<TranWaveFile>) {
     let Some((row, position)) = grid.menu else {
         return;
     };
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let menu_id = egui::Id::new((id, "menu"));
     let mut open = true;
     let mut remove = false;
     crate::ui::widgets::menu_popup_at(
@@ -697,7 +737,7 @@ fn row_menu(ui: &Ui, grid: &mut Grid, files: &mut Vec<TranWaveFile>) {
             .table
             .selected_rows()
             .into_iter()
-            .filter(|&selected| selected < files.len())
+            .filter(|&selected| selected < grid.removable(files))
             .collect::<Vec<_>>();
         if !rows.contains(&row) {
             rows = vec![row];
@@ -721,5 +761,45 @@ mod tests {
             "V(out), V(a, b)"
         );
         assert_eq!(with_last_signal("V(o", "V(out)"), "V(out)");
+    }
+
+    /// A row whose file is named and whose signals are not is given up by
+    /// Escape where its signals go, and by Delete, and is left standing when
+    /// the reader goes elsewhere.
+    #[test]
+    fn a_row_not_finished_can_be_given_up() {
+        let named = || {
+            let mut grid = Grid::default();
+            let cell = OpenCell {
+                place: Place::New,
+                col: Col::File,
+                text: "out.wav".to_owned(),
+                focus: false,
+            };
+            close_cell(&mut grid, &mut Vec::new(), cell, EditOutcome::Commit);
+            assert!(grid.adding.is_some());
+            grid
+        };
+        let mut grid = named();
+        assert_eq!(grid.open.as_ref().map(|open| open.col), Some(Col::Signals));
+        grid.cancel();
+        assert!(grid.adding.is_none() && grid.open.is_none());
+
+        // Escape in its file's cell only puts the name back.
+        let mut grid = named();
+        open_cell(&mut grid, &[], Place::New, Col::File);
+        grid.cancel();
+        assert!(grid.adding.is_some());
+
+        let mut files = vec![TranWaveFile::named("first.wav".to_owned())];
+        assert_eq!(grid.removable(&files), 2);
+        remove_rows(&mut grid, &mut files, &[1]);
+        assert!(grid.adding.is_none());
+        assert_eq!(files.len(), 1);
+
+        let mut grid = named();
+        let signals = grid.open.take().expect("the Signals cell opened");
+        close_cell(&mut grid, &mut files, signals, EditOutcome::Left);
+        assert!(grid.adding.is_some() && grid.open.is_none());
     }
 }

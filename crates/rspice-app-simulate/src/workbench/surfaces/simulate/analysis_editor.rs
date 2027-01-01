@@ -469,6 +469,7 @@ pub(super) fn analysis_editor(
                     .map(|(option, text)| (*option, text.as_str())),
                 &mut option_fields,
                 &mut cx.state.open_option_sections,
+                &mut cx.state.wave_files,
                 &mut checkpoint_action,
                 &mut port_refusal,
             );
@@ -621,11 +622,6 @@ fn settle_fields(
     open_field: Option<OpenField>,
     open_option: Option<(NumericOverrideOption, String)>,
 ) -> bool {
-    // The WAV files' table keeps what it refused; Run reads it from here.
-    if matches!(committed, AnalysisDraft::Transient(_)) {
-        cx.state.refused_wave_file =
-            analysis_form::refused_wave_file(ui.ctx()).map(|reason| (instance, reason));
-    }
     let held = if cx
         .state
         .open_draft
@@ -1068,21 +1064,23 @@ fn analysis_form_body(
     held_option: Option<(NumericOverrideOption, &str)>,
     option_fields: &mut analysis_form::options::OptionFields,
     open_option_sections: &mut std::collections::BTreeSet<&'static str>,
+    wave_files: &mut analysis_form::WaveFileTables,
     checkpoint_action: &mut Option<transient_checkpoint_exchange::Action>,
     port_refusal: &mut Option<String>,
 ) -> f32 {
     let context = FormContext::of(ui, model, draft, selected);
     let top = ui.cursor().top();
-    // Each kind's form gets its own widget identities. A field's identity is
-    // otherwise where it sits in the form, so the Nth control of one kind's
-    // form and the Nth of another's were one egui widget: they shared its
-    // retained state, and AccessKit published two different controls under
-    // one node. The identity is explicit rather than pushed: a pushed one
+    // Each analysis's form gets its own widget identities. A field's identity
+    // is otherwise where it sits in the form, so the Nth control of one
+    // analysis's form and the Nth of another's were one egui widget: they
+    // shared its retained state, Undo in the one bringing back what was typed
+    // in the other, and AccessKit published two different controls under one
+    // node. The identity is explicit rather than pushed: a pushed one
     // still counts the widgets above it, so a line appearing there (the
     // refusal under the band) would move every field's identity and take
     // the keyboard from the one being typed in.
     ui.scope_builder(
-        egui::UiBuilder::new().id(egui::Id::new(("analysis-form", draft.kind()))),
+        egui::UiBuilder::new().id(egui::Id::new(("analysis-form", selected))),
         |ui| {
             context.form(ui, model, wb, draft, envelope_sources);
             if let AnalysisDraft::SParameter(setup) = draft {
@@ -1115,6 +1113,8 @@ fn analysis_form_body(
                 // The files it writes land in the design's folder.
                 analysis_form::transient_wave_files(
                     ui,
+                    selected,
+                    wave_files,
                     &mut setup.wave_files,
                     model.design_file(),
                     analysis_form::FormNames {
@@ -1208,7 +1208,7 @@ pub(crate) fn inline_form(
     let context = FormContext::of(ui, cx.model, &draft, id);
     let mut all_options = false;
     ui.scope_builder(
-        egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", kind))),
+        egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", id))),
         |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // The wells stand on the tables' column rule and reach the

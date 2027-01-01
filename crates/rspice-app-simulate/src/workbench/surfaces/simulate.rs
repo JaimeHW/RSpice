@@ -47,6 +47,7 @@ use workflows::*;
 
 pub(crate) use add_to_outputs::add_to_outputs;
 pub(crate) use analysis_editor::inline_form;
+pub(crate) use analysis_form::WaveFileTables;
 pub use analysis_list::{AnalysisListState, commit_analysis_name};
 pub(crate) use analysis_list::{ListRow, duplicate_analyses, kept_plan_rows, set_analyses_enabled};
 pub use contract_card::{engineering_statement, plan_statement_for};
