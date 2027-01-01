@@ -735,7 +735,19 @@ fn a_hidden_signal_is_not_in_the_project_on_the_page() {
         }
         show_results(&mut user);
 
-        let built = publish(contents(&user.app.state), |_| {});
+        let contents = contents(&user.app.state);
+        let outline = contents.outline(&contents.choices());
+        let parts = outline.entries.iter().flat_map(|entry| &entry.parts);
+        let named: Vec<&String> = parts.flat_map(|part| &part.signals).collect();
+        for node in shown {
+            assert!(named.iter().any(|name| is_of(name, node)), "{named:?}");
+        }
+        assert!(!named.iter().any(|name| is_of(name, "secret")), "{named:?}");
+        if let Some(formula) = formula {
+            assert!(named.iter().any(|name| *name == formula), "{named:?}");
+        }
+
+        let built = publish(contents, |_| {});
         assert_eq!(built.left_out, [], "{name}");
         assert_eq!(built.not_in_project, [], "{name}");
         let (app, project) = reopened(&built, name);

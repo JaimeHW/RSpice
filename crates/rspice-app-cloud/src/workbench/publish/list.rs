@@ -41,10 +41,19 @@ pub(super) struct List {
     /// How many rows there are without a search. The list keeps its height
     /// while the reader types.
     whole: usize,
-    /// How wide the words at the right are, once they are measured.
-    at_right: Option<f32>,
+    /// The words at the right, once they are measured.
+    at_right: Option<AtRight>,
     /// What `rows` was made for.
     made_for: Option<(String, usize)>,
+}
+
+/// The words at the right of the rows.
+#[derive(Debug)]
+struct AtRight {
+    /// How wide the list is that they were fitted into.
+    list: f32,
+    column: f32,
+    words: Vec<(String, Say)>,
 }
 
 /// What is selected: an entry, and which of its parts.
@@ -173,13 +182,10 @@ impl List {
             self.make_rows(outline);
         }
         let row_height = property_row_height(ui);
-        let at_right = *self.at_right.get_or_insert_with(|| {
-            let texts: BTreeSet<String> = (self.rows.iter())
-                .map(|row| words(outline, *row).0)
-                .collect();
-            let cells: Vec<Cell> = texts.into_iter().map(Cell::text).collect();
-            fitted_plain_width(ui, &cells) + TABLE_EDGE_INSET - CELL_PAD
-        });
+        let at_right = match self.at_right.take() {
+            Some(made) if made.list == width => made,
+            _ => at_right(ui, width, outline, &self.rows),
+        };
         // All rows, or as many whole ones as there is room for. The height is
         // set here: a scroll area would take the height the window has now,
         // and the window takes its height from the list.
@@ -187,7 +193,7 @@ impl List {
         let track = (self.whole as f32).min(fits) * row_height;
         let columns = [
             Column::reading("", 120.0).unsortable(),
-            Column::words("", at_right.min(width * 0.6))
+            Column::words("", at_right.column)
                 .align(Align::Right)
                 .unsortable(),
         ];
@@ -210,12 +216,14 @@ impl List {
                         .state(&mut self.table)
                         .max_height(track)
                         .show(ui, |row| {
-                            cells(outline, choices, rows[row], open, searching)
+                            let name = name(outline, choices, rows[row], open, searching);
+                            vec![name, about(&at_right.words[row])]
                         })
                 })
                 .inner
             })
             .inner;
+        self.at_right = Some(at_right);
         if let Some((row, show)) = response.expand
             && let Row::Entry(entry) = self.rows[row]
         {
@@ -255,7 +263,90 @@ fn key(outline: &Outline, row: Row) -> RowKey {
     }
 }
 
-/// The words at the right of a row, and how they stand out.
+/// Fits the words at the right of `rows` into a list `width` wide. The names
+/// of signals take the room that the names at the left leave.
+fn at_right(ui: &Ui, width: f32, outline: &Outline, rows: &[Row]) -> AtRight {
+    let wide =
+        |text: &str| fitted_plain_width(ui, &[Cell::text(text)]) + TABLE_EDGE_INSET - CELL_PAD;
+    let widest = |words: &[(String, Say)]| {
+        let texts: BTreeSet<&str> = words.iter().map(|(text, _)| text.as_str()).collect();
+        texts.into_iter().map(wide).fold(0.0, f32::max)
+    };
+    let mut words: Vec<(String, Say)> = rows.iter().map(|row| words(outline, *row)).collect();
+    let most = width * 0.6;
+    let least = widest(&words).min(most);
+    let shown: Vec<_> = (rows.iter().enumerate())
+        .filter_map(|(at, row)| Some((at, signals(outline, *row)?)))
+        .collect();
+    let named = shown.iter().map(|(at, _)| {
+        let none = BTreeSet::new();
+        name(outline, &Choices::default(), rows[*at], &none, false)
+    });
+    let named: Vec<Cell> = named.collect();
+    let left = fitted_plain_width(ui, &named) + TABLE_EDGE_INSET + 2.0 * OUTLINE;
+    let room = (width - left).clamp(least, most);
+    for (at, (signals, rest)) in shown {
+        words[at].0 = as_many(signals, rest, |text| wide(text) <= room);
+    }
+    AtRight {
+        list: width,
+        column: widest(&words).min(most),
+        words,
+    }
+}
+
+/// The signals that the one graph of a row shows, and what else is said
+/// there. Nothing for a row with a warning.
+fn signals(outline: &Outline, row: Row) -> Option<(&[String], &str)> {
+    let (signals, about) = match row {
+        Row::Part(entry, part) => (&outline.entries[entry].parts[part].signals, ""),
+        Row::Entry(entry) => {
+            let entry = &outline.entries[entry];
+            let [only] = entry.parts.as_slice() else {
+                return None;
+            };
+            if entry.state != EntryState::Ready || entry.is_new {
+                return None;
+            }
+            (&only.signals, entry.about.as_str())
+        }
+        Row::Gone(_) => return None,
+    };
+    // The names stand for the "1 graph" that comes first.
+    let rest = about.split_once(", ").map_or("", |(_, rest)| rest);
+    (!signals.is_empty()).then_some((signals, rest))
+}
+
+/// As many of `names` as `fits` allows, one at least, and how many more there
+/// are, with `rest` after them.
+fn as_many(names: &[String], rest: &str, fits: impl Fn(&str) -> bool) -> String {
+    let first = |count: usize| {
+        let mut text = names[..count].join(", ");
+        if count < names.len() {
+            text.push_str(&format!(" and {} more", names.len() - count));
+        }
+        if !rest.is_empty() {
+            text.push_str(&format!("; {rest}"));
+        }
+        text
+    };
+    let all = first(names.len());
+    if fits(&all) {
+        return all;
+    }
+    let mut text = first(1);
+    for count in 2..names.len() {
+        let longer = first(count);
+        if !fits(&longer) {
+            break;
+        }
+        text = longer;
+    }
+    text
+}
+
+/// The words at the right of a row, and how they stand out, but for the names
+/// of its signals.
 fn words(outline: &Outline, row: Row) -> (String, Say) {
     let last = || outline.version.unwrap_or_default();
     match row {
@@ -291,20 +382,23 @@ enum Say {
     Caution,
 }
 
-fn cells(
+fn about((text, say): &(String, Say)) -> Cell {
+    let cell = Cell::text(text.as_str());
+    match say {
+        Say::Fact => cell.secondary(),
+        Say::New => cell.accented(),
+        Say::Caution => cell.toned(Tone::Caution),
+    }
+}
+
+fn name(
     outline: &Outline,
     choices: &Choices,
     row: Row,
     open: &BTreeSet<String>,
     searching: bool,
-) -> Vec<Cell> {
-    let (text, say) = words(outline, row);
-    let about = match say {
-        Say::Fact => Cell::text(text).secondary(),
-        Say::New => Cell::text(text).accented(),
-        Say::Caution => Cell::text(text).toned(Tone::Caution),
-    };
-    let name = match row {
+) -> Cell {
+    match row {
         Row::Entry(index) => {
             let entry = &outline.entries[index];
             let can = entry.can_be_ticked();
@@ -330,8 +424,7 @@ fn cells(
             .check(false)
             .check_refused(Some("The project no longer has it".to_owned()))
             .dimmed(),
-    };
-    vec![name, about]
+    }
 }
 
 /// Tick or clear what `row` names. An entry takes its parts with it, and a
@@ -388,9 +481,25 @@ mod tests {
                 .map(|part| EntryPart {
                     id: (*part).to_owned(),
                     name: (*part).to_owned(),
+                    signals: Vec::new(),
                 })
                 .collect(),
         }
+    }
+
+    /// The names of the signals give way to the count of the rest, and what
+    /// follows them is never cut.
+    #[test]
+    fn as_many_signals_are_named_as_fit() {
+        let names: Vec<String> = ["V(out)", "V(in)", "I(R1)", "I(R2)", "gain"]
+            .map(str::to_owned)
+            .into();
+        let within = |room: usize| as_many(&names, "2 values", |text| text.len() <= room);
+        assert_eq!(within(99), "V(out), V(in), I(R1), I(R2), gain; 2 values");
+        assert_eq!(within(41), "V(out), V(in), I(R1) and 2 more; 2 values");
+        assert_eq!(within(40), "V(out), V(in) and 3 more; 2 values");
+        assert_eq!(within(5), "V(out) and 4 more; 2 values");
+        assert_eq!(as_many(&names[..1], "", |_| false), "V(out)");
     }
 
     /// A graph goes on the page only with its result, so the two ticks never

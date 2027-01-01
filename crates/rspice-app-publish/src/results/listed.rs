@@ -1,5 +1,6 @@
 //! The results of the project as the page's list names them, and the views the
-//! author has of each. Nothing here reads a curve.
+//! author has of each. Nothing here reads a curve, so the signals of a view
+//! are filled in once it is read.
 
 use std::collections::HashSet;
 
@@ -33,6 +34,8 @@ pub(crate) struct Listed {
 pub(crate) struct View {
     pub id: String,
     pub name: String,
+    /// The signals it shows, in the order of its legend.
+    pub signals: Vec<String>,
     pub request: SheetRequest,
     pub is_table: bool,
     /// The result can open on it: on the first of these that has something to
@@ -272,6 +275,7 @@ fn views(model: &Model, run: &SimulationRun, result: &Listed, newest: bool) -> V
         views.extend(viewers.into_iter().map(|viewer| View {
             id: viewer.label().to_ascii_lowercase(),
             name: viewer.subject_label(Some(kind)).to_owned(),
+            signals: Vec::new(),
             request: SheetRequest::Sheet {
                 dataset: run.dataset_id,
                 analysis: result.analysis,
@@ -290,6 +294,7 @@ fn views(model: &Model, run: &SimulationRun, result: &Listed, newest: bool) -> V
             views.push(View {
                 id: format!("pane:{}:{}", document.id(), pane.0.get()),
                 name: pane.1.to_owned(),
+                signals: Vec::new(),
                 request: SheetRequest::Pane {
                     document: document.id(),
                     pane: pane.0,

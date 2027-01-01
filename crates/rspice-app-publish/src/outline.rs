@@ -61,6 +61,9 @@ pub enum EntryState {
 pub struct EntryPart {
     pub id: String,
     pub name: String,
+    /// The signals the figure shows, in the order of its legend. None for a
+    /// sheet, and for a figure that shows something else.
+    pub signals: Vec<String>,
 }
 
 impl Entry {

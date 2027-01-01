@@ -22,6 +22,7 @@ use crate::outline::{
     Entry, EntryKind, EntryPart, EntryState, Outline, count, part_id, shows, since_last_version,
 };
 use crate::results::listed::{Listed, list};
+use crate::results::shown::names;
 use crate::results::{Progress, values};
 use crate::texts::{Origin, Text, Texts, gather};
 use crate::{BuildError, joined, paragraphs};
@@ -81,8 +82,9 @@ impl Capture {
         for result in &mut results {
             let mut why = None;
             let mut opens = false;
-            here::bring_in(&self.model.simulation.retained.runs[result.run]).await;
-            result.views.retain(|view| {
+            let run = &self.model.simulation.retained.runs[result.run];
+            here::bring_in(run).await;
+            result.views.retain_mut(|view| {
                 if progress.is_cancelled() || result.refused.is_some() {
                     return false;
                 }
@@ -91,11 +93,14 @@ impl Capture {
                     return false;
                 }
                 let read = match &mut reader {
-                    Some(reader) => here::read(&mut **reader, view.request).map(|_| ()),
+                    Some(reader) => here::read(&mut **reader, view.request),
                     None => Err("The results are not open".to_owned()),
                 };
                 match &read {
-                    Ok(()) => opens |= view.is_opening,
+                    Ok(sheet) => {
+                        opens |= view.is_opening;
+                        view.signals = names(sheet, run);
+                    }
                     Err(reason) => {
                         why.get_or_insert(reason.trim_end_matches('.').to_owned());
                     }
@@ -220,6 +225,7 @@ impl Contents {
             .map(|index| EntryPart {
                 id: self.sheet_id(index),
                 name: self.circuit.sheets[index].name.clone(),
+                signals: Vec::new(),
             })
             .collect();
         Entry {
@@ -284,6 +290,7 @@ impl Contents {
                         1 => result.name.clone(),
                         _ => view.name.clone(),
                     },
+                    signals: view.signals.clone(),
                 })
                 .collect(),
         }

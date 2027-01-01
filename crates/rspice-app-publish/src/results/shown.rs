@@ -1,5 +1,5 @@
-//! The stored signals that the graphs are drawn from, which are all that the
-//! project file keeps.
+//! What a graph shows: the names of its signals for the list, and the stored
+//! signals it is drawn from, which are all that the project file keeps.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +17,7 @@ use rspice_results::saved_output::{SavedOutputBoundSource, SavedOutputReceipt};
 use rspice_results::sweep_table::OutputKind;
 use rspice_results::visualization_document::SavedPane;
 use rspice_results::waveform::RetainedWaveform;
+use rspice_results_ui::harmonic_balance::sheet::QUANTITIES;
 use rspice_results_ui::sheet_view::{SheetContent, SheetRequest, SheetView};
 use rspice_results_ui::sweep::DrawnSweep;
 use rspice_results_ui::waves::lanes::{LaneSpec, UserLaneBus, lane_specs};
@@ -26,6 +27,61 @@ use rspice_vocabulary::product::DatasetId;
 use super::listed::Listed;
 use super::strips::{is_parameter, shown_model};
 use super::values;
+
+/// The signals the graph of `view` shows, in the order of its legend. Nothing
+/// for a view that shows something else.
+pub(crate) fn names(view: &SheetView, run: &SimulationRun) -> Vec<String> {
+    // Each with what tells it from the others: the magnitude and the phase of
+    // a signal are one.
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut add = |name: &str| names.push((signal(name).to_owned(), signal(name).to_owned()));
+    match &view.content {
+        SheetContent::Strips {
+            models,
+            expressions,
+        } if view.viewer != ResultViewer::Table => {
+            let Some(model) = shown_model(view, models) else {
+                return Vec::new();
+            };
+            for lane in lanes(view, model) {
+                add(lane.label());
+            }
+            let columns = run.analyses.get(model.analysis_index);
+            let columns = columns.map_or(&[][..], |analysis| &analysis.waveforms);
+            let texts = formulas(view, model);
+            for pane in model.unit_panes() {
+                for (traces, formulas) in axes(&pane) {
+                    names.extend(drawn(model, traces).map(|trace| {
+                        let column = columns.get(trace.waveform_index).map(|column| &**column);
+                        let signal = column.map_or(&*trace.source_waveform_name, signal_of);
+                        (signal.to_owned(), called(trace, signal).to_owned())
+                    }));
+                    let formulas = (expressions.iter())
+                        .filter(|expression| formulas.contains(&expression.slot))
+                        .filter_map(|expression| texts.get(expression.slot));
+                    names.extend(
+                        formulas.map(|formula| (formula.text.clone(), formula.text.clone())),
+                    );
+                }
+            }
+        }
+        SheetContent::Spectrum(fft) => fft.source_name().into_iter().for_each(add),
+        SheetContent::Coefficients(model, _) => {
+            let traces = QUANTITIES.iter().flat_map(|quantity| {
+                let traces = model.traces.iter();
+                traces.filter(|trace| trace.quantity() == *quantity)
+            });
+            traces.for_each(|trace| add(&trace.name));
+        }
+        SheetContent::PhaseNoise(curves, _) => curves.iter().for_each(|curve| add(&curve.label)),
+        SheetContent::Eye(_, folded, _) => add(&folded.name),
+        SheetContent::Loci(loci) => loci.iter().for_each(|locus| add(&locus.name)),
+        _ => {}
+    }
+    let mut seen = HashSet::new();
+    names.retain(|(signal, _)| seen.insert(signal.clone()));
+    names.into_iter().map(|(_, name)| name).collect()
+}
 
 /// The name of the signal that a column holds a part of: `V(out)` for
 /// `|V(out)|`, for `phase(V(out))`, and for one point of a nested sweep.
@@ -48,6 +104,13 @@ fn signal_of(column: &RetainedWaveform) -> &str {
         .map(|complex| complex.source_name.trim())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| signal(&column.name))
+}
+
+/// The name the reader gave a curve, or that of its signal.
+fn called<'a>(trace: &'a StripTrace, signal: &'a str) -> &'a str {
+    let is_given =
+        trace.family_group_ordinal.is_none() && !trace.name.starts_with(&trace.base_name);
+    if is_given { &trace.name } else { signal }
 }
 
 /// The reader's formulas, by their slots.
