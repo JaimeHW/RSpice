@@ -322,6 +322,42 @@ fn a_measurement_that_never_triggered_is_a_warning() {
     assert_eq!(standing[0].1, "tdelay");
 }
 
+/// Two cards of one analysis each measure a value of their own under one
+/// name, so each that fails is a warning that names its card. A card solved
+/// at every point of a sweep is one card.
+#[test]
+fn a_measurement_that_fails_in_two_analyses_is_two_warnings() {
+    let mut state = open_state(&[1]);
+    state.open_run_outcome(1);
+    for analysis in [
+        "STB 1 \u{b7} rload=1k",
+        "STB 2 \u{b7} rload=1k",
+        "STB 1 \u{b7} rload=2k",
+        "STB 2 \u{b7} rload=2k",
+    ] {
+        let failed = rspice_core::MeasureResult::failed("gain_margin", "the phase never inverts");
+        state.publish_run_notices(analysis, Vec::new(), None, &[failed], 1);
+    }
+
+    let batch = state
+        .model
+        .diagnostics
+        .batch(&DiagnosticInputs::Run { run_sequence: 1 })
+        .expect("the run's batch");
+    let messages: Vec<&str> = batch
+        .records
+        .iter()
+        .map(|record| record.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "In STB 1, gain_margin produced no value: the phase never inverts",
+            "In STB 2, gain_margin produced no value: the phase never inverts",
+        ]
+    );
+}
+
 /// A clamp states the bound the value crossed; a reset with no bound, A1
 /// zeroed because A2 was out of range, says only that the value was
 /// replaced, because its own value was not out of anything.

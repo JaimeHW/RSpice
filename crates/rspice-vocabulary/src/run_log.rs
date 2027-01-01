@@ -89,7 +89,9 @@ impl RunLog {
     }
 
     /// Append a line with its source line, as [`Self::push_sourced`] does,
-    /// and the HDL call that wrote it, which [`Self::findings`] counts once.
+    /// and what it is a line of, which [`Self::findings`] counts once: the HDL
+    /// call that wrote it, or a measurement that fails at every point of a
+    /// sweep.
     pub fn push_called(
         &mut self,
         line: RunLogLine,

@@ -6,6 +6,7 @@
 //! measured, the way a Spectre log does, and nothing else about them.
 
 use super::*;
+use rspice_app_state::workbench::app_state::diagnostic_store::run_notices::failed_measurement;
 
 impl SimulationController {
     /// Echo evaluated `.MEAS` results into the run's log, the way the CLI
@@ -20,27 +21,27 @@ impl SimulationController {
             format!("Measurements ({}):", measurements.len()),
         );
         for m in measurements {
-            let (severity, line) = match (m.value, m.passed) {
-                (Some(value), true) => (LogSeverity::Info, format!("  {} = {:.6e}", m.name, value)),
-                (Some(value), false) => (
-                    LogSeverity::Warning,
-                    format!(
-                        "  {} = {:.6e} FAILED ({})",
-                        m.name,
-                        value,
-                        m.error.as_deref().unwrap_or("verification contract failed")
-                    ),
+            let failure = match (m.value, m.passed) {
+                (Some(value), true) => {
+                    let line = format!("  {} = {:.6e}", m.name, value);
+                    self.run_line(model, LogSeverity::Info, line);
+                    continue;
+                }
+                (Some(value), false) => format!(
+                    "  {} = {:.6e} FAILED ({})",
+                    m.name,
+                    value,
+                    m.error.as_deref().unwrap_or("verification contract failed")
                 ),
-                (None, _) => (
-                    LogSeverity::Warning,
-                    format!(
-                        "  {} = FAILED ({})",
-                        m.name,
-                        m.error.as_deref().unwrap_or("unknown")
-                    ),
+                (None, _) => format!(
+                    "  {} = FAILED ({})",
+                    m.name,
+                    m.error.as_deref().unwrap_or("unknown")
                 ),
             };
-            self.run_line(model, severity, line);
+            // Counted as Problems counts it: once for every point of a sweep.
+            let analysis = self.current_analysis_label.as_deref().unwrap_or_default();
+            self.run_finding(model, failure, failed_measurement(analysis, &m.name));
         }
     }
 

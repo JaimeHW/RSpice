@@ -28,19 +28,31 @@ pub(super) fn write_run_line(
     severity: LogSeverity,
     message: impl Into<String>,
 ) -> Option<usize> {
-    let message = message.into();
+    write_line_of(model, run_sequence, severity, message.into(), None)
+}
+
+/// Write one of the run's own lines as [`write_run_line`] does; all the lines
+/// of one `finding` are counted once.
+fn write_line_of(
+    model: &mut Model,
+    run_sequence: Option<u64>,
+    severity: LogSeverity,
+    message: String,
+    finding: Option<String>,
+) -> Option<usize> {
     match run_sequence
         .and_then(|run_sequence| model.simulation.retained.run_by_sequence_mut(run_sequence))
     {
         Some(run) => {
             // The run's own lines are never withheld.
             let position = run.log.lines().len();
-            run.log.push(RunLogLine {
+            let line = RunLogLine {
                 unix_ms: now_ms(),
                 severity,
                 source: LogSource::Run,
                 message,
-            });
+            };
+            run.log.push_called(line, None, finding);
             Some(position)
         }
         None => {
@@ -59,6 +71,18 @@ impl SimulationController {
         message: impl Into<String>,
     ) {
         write_run_line(model, self.current_run_id, severity, message);
+    }
+
+    /// Write a warning into the active run's log that states `finding`, which
+    /// the log counts once however many of its lines state it.
+    pub(super) fn run_finding(&self, model: &mut Model, message: String, finding: String) {
+        write_line_of(
+            model,
+            self.current_run_id,
+            LogSeverity::Warning,
+            message,
+            Some(finding),
+        );
     }
 
     /// Write one of the active run's own lines into its log, and say where

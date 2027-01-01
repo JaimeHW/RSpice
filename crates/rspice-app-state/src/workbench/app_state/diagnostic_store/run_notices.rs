@@ -123,6 +123,9 @@ pub(crate) enum RunNotice {
     MeasureFailed {
         name: String,
         reason: String,
+        /// The analysis it measures, without the member of a family that
+        /// analysis was solved at.
+        analysis: String,
     },
     /// The volume holding the run's results store filled, or the run's
     /// results reached its plan's storage budget: the transient stopped there
@@ -287,6 +290,7 @@ impl Model {
                     let failed = RunNotice::MeasureFailed {
                         name: measure.name.clone(),
                         reason: reason.clone(),
+                        analysis: without_member(analysis).to_owned(),
                     };
                     (failed, None)
                 })
@@ -764,11 +768,15 @@ impl Model {
                 },
                 Some(plan()),
             ),
-            RunNotice::MeasureFailed { name, reason } => (
+            RunNotice::MeasureFailed {
+                name,
+                reason,
+                analysis,
+            } => (
                 DiagnosticLevel::Warning,
                 name.clone(),
                 None,
-                format!("{name} produced no value: {reason}"),
+                format!("In {analysis}, {name} produced no value: {reason}"),
                 Some(plan()),
             ),
             // Nothing in the design is at fault: the reader frees space on
@@ -1065,9 +1073,11 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
         // One condition of the run's stepping, however many analyses and
         // points it covers: the record counts them.
         RunNotice::TruncationExceeded { .. } => (TIMESTEP_PRODUCER, TRUNCATION_CODE, String::new()),
-        RunNotice::MeasureFailed { name, .. } => {
-            (MEASURE_PRODUCER, MEASURE_CODE, name.to_ascii_uppercase())
-        }
+        RunNotice::MeasureFailed { name, analysis, .. } => (
+            MEASURE_PRODUCER,
+            MEASURE_CODE,
+            failed_measurement(analysis, name),
+        ),
         RunNotice::StorageFull(stop) => (
             RESULTS_PRODUCER,
             if stop.budget.is_some() {
@@ -1082,6 +1092,26 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
         }
     };
     FindingKey::new(producer, code, scope, object)
+}
+
+/// An analysis' name without the member of a family it was solved at: a card
+/// solved at every point of a sweep is one card.
+fn without_member(analysis: &str) -> &str {
+    analysis
+        .split_once(" \u{b7} ")
+        .map_or(analysis, |(name, _)| name)
+}
+
+/// What makes two measurements without a value one finding: `name`, and the
+/// analysis it measures, each analysis of a run having a value of its own.
+/// Every point of a sweep that `analysis` was solved at is that analysis.
+/// Problems lists, and the run's log counts, one finding for each.
+pub fn failed_measurement(analysis: &str, name: &str) -> String {
+    format!(
+        "{}\u{1f}{}",
+        without_member(analysis),
+        name.to_ascii_uppercase()
+    )
 }
 
 /// The points a transient accepted past its truncation-error tolerance, if
