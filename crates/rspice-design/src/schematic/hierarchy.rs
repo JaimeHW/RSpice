@@ -688,7 +688,7 @@ impl HierarchySource<'_> {
                 let base = inferred_port_name(
                     &source_name,
                     source_components.as_slice(),
-                    selected_terminals[0],
+                    naming_pin(source_components.as_slice(), &selected_terminals),
                     ports.len() + 1,
                 );
                 let name = unique_port_name(base, &mut reserved_names);
@@ -1370,8 +1370,30 @@ fn inferred_discipline(
     )))
 }
 
+/// Which of an unnamed net's `pins` names its port: the first that is not a
+/// transistor's body, since a body tied to its source is not what the net is
+/// for.
+pub(super) fn naming_pin<'a>(
+    components: &[&Component],
+    pins: &[&'a HierarchyExtractionTerminal],
+) -> &'a HierarchyExtractionTerminal {
+    // A bipolar transistor's base is "B" too; only a part with a gate has a body.
+    let is_body = |pin: &HierarchyExtractionTerminal| {
+        pin.terminal_name == "B"
+            && components
+                .iter()
+                .find(|component| component.id == pin.component_id)
+                .is_some_and(|part| {
+                    part.terminal_positions()
+                        .iter()
+                        .any(|(name, _)| *name == "G")
+                })
+    };
+    pins.iter().find(|pin| !is_body(pin)).unwrap_or(&pins[0])
+}
+
 /// A boundary port is named after the net it carries when the author named
-/// that net. An unnamed net lends it the first selected pin instead: its
+/// that net. An unnamed net lends it one of its selected pins instead: its
 /// automatic name ("net3") would collide with the child's own unnamed nets,
 /// which are numbered afresh inside the child.
 pub(super) fn inferred_port_name(
@@ -3263,6 +3285,27 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort_unstable();
         assert_eq!(names, ["R1_p", "out"]);
+    }
+
+    /// A body tied to its source leaves the port the source's name, and a
+    /// bipolar transistor's base is no body.
+    #[test]
+    fn a_port_is_named_after_a_source_before_its_body() {
+        let named_by = |kind, pins: [&str; 2]| {
+            let part = Component::new(1, kind, Point::new(0, 0));
+            let pins = pins.map(|name| HierarchyExtractionTerminal {
+                component_id: 1,
+                terminal_name: name.to_owned(),
+                point: Point::new(0, 0),
+                direction: None,
+                discipline: PortDiscipline::Electrical,
+            });
+            naming_pin(&[&part], &[&pins[0], &pins[1]])
+                .terminal_name
+                .clone()
+        };
+        assert_eq!(named_by(ComponentType::Nmos, ["B", "S"]), "S");
+        assert_eq!(named_by(ComponentType::NpnBjt, ["B", "C"]), "B");
     }
 
     /// The child names a net the sheet named with no label of its own, and

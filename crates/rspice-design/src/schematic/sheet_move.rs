@@ -23,7 +23,7 @@ use super::{
     ground_names::is_ground_reference,
     hierarchy::{
         HierarchyExtractionTerminal, auto_net_name, inferred_direction, inferred_port_name,
-        point_on_segment, unique_port_name,
+        naming_pin, point_on_segment, unique_port_name,
     },
     identity::SchematicIdentity,
     label_side::{
@@ -854,21 +854,21 @@ impl Edit<'_> {
         let written = (self.labels_on(source, net))
             .map(|label| label.name.trim())
             .find(|name| name.eq_ignore_ascii_case(net.name));
-        let first = net.pins[0];
         let name = match written {
             Some(written) => written.to_owned(),
             None if auto_net_name(net.name) => {
                 let parts = (self.document.components.iter())
                     .filter(|part| source.selected.contains(&part.id))
                     .collect::<Vec<_>>();
+                let first = naming_pin(&parts, net.pins);
                 unique_port_name(inferred_port_name(net.name, &parts, first, 1), names_in_use)
             }
             None => display_net_name(self.document, net.name),
         };
         NetLabel::validate_name(&name, self.document.document_policy.net_naming).map_err(|_| {
             SheetMoveError::NetName {
-                part: part_name(self.document, first.component_id),
-                pin: first.terminal_name.clone(),
+                part: part_name(self.document, net.pins[0].component_id),
+                pin: net.pins[0].terminal_name.clone(),
                 net: name.clone(),
             }
         })?;
