@@ -432,9 +432,15 @@ impl Engine {
             // potentials into more than the entire externally applied current.
             // Bound that error in amperes, only on a failed row. Never use
             // the magnitude of the affine companion as a physical current.
+            //
+            // The bound is what a certified linear solve can leave of the
+            // row. Asked for less, a MOS gate restarted at 10 zs never
+            // passed: Newton moved it between two adjacent potentials, and
+            // the charge evaluated at either missed by 1.2 ulps of the terms.
             let Ok(entries) = matrix.row_entries(row) else {
                 return false;
             };
+            let certified = rspice_matrix::certified_backward_error(entries.len());
             let mut rounding = 0.0;
             for (column, conductance) in entries {
                 if column >= circuit.num_nodes()
@@ -445,7 +451,7 @@ impl Engine {
                 let Some(&volts) = point.get(column) else {
                     return false;
                 };
-                rounding += (Value::EPSILON * volts.abs()) * conductance.abs();
+                rounding += (certified * volts.abs()) * conductance.abs();
             }
             rounding.is_finite() && imbalance.abs() <= rounding.max(tolerance)
         })
@@ -680,7 +686,10 @@ mod tests {
             engine.nature_kcl_converged(circuit, &matrix, point, &[residual, 0.], true)
         };
         assert!(accepts(&circuit, &[1., 1.], 1e-6));
-        assert!(!accepts(&circuit, &[1., 1.], 1e-5));
+        // Each of the row's two terms is `g` at one volt.
+        let certified = rspice_matrix::certified_backward_error(2) * 2.0 * g;
+        assert!(accepts(&circuit, &[1., 1.], 0.99 * certified));
+        assert!(!accepts(&circuit, &[1., 1.], 1.01 * certified));
         assert!(!accepts(&circuit, &[0., 0.], 1e-19));
         assert!(!accepts(&circuit, &[1., 1.], f64::NAN));
         circuit.non_electrical_state_nodes.insert(b);
