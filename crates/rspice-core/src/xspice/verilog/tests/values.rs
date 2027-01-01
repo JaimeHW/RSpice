@@ -107,6 +107,41 @@ endmodule"#;
 }
 
 #[test]
+fn clog2_uses_the_integral_override_before_numeric_storage() {
+    let source = r#"module part #(parameter n=4, log_n=$clog2(n)) (output [15:0] count);
+        localparam checked=1+$clog2(n);
+        assign count={log_n[7:0],checked[7:0]};
+    endmodule
+    module top #(parameter n=5);
+        wire [15:0] a,b,c;
+        part #(n/2) first(a);
+        part #(n-n/2) second(b);
+        part #(40'h100000001) wide(c);
+        initial #1 $display("%h %h %h",a,b,c);
+    endmodule"#;
+    for icarus_parameter_widths in [false, true] {
+        for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+            let options = HdlTestbenchOptions {
+                schedule,
+                verilog_mode: true,
+                icarus_parameter_widths,
+                ..Default::default()
+            };
+            let report = testbench(&[("parts.v", source)], &options);
+            assert_eq!(stdout(&report), "0102 0203 2122\n");
+            let invalid = source.replace("40'h100000001", "1.5");
+            let error = run_digital_testbench(&[("bad.v".into(), invalid)], &options)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("$clog2") && error.contains("integral"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parameter_specialization_keeps_the_selected_selector_rules() {
     let source = r#"module top; child #(.W(5)) c(); endmodule
 module child #(parameter W=3);

@@ -13,8 +13,11 @@ fn needs_digital_value(expr: &Expression, module: &Module, scalar: bool) -> bool
                 | DigitalExpr::Inside(_)
                 | DigitalExpr::IntegralCast(_),
             ) => return true,
+            // $clog2 reads its self-determined operand as unsigned. An
+            // inferred wide integer can occupy a real-valued numeric slot,
+            // so fold the call before that storage conversion.
             Expression::SystemFunction(call)
-                if matches!(call.name.as_str(), "$signed" | "$unsigned") =>
+                if matches!(call.name.as_str(), "$signed" | "$unsigned" | "$clog2") =>
             {
                 return true;
             }

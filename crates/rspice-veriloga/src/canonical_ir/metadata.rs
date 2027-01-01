@@ -427,7 +427,8 @@ use smol_str::SmolStr;
 /// Version 313 retains Icarus warnings for inert waits and empty event sets.
 /// Version 314 lowers named events as individually addressable array elements.
 /// Version 315 distinguishes invalid primitive and generate forms from unsupported syntax.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 315;
+/// Version 316 folds integral $clog2 operands before conversion to numeric storage.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 316;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
