@@ -1,7 +1,8 @@
 //! The one toolbar row every Verify page opens with, and its empty state.
 //!
-//! The row holds four things and no others: the page's title; which run the
-//! page reads, as a selector, only when there is more than one run it could
+//! The row holds five things and no others: the page's title; the test it
+//! states, as a selector, only in a project of several; which run the page
+//! reads, as a selector, only when there is more than one run it could
 //! read; one plain summary line in neutral text, with a problem's mark in front
 //! only when something fails; and on the right, the page's views as one
 //! segmented group, then its actions. There is no
@@ -43,6 +44,9 @@ const ACTION_GAP: f32 = 6.0;
 /// has room to say each of its choices whole.
 const RUN_SELECT_W: f32 = 190.0;
 const RUN_SELECT_MAX_W: f32 = 280.0;
+/// The most the test's name takes after the title, and the space before it.
+const TEST_SELECT_MAX_W: f32 = 220.0;
+const TITLE_TEST_GAP: f32 = 10.0;
 /// Least width a summary keeps on the toolbar's own line.
 const SUMMARY_MIN_W: f32 = 140.0;
 /// Space between a summary's words and the button after them.
@@ -331,6 +335,54 @@ impl RunChoice {
     }
 }
 
+/// The project's tests, where it has more than one: the one the page states,
+/// and the others a press opens.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TestChoice {
+    names: Vec<String>,
+    ids: Vec<crate::product::SimulationPlanId>,
+    open: usize,
+}
+
+impl TestChoice {
+    /// `model`'s tests in the tests list's order; `None` where there is one,
+    /// which needs no naming.
+    pub(super) fn of(model: &crate::workbench::app_state::Model) -> Option<Self> {
+        let setup = &model.sim_setup;
+        let shown = setup.stable_analysis_plan().ok()?.id();
+        let mut choice = Self::default();
+        for id in setup.plan_order() {
+            if let Some(name) = setup.plan_name(id) {
+                if id == shown {
+                    choice.open = choice.ids.len();
+                }
+                choice.names.push(name.to_string());
+                choice.ids.push(id);
+            }
+        }
+        (choice.ids.len() > 1).then_some(choice)
+    }
+
+    fn open_name(&self) -> &str {
+        self.names.get(self.open).map_or("", String::as_str)
+    }
+
+    /// The test in row `row` of the menu, unless it is open already.
+    fn picked(&self, row: usize) -> Option<crate::product::SimulationPlanId> {
+        self.ids.get(row).copied().filter(|_| row != self.open)
+    }
+}
+
+fn picked_test_id() -> egui::Id {
+    egui::Id::new("verify.toolbar.picked_test")
+}
+
+/// The test the reader picked in the toolbar just drawn. It is opened once
+/// the page is drawn, for the page reads the open one to its end.
+pub(super) fn take_picked_test(ctx: &egui::Context) -> Option<crate::product::SimulationPlanId> {
+    ctx.data_mut(|data| data.remove_temp(picked_test_id()))
+}
+
 /// What the reader did on the toolbar this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ToolbarOutput {
@@ -358,6 +410,8 @@ pub(super) struct ToolbarViews<'a> {
 /// One page's toolbar.
 pub(super) struct PageToolbar<'a> {
     pub(super) title: &'a str,
+    /// The test the page states, after its title, where there are several.
+    pub(super) tests: Option<TestChoice>,
     pub(super) runs: &'a RunChoice,
     pub(super) summary: Option<Summary>,
     pub(super) actions: &'a [ToolbarAction<'a>],
@@ -497,9 +551,19 @@ impl PageToolbar<'_> {
                 select_width(ui, &options)
             }
         });
+        // The test's name stands with the title: the two keep their room
+        // together, and the title gives way before it.
+        let test_w = self.tests.as_ref().map_or(0.0, |tests| {
+            select_value_width(ui, tests.open_name()).min(TEST_SELECT_MAX_W)
+        });
+        let test_block = if self.tests.is_some() {
+            TITLE_TEST_GAP + test_w
+        } else {
+            0.0
+        };
         let plan = plan(&Wants {
             row: width,
-            title: title_w,
+            title: title_w + test_block,
             selector,
             selector_least: match selector {
                 Some(whole) if detailed => whole.min(RUN_SELECT_W),
@@ -526,8 +590,9 @@ impl PageToolbar<'_> {
             egui::Stroke::new(1.0, t.color.border),
         );
 
+        let title_room = (plan.title - test_block).max(0.0);
         let title = ui.painter().layout_no_wrap(
-            elide_text(ui, self.title, &title_font, plan.title),
+            elide_text(ui, self.title, &title_font, title_room),
             title_font,
             t.color.text,
         );
@@ -551,13 +616,37 @@ impl PageToolbar<'_> {
         ui.ctx().accesskit_node_builder(title_response.id, |node| {
             node.set_role(egui::accesskit::Role::Heading);
         });
-        if plan.title < title_w {
+        if title_room < title_w {
             let _ = title_response.on_hover_text(self.title);
         }
         ui.painter().galley(title_rect.min, title, t.color.text);
 
         let control_h = t.metrics.ctl_h;
         let mut lead_right = row.left() + TABLE_EDGE_INSET + plan.title;
+        if let Some(tests) = &self.tests {
+            let place = Rect::from_min_size(
+                pos2(lead_right - test_w, row.center().y - control_h * 0.5),
+                vec2(test_w, control_h),
+            );
+            #[cfg(any(test, feature = "test-support"))]
+            super::raster::probe(ui, "toolbar.test", place);
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(place)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let picked = select(
+                &mut child,
+                "verify.toolbar.test",
+                "Test",
+                tests.open_name(),
+                &tests.names,
+                test_w,
+            );
+            if let Some(id) = picked.and_then(|row| tests.picked(row)) {
+                ui.data_mut(|data| data.insert_temp(picked_test_id(), id));
+            }
+        }
         if !options.is_empty() {
             let select_rect = Rect::from_min_size(
                 pos2(lead_right + GROUP_GAP, row.center().y - control_h * 0.5),

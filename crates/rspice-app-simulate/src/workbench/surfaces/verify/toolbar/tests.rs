@@ -68,6 +68,7 @@ fn bar(ctx: &egui::Context, width: f32, events: Vec<Event>) -> (ToolbarOutput, P
         );
         output = PageToolbar {
             title: "Corners",
+            tests: None,
             runs: &runs,
             summary: Some(Summary::failing(SUMMARY)),
             actions: &actions,

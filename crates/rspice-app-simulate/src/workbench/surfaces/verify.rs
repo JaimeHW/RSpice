@@ -42,6 +42,7 @@ use monte_carlo::*;
 use reference::reference_view;
 use regression_contract::*;
 use specifications::specifications;
+use toolbar::TestChoice;
 
 pub(crate) use corners::{FactSection, corners_facts, corners_line, failing_points};
 pub(crate) use monte_carlo::contributors::ContributorsState;
@@ -84,6 +85,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             VerificationPage::Reference => reference_view(ui, cx),
         }
     });
+    if let Some(test) = toolbar::take_picked_test(ui.ctx()) {
+        super::simulate::tests_list::open_test(cx, test);
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The inspector's heading while Verify shows Monte Carlo, and the kind of
@@ -139,6 +144,14 @@ pub fn set_reference_run(
     run: crate::product::RunId,
 ) -> Result<(), String> {
     commit_regression_baseline(cx, run)
+}
+
+/// The empty state of a page of a test that has not run, `text`, with the
+/// button that runs it.
+fn not_run_line(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, text: &str) {
+    if toolbar::empty_line(ui, text, Some("Run")) {
+        cx.execute(crate::workbench::simulate::commands::SimulateCommand::Run.key());
+    }
 }
 
 /// Record how the action the reader just took went: a refusal is stated under

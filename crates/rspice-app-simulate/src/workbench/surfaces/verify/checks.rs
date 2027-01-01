@@ -89,6 +89,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let shown = &actions[..];
     let output = PageToolbar {
         title: VerificationPage::Checks.label(),
+        tests: TestChoice::of(cx.model),
         runs: &RunChoice::default(),
         summary: (total > 0)
             .then(|| checks_summary(checks).of_run(cx.model.changed_since_shown_run())),
@@ -123,13 +124,12 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let session = &mut cx.state.verification;
 
     if total == 0 {
-        let text = if verification_run(cx.model).is_some() {
-            "This run evaluated no checks."
-        } else {
-            "No run yet. Run the test to evaluate its checks."
-        };
         // The toolbar carries the limits' action already.
-        let _ = empty_line(ui, text, None);
+        if verification_run(cx.model).is_some() {
+            let _ = empty_line(ui, "This run evaluated no checks.", None);
+        } else {
+            not_run_line(ui, cx, "No run yet. Run the test to evaluate its checks.");
+        }
         return;
     }
     if session.checks_rows.rows.is_empty() {

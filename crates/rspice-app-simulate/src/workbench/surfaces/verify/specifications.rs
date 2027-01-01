@@ -50,8 +50,8 @@ use super::corners::{
 use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
 };
-use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
-use super::{difference_text, record_action, verification_plan_id};
+use super::toolbar::{PageToolbar, RunChoice, Summary, TestChoice, ToolbarAction, empty_line};
+use super::{difference_text, record_action, verification_plan_id, verification_run};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey,
     TABLE_EDGE_INSET, TextRun, fitted_standard_width,
@@ -195,6 +195,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     ];
     let output = PageToolbar {
         title: VerificationPage::Specifications.label(),
+        tests: TestChoice::of(cx.model),
         runs: &RunChoice::default(),
         summary: view.summary.clone(),
         actions: &actions,
@@ -216,6 +217,9 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
         Some(1) => export_csv(ui.ctx(), cx, &view),
         _ => {}
+    }
+    if output.summary_action {
+        cx.execute(crate::workbench::simulate::commands::SimulateCommand::Run.key());
     }
     if let Some(problem) = &cx.state.verification.action_problem {
         let _ = crate::ui::widgets::problem_line(ui, Problem::Failure, problem);
@@ -1298,7 +1302,14 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
         .iter()
         .map(|row| RowKey::Text(row.measurement.clone()))
         .collect();
-    let run = model.simulation.active_run().map(|run| run.id);
+    let run = verification_run(model).map(|run| run.id);
+    let plan = verification_plan_id(model);
+    let runs_held = model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .any(|run| run.evidence_domain(plan) != crate::state::EvidenceDomain::AnotherPlan);
     SheetView {
         editable,
         columns,
@@ -1306,12 +1317,12 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
         keys,
         groups,
         summary: (!sheet.rows.is_empty()).then(|| {
-            Summary::plain(summary_line(
-                sheet,
-                run,
-                !model.simulation.retained.runs.is_empty(),
-            ))
-            .of_run(model.changed_since_shown_run())
+            let summary = Summary::plain(summary_line(sheet, run, runs_held));
+            if run.is_none() && !runs_held {
+                summary.with_action("Run")
+            } else {
+                summary.of_run(model.changed_since_shown_run())
+            }
         }),
     }
 }

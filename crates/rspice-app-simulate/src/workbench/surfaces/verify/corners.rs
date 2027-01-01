@@ -1252,6 +1252,7 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     });
     let output = PageToolbar {
         title: VerificationPage::Corners.label(),
+        tests: TestChoice::of(cx.model),
         runs: &RunChoice::default(),
         summary,
         actions: &actions,

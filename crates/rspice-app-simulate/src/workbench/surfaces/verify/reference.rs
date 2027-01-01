@@ -532,6 +532,7 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         })];
     let output = PageToolbar {
         title: VerificationPage::Reference.label(),
+        tests: TestChoice::of(cx.model),
         runs: &runs,
         summary,
         actions: &actions,

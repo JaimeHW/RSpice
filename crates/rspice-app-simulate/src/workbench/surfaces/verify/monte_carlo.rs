@@ -858,6 +858,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let names = VIEWS.map(|(_, name)| name);
     let output = PageToolbar {
         title: VerificationPage::MonteCarlo.label(),
+        tests: TestChoice::of(cx.model),
         runs: &choice,
         summary,
         actions: &actions,
@@ -913,7 +914,9 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 
     let Some(recorded) = recorded else {
         cx.state.verification.yield_limit_draft = None;
-        if empty_line(
+        if verification_run(cx.model).is_none() {
+            not_run_line(ui, cx, "No run yet. Run the test to see its trials.");
+        } else if empty_line(
             ui,
             "This run has no Monte Carlo trials.",
             Some("Set up Monte Carlo"),
