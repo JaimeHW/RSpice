@@ -319,7 +319,8 @@ impl Has {
         let mut needed = 0;
         for file in &asked.files {
             assert!(file.role.allows_name(&file.name), "{}", file.name);
-            assert!(!file.parts.is_empty(), "{}", file.name);
+            let count = file.parts.len();
+            assert!(file.role.allows_part_count(count), "{}", file.name);
             for part in &file.parts {
                 if !stored.contains_key(&part.sha256) && !missing.contains(&part.sha256) {
                     missing.push(part.sha256.clone());

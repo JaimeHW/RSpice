@@ -178,9 +178,9 @@ fn number(stage: &Stage) -> u32 {
     }
 }
 
-/// What the project reads from its own folder goes along byte for byte. What
-/// it reads from anywhere else is named, and so is a file with nothing in it.
-/// The second Save sends the project file alone: the preview is the same.
+/// What the project reads from its own folder goes along byte for byte, also a
+/// file with nothing in it. What it reads from anywhere else is named. The
+/// second Save sends the project file alone: the preview is the same.
 #[test]
 fn a_save_takes_along_what_the_project_reads_in_its_folder() {
     let desk = Desk::new();
@@ -200,6 +200,7 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
         [
             ("linked", "bench/amp.cir"),
             ("linked", "bench/step.csv"),
+            ("linked", "models/empty.lib"),
             ("linked", "models/more/diode.lib"),
             ("linked", "models/nmos.lib"),
             ("preview", "preview"),
@@ -224,7 +225,6 @@ fn a_save_takes_along_what_the_project_reads_in_its_folder() {
         Path::new(&stays[0]).ends_with("shared/pmos.lib"),
         "{stays:?}"
     );
-    assert_eq!(look.empty, ["models/empty.lib"]);
 
     let record = desk.record();
     assert_eq!(record.unsent, None);

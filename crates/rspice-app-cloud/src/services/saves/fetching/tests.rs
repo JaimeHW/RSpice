@@ -28,6 +28,7 @@ fn files() -> Vec<TestFile> {
         (Results, "one.rsr".to_owned(), bytes(5, 38_000)),
         (Results, "two.rsr".to_owned(), bytes(7, 9_000)),
         (Linked, "models/nmos.lib".to_owned(), bytes(11, 12_000)),
+        (Linked, "models/empty.lib".to_owned(), Vec::new()),
     ]
 }
 
@@ -323,7 +324,7 @@ fn a_failure_halfway_leaves_the_old_project_whole() {
         }
         let results = names_in(&segment_folder(&project));
         assert_eq!(results, ["one.rsr", "two.rsr"]);
-        assert_eq!(names_in(&folder.join("models")), ["nmos.lib"]);
+        assert_eq!(names_in(&folder.join("models")), ["empty.lib", "nmos.lib"]);
         assert!(!folder.join("new").exists());
     };
     is_as_before();

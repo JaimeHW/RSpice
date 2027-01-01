@@ -202,11 +202,8 @@ fn rows(ui: &mut Ui, facts: &Facts, here: &Here, name: &mut String, without_resu
         "file outside the project's folder stays",
         "files outside the project's folder stay",
     ];
-    let empty = ["empty file stays", "empty files stay"];
-    for (files, which) in [(&here.stays_here, outside), (&here.empty_files, empty)] {
-        if let Some(stays) = stays_words(files, which) {
-            rows.derived(&stays);
-        }
+    if let Some(stays) = stays_words(&here.stays_here, outside) {
+        rows.derived(&stays);
     }
     // Nobody has a storage who cannot save.
     if matches!(facts.account, Account::SignedOut | Account::NoPlan) {

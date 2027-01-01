@@ -48,9 +48,6 @@ pub struct Contents {
     pub files: Vec<Found>,
     /// The files and folders it reads that lie outside its own folder.
     pub stays: Vec<String>,
-    /// The files in its own folder that it reads and that have nothing in
-    /// them. The cloud stores no such file.
-    pub empty: Vec<String>,
 }
 
 /// A file of the project.
@@ -519,7 +516,7 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
     let folder = project_file.parent().unwrap_or(Path::new("."));
     let itself = project_file.canonicalize().ok();
     let mut linked = BTreeMap::new();
-    let (mut stays, mut empty) = (Vec::new(), Vec::new());
+    let mut stays = Vec::new();
     for path in files_beside(&project, project_file, folders) {
         if path.canonicalize().ok() == itself {
             continue;
@@ -527,17 +524,14 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
         let name = path_in_folder(folder, &path)
             .filter(|name| path.is_file() && ProjectFileRole::Linked.allows_name(name));
         match name {
-            Some(name) if path.metadata().is_ok_and(|about| about.len() == 0) => empty.push(name),
             Some(name) => {
                 linked.entry(name).or_insert(path);
             }
             None => stays.push(rspice_design::deck::plain_path(&path).display().to_string()),
         }
     }
-    for files in [&mut stays, &mut empty] {
-        files.sort();
-        files.dedup();
-    }
+    stays.sort();
+    stays.dedup();
     let mut files = vec![Found {
         role: ProjectFileRole::Project,
         name,
@@ -556,8 +550,7 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
         let Ok(about) = path.metadata() else {
             continue;
         };
-        // The cloud stores no empty file.
-        if about.len() > 0 {
+        if about.len() > 0 || role.allows_part_count(0) {
             files.push(Found {
                 role,
                 name,
@@ -566,11 +559,7 @@ fn look(project_file: &Path, folders: &OwnFolders, with_results: bool) -> Result
             });
         }
     }
-    Ok(Contents {
-        files,
-        stays,
-        empty,
-    })
+    Ok(Contents { files, stays })
 }
 
 /// The name of the project file in the cloud.
@@ -629,7 +618,6 @@ impl Source {
         Ok(Contents {
             files,
             stays: Vec::new(),
-            empty: Vec::new(),
         })
     }
 }

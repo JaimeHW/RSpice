@@ -69,9 +69,6 @@ pub struct Here {
     /// The files it reads that lie outside its own folder. They stay on this
     /// computer.
     pub stays_here: Vec<String>,
-    /// The files it reads from its own folder that have nothing in them. They
-    /// stay on this computer too.
-    pub empty_files: Vec<String>,
     /// `None` when it is not in the cloud of this person.
     pub cloud: Option<InCloud>,
 }

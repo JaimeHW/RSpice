@@ -35,7 +35,6 @@ struct Found {
     /// What the cloud does not have.
     new: (u64, u64),
     stays: Vec<String>,
-    empty: Vec<String>,
 }
 
 impl Look {
@@ -53,7 +52,6 @@ impl Look {
             too_much_without_results: found.new.1.saturating_sub(free),
         });
         here.stays_here.clone_from(&found.stays);
-        here.empty_files.clone_from(&found.empty);
     }
 }
 
@@ -104,7 +102,6 @@ pub(super) fn poll(cx: &mut Cx<'_, CloudFeature>) {
             all: contents.sizes(),
             new: contents.new_since(&version, &known),
             stays: contents.stays,
-            empty: contents.empty,
         })
     }));
 }
