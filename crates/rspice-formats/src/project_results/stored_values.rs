@@ -446,6 +446,13 @@ fn unread_reason(analyses: &[super::ProjectAnalysisResult]) -> Option<String> {
     None
 }
 
+impl super::ProjectAnalysisResult {
+    /// Each segment this analysis reads, once.
+    pub fn stored_segments(&self) -> Vec<StoredSegment> {
+        segments_of(std::iter::once(self))
+    }
+}
+
 impl super::ProjectSimulationRun {
     /// Each segment this run reads, once.
     pub fn stored_segments(&self) -> Vec<StoredSegment> {

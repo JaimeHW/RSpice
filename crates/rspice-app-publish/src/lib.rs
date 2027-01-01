@@ -22,6 +22,7 @@ mod made;
 mod netlist;
 mod outline;
 mod picture;
+pub mod preview;
 mod project;
 mod results;
 mod texts;

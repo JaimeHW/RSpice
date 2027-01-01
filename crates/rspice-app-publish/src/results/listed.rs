@@ -208,6 +208,26 @@ fn id(run: &SimulationRun, analysis: &AnalysisResult, place: usize, is_family: b
 /// What the results workspace calls the analysis, its points named where the
 /// run solved more than one.
 fn name(run: &SimulationRun, analysis: &AnalysisResult, is_family: bool) -> String {
+    let label = label(&analysis.data, is_family);
+    let point = analysis.provenance().and_then(|from| from.pvt_point());
+    let point = (!is_family)
+        .then_some(point)
+        .flatten()
+        .and_then(|point| run.facts.as_ref()?.point_words(point));
+    match point {
+        Some(point) => format!("{label} \u{b7} {point}"),
+        None => label.to_owned(),
+    }
+}
+
+/// What the results workspace calls the analysis, or the family it belongs to.
+pub(crate) fn label<W>(
+    analysis: &rspice_results::analysis_result::AnalysisResult<W>,
+    is_family: bool,
+) -> &str
+where
+    W: AsRef<rspice_results::waveform::RetainedWaveform>,
+{
     let kind = analysis.kind_display_name();
     let label = analysis.label.trim();
     // The label of a member says which one it is, and the family is all.
@@ -218,19 +238,10 @@ fn name(run: &SimulationRun, analysis: &AnalysisResult, is_family: bool) -> Stri
         .filter(|_| is_family)
         .find_map(|member| label.strip_suffix(&member))
         .map_or(label, |base| base.trim_end_matches([' ', '\u{b7}']));
-    let label =
-        if label.is_empty() || label.eq_ignore_ascii_case(analysis.analysis_type.short_label()) {
-            kind
-        } else {
-            label
-        };
-    let point = (!is_family)
-        .then_some(point)
-        .flatten()
-        .and_then(|point| run.facts.as_ref()?.point_words(point));
-    match point {
-        Some(point) => format!("{label} \u{b7} {point}"),
-        None => label.to_owned(),
+    if label.is_empty() || label.eq_ignore_ascii_case(analysis.analysis_type.short_label()) {
+        kind
+    } else {
+        label
     }
 }
 
