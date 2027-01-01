@@ -1187,6 +1187,139 @@ fn edges(result: &rspice_core::engine::TransientResult, node: &str) -> Vec<(f64,
         .collect()
 }
 
+/// Two physical threshold crossings and a design delay all read as tick
+/// one. Retiring one event must leave the other two eligible across a save.
+#[test]
+fn accepted_converter_edges_and_a_delay_share_a_tick_but_not_a_deadline() {
+    use rspice_core::SimulationConfig;
+    use rspice_core::config::{HdlOutputCollector, HdlPoint};
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+    let source = AmsFile::new(
+        r#"`timescale 1ns/1ns
+module sample(a, q, alarm);
+    input a; wire a;
+    output q, alarm; reg q, alarm;
+    initial begin
+        q=0; alarm=0;
+        #1 alarm=1;
+        $display("deadline %0d %b", $time, q);
+    end
+    always @(a) if ($abstime > 0.0) begin
+        q <= a;
+        $display("sample %0d %b%b%b", $time, a, q, alarm);
+    end
+    always @(q) if ($abstime > 0.0)
+        $display("commit %0d %b", $time, q);
+endmodule
+"#,
+    );
+    let ramp = "vin a 0 pwl(0 0 500p 0 700p 3.3 750p 3.3 950p 0)";
+    let circuit = "xs a q alarm sample\nrq q 0 2k\nrt alarm 0 2k";
+    let stop = 1.25e-9;
+    for text in [format!("{ramp}\n{circuit}"), format!("{circuit}\n{ramp}")] {
+        for step in [180e-12, 17e-12] {
+            let deck = Netlist::parse(&format!(
+                "distinct deadlines\n.hdl \"{}\"\n{text}\n.tran 10p 1.25n\n.end\n",
+                source.path()
+            ))
+            .unwrap();
+            let records = std::sync::Arc::new(HdlOutputCollector::new());
+            let mut config = SimulationConfig::default();
+            config.hdl.output = Some(records.clone());
+            let engine = Engine::new(config);
+            let plain = engine.run_tran(&deck, stop, step).unwrap();
+            let trace = records.take();
+            let expected = [
+                (600e-12, "sample 1 100\n"),
+                (600e-12, "commit 1 1\n"),
+                (850e-12, "sample 1 010\n"),
+                (850e-12, "commit 1 0\n"),
+                (1e-9, "deadline 1 0\n"),
+            ];
+            assert_eq!(trace.len(), expected.len(), "{trace:?}");
+            for (row, (instant, text)) in trace.iter().zip(expected) {
+                assert_eq!(row.text, text);
+                assert_eq!(row.tick, 1);
+                assert!((row.seconds - instant).abs() < 1e-17, "{row:?}");
+                assert_eq!(row.point, HdlPoint::Transient { time: row.seconds });
+            }
+            let at = plain
+                .time
+                .iter()
+                .position(|&t| t == trace[0].seconds)
+                .unwrap();
+            let seams = [plain.time[at - 1], trace[0].seconds, trace[2].seconds];
+            // A strong D/A drives each 2k load through 20 ohms from the first
+            // sample after the accepted edge. Check the entire loaded waveform.
+            for (net, start, end) in [
+                ("q", trace[0].seconds, trace[2].seconds),
+                ("alarm", trace[4].seconds, stop),
+            ] {
+                let waveform = plain
+                    .try_voltage_waveform(plain.node_index_named(net).unwrap())
+                    .unwrap();
+                assert_eq!(waveform.len(), plain.time.len());
+                let mut highs = 0;
+                for (&time, &voltage) in plain.time.iter().zip(waveform) {
+                    let expected = if time > start && time <= end {
+                        highs += 1;
+                        3.3 * 2000.0 / 2020.0
+                    } else {
+                        0.0
+                    };
+                    assert!(
+                        (voltage - expected).abs() < 1e-6,
+                        "{net} at {time:e}: {voltage:e} vs {expected:e}"
+                    );
+                }
+                assert!(highs > 0, "no high samples on {net}");
+            }
+            let (full, saved) = engine
+                .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                    &deck,
+                    stop,
+                    step,
+                    TransientStartupMode::OperatingPoint,
+                    &seams,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            assert_eq!(records.take(), trace);
+            assert_eq!(plain.time, full.time);
+            assert_eq!(saved.len(), seams.len());
+            for (saved, seam) in saved.iter().zip(seams) {
+                let bytes = saved
+                    .checkpoint
+                    .to_bytes(TransientCheckpointEncoding::Unpacked)
+                    .unwrap();
+                let state = TransientCheckpoint::from_bytes(&bytes).unwrap();
+                assert_eq!(state.time, seam);
+                let (tail, _) = engine
+                    .run_tran_resume_with_abort(&deck, &state, stop, step, &rspice_core::NoAbort)
+                    .unwrap();
+                let index = full.time.iter().position(|&t| t == seam).unwrap();
+                assert_eq!(tail.time, full.time[index..]);
+                assert_eq!(tail.node_names, full.node_names);
+                assert_eq!(tail.voltages.len(), full.voltages.len());
+                assert_eq!(
+                    records.take(),
+                    trace[trace.partition_point(|r| r.seconds <= seam)..]
+                );
+                for (later, all) in tail.voltages.iter().zip(&full.voltages) {
+                    // Purely discrete endpoints have no voltage column.
+                    if all.is_empty() {
+                        assert!(later.is_empty());
+                    } else {
+                        assert_eq!(later, &all[index..]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A clock read through the shipped 1 V connect rules (band 0.3-0.7 V, 1 ns
 /// X timeout) whose accepted points fall on the band's edges:
 /// a breakpoint at the instant each ramp enters the band. The crossing is
