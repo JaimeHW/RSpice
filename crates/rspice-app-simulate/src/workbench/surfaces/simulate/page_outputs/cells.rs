@@ -196,9 +196,10 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
     cells
 }
 
-/// Why the run gives `output` no value or trace, in its own words, when it
-/// says so and gives it nothing anywhere else; for an output it holds
-/// nothing of, that it ran no analysis the output reads.
+/// Why the run gives `output` no value or trace, in its own words and with
+/// the analyses it was read from, when it says so and gives it nothing
+/// anywhere else; for an output it holds nothing of, that it ran no analysis
+/// the output reads.
 fn unmeasured(
     simulation: &SimulationState,
     run: &SimulationRun,
@@ -208,16 +209,29 @@ fn unmeasured(
     if receipts.is_empty() {
         return unread_by_run(run, output);
     }
-    let mut reason = None;
-    for (_, receipt) in receipts {
-        match &receipt.status {
-            crate::state::SavedOutputMaterializationStatus::Unavailable { reason: why } => {
-                reason.get_or_insert_with(|| sentence(why));
-            }
-            _ => return None,
+    let mut reason: Option<&str> = None;
+    let mut read = Vec::<&str>::new();
+    for (position, receipt) in receipts {
+        let crate::state::SavedOutputMaterializationStatus::Unavailable { reason: why } =
+            &receipt.status
+        else {
+            return None;
+        };
+        if *reason.get_or_insert(why) != why.as_str() {
+            continue;
+        }
+        if let Some(analysis) = run.analyses.get(position)
+            && !read.contains(&analysis.label.as_str())
+        {
+            read.push(&analysis.label);
         }
     }
-    reason
+    let reason = sentence(reason?);
+    Some(if read.is_empty() {
+        reason
+    } else {
+        format!("{reason} (read from {})", read.join(", "))
+    })
 }
 
 /// That `run` ran no analysis `output`'s measurement reads, for an output

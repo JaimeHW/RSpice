@@ -66,6 +66,80 @@ fn qpss() -> (AnalysisResult, AnalysisSpec) {
     let analysis = crate::simulation::results::retained_manual_fixture(&source, AnalysisType::Qpss);
     (analysis, spec)
 }
+
+/// The decibels of a coefficient of a network solved around a steady state
+/// are a formula over what the network's own analysis keeps, as over an
+/// ordinary S-parameter analysis; the steady state is not where they are
+/// read.
+#[test]
+fn a_formula_reads_the_scattering_of_a_periodic_and_a_harmonic_balance_network() {
+    use rspice_simulation_contract::analysis_run_type::AnalysisRunType;
+
+    const PUMPED: &str = "pumped ports\nVVLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\nR0 lo a 100\n\
+        D1 a 0 dm\nR1 p1 a 50\nR2 a p2 50\nPP1 p1 0 PORT=1 Z0=50 DC 0\n\
+        PP2 p2 0 PORT=2 Z0=50 DC 0\n.model dm d(is=1e-14 cjo=1p)\n";
+    for (kind, run_type, cards) in [
+        (
+            AnalysisType::Psp,
+            AnalysisRunType::Psp,
+            ".PSS FUND=1Meg\n.PSP LIN 4 10k 100k PORTS=(1,2) MAXSIDEBAND=2\n.end\n",
+        ),
+        (
+            AnalysisType::Hbsp,
+            AnalysisRunType::Hbsp,
+            ".HB 1Meg HARMS=8 SOURCE1=VVLO\n.HBSP LIN 4 10k 100k MAXSIDEBAND=2 FROM=HB\n.end\n",
+        ),
+    ] {
+        let deck = format!("{PUMPED}{cards}");
+        let spec = rspice_simulation::manual_deck::build_manual_deck_queue(&deck)
+            .unwrap()
+            .into_iter()
+            .map(|queued| queued.spec)
+            .find(|spec| spec.run_type() == run_type)
+            .expect("the deck runs its network");
+        let mut analysis = crate::simulation::results::retained_manual_fixture(&deck, kind);
+        let expected = analysis
+            .waveforms
+            .iter()
+            .find_map(|wave| {
+                let complex = wave.complex.as_ref()?;
+                (complex.source_name == "S21").then(|| {
+                    (0..wave.x.len())
+                        .map(|index| {
+                            let real: f64 = complex.real.sample(index).unwrap();
+                            let imag: f64 = complex.imag.sample(index).unwrap();
+                            20.0 * real.hypot(imag).log10()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .expect("the network keeps S21");
+        let contract = prepared(
+            &output("Forward gain", "dB(S21)"),
+            &spec,
+            AnalysisInstanceId::new(),
+        );
+        apply_saved_output_policy(
+            &mut analysis,
+            policy(OutputSelectionMode::ExplicitOnly),
+            &[contract],
+        );
+        let gain = analysis
+            .waveforms
+            .iter()
+            .find(|wave| wave.name == "Forward gain")
+            .unwrap_or_else(|| panic!("{kind:?}: {:?}", analysis.saved_output_receipts));
+        assert_eq!(gain.x.len(), expected.len());
+        for (index, expected) in expected.iter().enumerate() {
+            let value = gain.y.sample(index).unwrap();
+            assert!(
+                (value - expected).abs() < 1e-9,
+                "{kind:?}: {value} {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn quasi_periodic_saved_outputs_select_physical_qpss_and_qpac_sources_without_losing_payloads() {
     let qpac = crate::simulation::results::qpac_retained_test_fixture();

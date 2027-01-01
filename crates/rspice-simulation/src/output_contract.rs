@@ -80,34 +80,22 @@ impl PreparedSavedOutput {
             SavedOutputCompatibility::Chosen { analyses } => {
                 if !analyses.contains(&analysis_id) {
                     false
-                } else if !output_kind_supports_run_type(output.kind(), spec.run_type()) {
-                    return Err(format!(
-                        "saved output '{}' selects analysis {analysis_id}, but {} outputs are incompatible with {}",
-                        output.name,
-                        output.kind().label(),
-                        spec.run_type().display_name()
-                    ));
-                } else if !readable {
-                    return Err(format!(
-                        "saved output '{}' selects analysis {analysis_id}, but {} cannot be read from {}",
-                        output.name,
-                        output.source_expression,
-                        spec.run_type().display_name()
-                    ));
-                } else {
+                } else if readable && output_kind_supports_run_type(output.kind(), spec.run_type())
+                {
                     true
+                } else {
+                    return Err(format!(
+                        "output '{}' is set to read {}, and {} cannot be read from it; choose \
+                         another analysis for it",
+                        output.name,
+                        spec.run_type().display_name(),
+                        output.source_expression,
+                    ));
                 }
             }
         };
         if !selected {
             return Ok(None);
-        }
-        if !output_kind_supports_run_type(output.kind(), spec.run_type()) {
-            return Err(format!(
-                "saved output '{}' cannot be materialized by {}",
-                output.name,
-                spec.run_type().display_name()
-            ));
         }
         validate_static_contract_semantics(output, spec)?;
 
@@ -271,37 +259,48 @@ pub fn compile_saved_output_contracts<'a>(
 
 fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunType) -> bool {
     match kind {
-        SavedOutputKind::DerivedExpression
-            if matches!(run_type, AnalysisRunType::Qpxf | AnalysisRunType::Qpnoise) =>
+        SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression => match run_type
         {
-            true
-        }
-        SavedOutputKind::RawVoltageOrCurrent | SavedOutputKind::DerivedExpression => matches!(
-            run_type,
             AnalysisRunType::DcOp
-                | AnalysisRunType::DcSweep
-                | AnalysisRunType::Ac
-                | AnalysisRunType::Stb
-                | AnalysisRunType::Hbstb
-                | AnalysisRunType::Pstb
-                | AnalysisRunType::Transient
-                | AnalysisRunType::Noise
-                | AnalysisRunType::MonteCarlo
-                | AnalysisRunType::Parametric
-                | AnalysisRunType::Optimization
-                | AnalysisRunType::SParameter
-                | AnalysisRunType::Pac
-                | AnalysisRunType::Hbac
-                | AnalysisRunType::Pnoise
-                | AnalysisRunType::Pxf
-                | AnalysisRunType::Pss
-                | AnalysisRunType::Qpss
-                | AnalysisRunType::Qpac
-                | AnalysisRunType::HarmonicBalance
-                | AnalysisRunType::Envelope
-                | AnalysisRunType::Fourier
-                | AnalysisRunType::TransientNoise
-        ),
+            | AnalysisRunType::DcSweep
+            | AnalysisRunType::Ac
+            | AnalysisRunType::Stb
+            | AnalysisRunType::Hbstb
+            | AnalysisRunType::Pstb
+            | AnalysisRunType::Transient
+            | AnalysisRunType::Noise
+            | AnalysisRunType::MonteCarlo
+            | AnalysisRunType::Parametric
+            | AnalysisRunType::Optimization
+            | AnalysisRunType::SParameter
+            | AnalysisRunType::Pac
+            | AnalysisRunType::Hbac
+            | AnalysisRunType::Pnoise
+            | AnalysisRunType::Pxf
+            | AnalysisRunType::Pss
+            | AnalysisRunType::Qpss
+            | AnalysisRunType::Qpac
+            | AnalysisRunType::HarmonicBalance
+            | AnalysisRunType::Envelope
+            | AnalysisRunType::Fourier
+            | AnalysisRunType::TransientNoise => true,
+            // These keep scattering, transfer or noise signals and no node
+            // voltage, which a formula reads by their names.
+            AnalysisRunType::Psp
+            | AnalysisRunType::Hbsp
+            | AnalysisRunType::Qpsp
+            | AnalysisRunType::Hbnoise
+            | AnalysisRunType::Qpxf
+            | AnalysisRunType::Qpnoise => kind == SavedOutputKind::DerivedExpression,
+            AnalysisRunType::Disto
+            | AnalysisRunType::Tf
+            | AnalysisRunType::Sensitivity
+            | AnalysisRunType::PoleZero
+            | AnalysisRunType::PssSpectrum
+            | AnalysisRunType::Fft
+            | AnalysisRunType::DcMismatch
+            | AnalysisRunType::AcMismatch => false,
+        },
         SavedOutputKind::DeviceOperatingPointQuantity => matches!(run_type, AnalysisRunType::DcOp),
         SavedOutputKind::NoiseContributor => matches!(
             run_type,
