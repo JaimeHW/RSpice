@@ -438,6 +438,35 @@ fn the_row_menu_adds_duplicates_and_moves_tests() {
     assert_eq!(driver.names(), ["ota_ac", "ota_ac copy", "ota_tran"]);
 }
 
+/// A reference is a run of its own test, so a copy has none, and the status
+/// bar says so where the test copied has one.
+#[test]
+fn duplicating_a_test_says_that_the_copy_has_no_reference_run() {
+    let mut driver = Driver::new();
+    driver.menu("ota_ac", "Duplicate");
+    assert_eq!(driver.prompt(), None, "ota_ac has no reference run");
+
+    let source = driver.id_of("ota_ac");
+    let run = run_of(source, 3);
+    let content = &mut driver.harness.model.workspace.content;
+    content
+        .plan_data_mut(source)
+        .unwrap()
+        .regression_baseline_run = Some(run.run_id);
+    driver.harness.model.simulation.retained.runs.push(run);
+    driver.menu("ota_ac", "Duplicate");
+    let copy = driver.id_of("ota_ac copy 2");
+    let content = &driver.harness.model.workspace.content;
+    assert_eq!(
+        content.plan_data(copy).unwrap().regression_baseline_run,
+        None
+    );
+    assert_eq!(
+        driver.prompt().as_deref(),
+        Some("ota_ac copy 2 has no reference run; choose one in Verify after it has run.")
+    );
+}
+
 /// A deleted test's runs stay in Results, and the status bar says so; its
 /// row showed its newest run.
 #[test]

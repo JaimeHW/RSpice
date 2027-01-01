@@ -776,7 +776,22 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
                 .sim_setup
                 .unused_plan_name(&format!("{} copy", copied_from(&source)));
             match cx.model.duplicate_test(id, &name) {
-                Ok(_) => opened(cx),
+                Ok(_) => {
+                    opened(cx);
+                    // A reference is a run of the same test, and the copy
+                    // has no run yet.
+                    let referenced = cx
+                        .model
+                        .workspace
+                        .content
+                        .plan_data(id)
+                        .is_some_and(|pages| pages.regression_baseline_run.is_some());
+                    if referenced {
+                        cx.wb.prompt(format!(
+                            "{name} has no reference run; choose one in Verify after it has run."
+                        ));
+                    }
+                }
                 Err(error) => record_plan_refusal(cx, error),
             }
         }

@@ -139,7 +139,9 @@ fn what_cannot_be_read_is_left_out_and_said() {
     let first = open(&harness.model);
     let content = &mut harness.model.workspace.content;
     content.migrate_active_plan_data(first);
-    content.plan_data_mut(first).unwrap().design_variables = vec![variable(1), variable(2)];
+    let pages = content.plan_data_mut(first).unwrap();
+    pages.design_variables = vec![variable(1), variable(2)];
+    pages.regression_baseline_run = Some(crate::product::RunId::new());
     let text = export_test_setup(&harness.model, first).unwrap();
     let mut file: Value = serde_json::from_str(&text).unwrap();
     file["pages"]["design_variables"]
@@ -161,6 +163,7 @@ fn what_cannot_be_read_is_left_out_and_said() {
             "The solver options could not be read.",
             "1 of the 3 variables could not be read.",
             "The model file foundry-models is not in this project, so the test's choice for it was left out.",
+            "The reference run is a run of the exported test, so it was left out; choose one in Verify after this test has run.",
         ]
     );
     let imported = open(&harness.model);

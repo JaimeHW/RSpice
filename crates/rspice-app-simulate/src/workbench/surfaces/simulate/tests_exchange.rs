@@ -171,7 +171,7 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
         regression_baseline_run: part(
             pages,
             "regression_baseline_run",
-            "regression baseline",
+            "reference run",
             &mut unread,
         )
         .flatten(),
@@ -300,19 +300,11 @@ pub(crate) fn import_test_setup(
                 .to_owned(),
         );
     }
-    if let Some(run) = pages.regression_baseline_run
-        && !cx
-            .model
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .any(|kept| kept.run_id == run)
-    {
-        pages.regression_baseline_run = None;
+    // A reference is a run of the same test, and the new test has no run yet.
+    if pages.regression_baseline_run.take().is_some() {
         unread.push(
-            "The regression baseline is a run this project does not keep; choose one in \
-             Verify."
+            "The reference run is a run of the exported test, so it was left out; choose one \
+             in Verify after this test has run."
                 .to_owned(),
         );
     }
