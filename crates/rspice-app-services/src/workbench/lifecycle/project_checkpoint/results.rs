@@ -93,6 +93,9 @@ pub(super) fn keep(
     if segments.is_empty() {
         return Ok((Vec::new(), None));
     }
+    // Results that are all missing are not copied, and make no folder.
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
     let folder = folder(directory);
     keep_segments_in_folder(segments.clone(), folder.clone())?;
     let held = lock(directory, LOCK_PATIENCE)?;
