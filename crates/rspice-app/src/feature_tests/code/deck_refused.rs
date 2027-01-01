@@ -111,7 +111,7 @@ fn a_run_that_a_card_stops_is_one_row_that_leads_to_the_card() {
         listed.row(0).expect("the row").message.to_owned()
     };
     assert!(
-        said.starts_with("Resistor 'R2'") && said.contains("RLOAD"),
+        said.starts_with("The value of R2 could not be worked out") && said.contains("RLOAD"),
         "{said}"
     );
     let (include, line, marked) = follow_the_row(&mut replay);

@@ -8725,9 +8725,9 @@ impl Engine {
                                 authored_value_expr.expect("scalar expression"),
                             )
                             .map_err(|error| {
-                                SimulationError::Circuit(format!(
-                                    "Resistor '{}' value expression could not be resolved: {error}",
-                                    element.name
+                                SimulationError::Circuit(part_without_a_value(
+                                    &element.name,
+                                    &error,
                                 ))
                             })?;
                         // Explicit option bindings have not yet retained their directions.

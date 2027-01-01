@@ -51,6 +51,16 @@ fn map_model_expression_error(
     }
 }
 
+/// What is said of the part `name`, which `error` leaves without a value.
+pub(super) fn part_without_a_value(name: &str, error: &crate::netlist::expr::ExprError) -> String {
+    match error {
+        crate::netlist::expr::ExprError::DivisionByZero => {
+            format!("The value of {name} divides by zero")
+        }
+        error => format!("The value of {name} could not be worked out: {error}"),
+    }
+}
+
 fn materialize_model_parameters(
     context: &mut crate::netlist::ParamContext,
     abort: &dyn AbortSignal,

@@ -380,12 +380,7 @@ fn resolve_level2_resistor_electrical_subset(
         && let Some(expr) = value_expr
     {
         resistance = Some(eval_ctx.evaluate(expr).map_err(|error| {
-            map_model_expression_error(error, |e| {
-                format!(
-                    "Resistor '{}' value expression could not be resolved: {}",
-                    element_name, e
-                )
-            })
+            map_model_expression_error(error, |error| part_without_a_value(element_name, &error))
         })?);
     }
 
@@ -888,11 +883,8 @@ fn resolve_resistor_parameters(
                 && let Some(expr) = value_expr
             {
                 resistance = Some(eval_ctx()?.evaluate(expr).map_err(|error| {
-                    map_model_expression_error(error, |e| {
-                        format!(
-                            "Resistor '{}' value expression could not be resolved: {}",
-                            element_name, e
-                        )
+                    map_model_expression_error(error, |error| {
+                        part_without_a_value(element_name, &error)
                     })
                 })?);
             }
