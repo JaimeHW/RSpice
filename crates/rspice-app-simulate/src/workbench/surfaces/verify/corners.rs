@@ -491,8 +491,10 @@ pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
             None => Cell::text(status_word(cell.status)).sort_by(SortKey::Missing),
         };
         let found = cell.failure.clone().or_else(|| reading_words(row, cell));
-        return shown
-            .hint(found.map_or_else(|| waiver.clone(), |found| format!("{found}. {waiver}")));
+        return shown.hint(found.map_or_else(
+            || waiver.clone(),
+            |found| format!("{}. {waiver}", found.trim_end_matches('.')),
+        ));
     }
     match (cell.status, cell.value) {
         (CellStatus::Pass, Some(value)) => margin(number(value)),

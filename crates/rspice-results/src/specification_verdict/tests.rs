@@ -192,6 +192,11 @@ fn native_scalar_units_convert_periodic_limits_without_changing_history() {
         evaluate_specifications(&[spec("V")], &[analysis.clone()], &[])[0].status(),
         SpecificationVerdictStatus::MeasurementFailure
     );
+    let mismatched = candidates_for(&spec("V"), [&analysis], &[]).remove(0);
+    assert_eq!(
+        (mismatched.value, mismatched.failure.as_deref()),
+        (None, Some("The measurement is in s; the limit is in V."))
+    );
     // An authored measurement still owns its name even when a native
     // payload provides a scalar with the same name.
     let mut authored = rspice_core::MeasureResult::success("pss_period", 0.003);

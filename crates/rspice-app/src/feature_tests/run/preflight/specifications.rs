@@ -84,6 +84,52 @@ fn a_specification_no_enabled_analysis_measures_blocks_on_its_row() {
     );
 }
 
+/// A limit in a unit its output does not read in is said before the run and
+/// opens its row; one in a multiple of the output's unit is nothing to say.
+#[test]
+fn a_limit_in_another_unit_than_its_outputs_is_advised_on_its_row() {
+    use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility, SpecificationComparison};
+
+    let mut state = session_of(runnable_state());
+    let plan_id = state.model.sim_setup.analysis_plan.as_ref().unwrap().id();
+    let output = SavedOutput::new(
+        "vmax",
+        "max(V(out))",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .unwrap();
+    let mut limit = definition("vmax", "");
+    limit.define_measurement = false;
+    limit.output = Some(output.id);
+    limit.comparison = SpecificationComparison::Maximum { limit: 5.0 };
+    let content = &mut state.model.workspace.content;
+    content.add_saved_output(plan_id, output).unwrap();
+    let mut said = |state: &mut AppState, unit: &str| {
+        limit.unit = unit.to_owned();
+        state
+            .model
+            .workspace
+            .content
+            .replace_active_specification_definitions(plan_id, vec![limit.clone()]);
+        collect_report(state)
+            .advisories
+            .into_iter()
+            .filter(|advisory| advisory.about.0 == "specification-unit")
+            .map(|advisory| (advisory.message, advisory.remediation))
+            .collect::<Vec<_>>()
+    };
+    assert!(said(&mut state, "mV").is_empty());
+    assert_eq!(
+        said(&mut state, "A"),
+        [(
+            "The run cannot judge vmax. The measurement is in V; the limit is in A.".to_owned(),
+            Some(PreflightRemediation::Specification {
+                measurement: Some("vmax".to_owned())
+            })
+        )]
+    );
+}
+
 /// A specification read from an analysis the run set leaves disabled runs,
 /// is said, and opens its row.
 #[test]

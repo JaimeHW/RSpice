@@ -12,8 +12,8 @@ use crate::provenance::AnalysisResultPvtPoint;
 use crate::run::UnrunSolve;
 use crate::specification::PreparedSpecification;
 use crate::specification::{
-    MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy, SpecPointScope,
-    SpecificationPolicy, SpecificationRole,
+    MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy, SpecEntry,
+    SpecPointScope, SpecificationPolicy, SpecificationRole,
 };
 use crate::verification::points::RunPoints;
 use crate::waveform::RetainedWaveform;
@@ -658,6 +658,31 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
     candidates
 }
 
+/// Why a value measured in `measured` cannot be held against what `asked`
+/// states in its own unit: `The measurement is in A; the limit is in V.`
+/// `None` where the one converts to the other, or `asked` states no unit.
+#[must_use]
+pub fn unit_mismatch(
+    measured: &rspice_core::analysis::MeasurementUnit,
+    asked: &SpecEntry,
+) -> Option<String> {
+    let unit = asked.unit.trim();
+    if unit.is_empty() || measured.convert_value(1.0, unit).is_ok() {
+        return None;
+    }
+    let of_measurement = match measured.symbol() {
+        Some("1") => "The measurement has no unit".to_owned(),
+        Some(symbol) => format!("The measurement is in {symbol}"),
+        None => "The unit of the measurement is not known".to_owned(),
+    };
+    let asks = if asked.min.is_some() || asked.max.is_some() {
+        "limit"
+    } else {
+        "specification"
+    };
+    Some(format!("{of_measurement}; the {asks} is in {unit}."))
+}
+
 /// The trial a point drew, as a family member names it.
 fn trial_of(point: Option<&AnalysisResultPvtPoint>) -> Option<FamilyMemberId> {
     point
@@ -687,20 +712,21 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
                 failure: Option<String>,
                 open: Option<String>,
                 member: Option<FamilyMemberId>| {
-        let value = if !spec.unit.trim().is_empty() {
-            value.and_then(|value| {
-                unit.map_or(Ok(value), |unit| unit.convert_value(value, &spec.unit))
-                    .ok()
-            })
-        } else {
-            value
+        let mismatch = value
+            .and(unit)
+            .and_then(|measured| unit_mismatch(measured, spec));
+        let value = match unit {
+            Some(unit) if !spec.unit.trim().is_empty() => {
+                value.and_then(|value| unit.convert_value(value, &spec.unit).ok())
+            }
+            _ => value,
         };
         let value = value.filter(|value| value.is_finite());
         let measurement_passed = analysis.success && value.is_some() && measured;
         let signed_margin = value.and_then(|value| specification.signed_margin(value));
         // A limit broken in the part of the run that was solved is broken.
         let broken = measurement_passed && signed_margin.is_some_and(|margin| margin < 0.0);
-        if let Some(open) = open.filter(|_| analysis.success && !broken) {
+        if let Some(open) = open.filter(|_| analysis.success && !broken && mismatch.is_none()) {
             return Candidate {
                 value: None,
                 reading: Reading::Undecided,
@@ -720,7 +746,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
             } else {
                 Reading::Failed
             },
-            failure: failure.filter(|_| !measurement_passed),
+            failure: failure.or(mismatch).filter(|_| !measurement_passed),
             signed_margin,
             source_instance_id,
             is_monte_carlo,

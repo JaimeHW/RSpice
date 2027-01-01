@@ -1618,18 +1618,6 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
         .collect()
 }
 
-/// What the active plan's specifications ask of the run set that it does not
-/// hold, each opening Verify's Specifications view on the row it is about.
-///
-/// A specification whose authored measurement no enabled analysis takes, or
-/// whose output no enabled analysis gives a value ("bw needs an AC
-/// analysis"), is a blocker: preparation would stop the run with the same
-/// sentence, after
-/// building everything before it, and a finding whose remedy is the run set
-/// or the specification belongs where the specification is. One that reads a
-/// measurement from an analysis the run set leaves disabled, and a Monte
-/// Carlo yield gate with no Monte Carlo analysis to judge, are advisories:
-/// the run is sound, and the sheet will say what it could not judge.
 /// Why the plan's output `output` has a value in none of the analyses that
 /// will run: the plan no longer holds it, or no enabled analysis it applies
 /// to holds the axis its expression measures.
@@ -1660,6 +1648,19 @@ fn unread_output(
     )
 }
 
+/// What the active plan's specifications ask of the run set that it does not
+/// hold, each opening Verify's Specifications view on the row it is about.
+///
+/// A specification whose authored measurement no enabled analysis takes, or
+/// whose output no enabled analysis gives a value ("bw needs an AC
+/// analysis"), is a blocker: preparation would stop the run with the same
+/// sentence, after building everything before it, and a finding whose remedy
+/// is the run set or the specification belongs where the specification is.
+/// One that reads a measurement from an analysis the run set leaves
+/// disabled, one whose limit is in a unit its output does not read in, and a
+/// Monte Carlo yield gate with no Monte Carlo analysis to judge, are
+/// advisories: the run is sound, and the sheet will say what it could not
+/// judge.
 fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightAdvisory>) {
     use crate::state::MonteCarloSpecificationGate;
     use rspice_simulation::netlist_preparation::measurements::append_to_generated_source;
@@ -1693,6 +1694,12 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                         "An enabled analysis that gives each limited output a value".to_owned(),
                     ),
                     remediation: row(),
+                });
+            } else if let Some(why) = unit_unlike_its_outputs(payload, output, definition) {
+                advisories.push(PreflightAdvisory {
+                    message: format!("The run cannot judge {}. {why}", definition.measurement),
+                    remediation: Some(row()),
+                    about: ("specification-unit", definition.measurement.clone()),
                 });
             }
         } else if definition.define_measurement {
@@ -1750,6 +1757,22 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
         });
     }
     (blockers, advisories)
+}
+
+/// Why `definition` cannot be judged by the plan's output `output`, where the
+/// unit its expression reads in is known without a run.
+fn unit_unlike_its_outputs(
+    payload: &crate::state::SimulationPlanPayload,
+    output: crate::product::SavedOutputId,
+    definition: &crate::state::SpecificationDefinition,
+) -> Option<String> {
+    let output = payload
+        .saved_outputs
+        .iter()
+        .find(|saved| saved.id == output)?;
+    let unit = Some(output.value_unit()).filter(|unit| !unit.is_empty())?;
+    let measured = rspice_core::analysis::MeasurementUnit::known(&unit).ok()?;
+    rspice_results::specification_verdict::unit_mismatch(&measured, &definition.projected_entry())
 }
 
 fn preparation_check_label(stage: crate::simulation::execution::PreparationStage) -> &'static str {
