@@ -29,6 +29,25 @@ fn is_kept_segment_name(name: &str) -> bool {
     })
 }
 
+/// The kept segments of the project file `project`, by name: the files that hold what its runs
+/// measured, and nothing else that may lie in its results folder.
+pub fn kept_segments(project: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let entries = match std::fs::read_dir(super::segment_folder(project)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut segments: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            (is_kept_segment_name(&name) && entry.path().is_file()).then(|| (name, entry.path()))
+        })
+        .collect();
+    segments.sort();
+    Ok(segments)
+}
+
 /// Copy `from` into `to` a block at a time, telling `progress` the bytes done so far of
 /// `total` after each block. `Ok(false)` when `progress` answered `false`.
 fn copy_blocks(
@@ -70,20 +89,8 @@ pub fn pack_project(
     let stem = name
         .strip_suffix(&format!(".{PROJECT_EXTENSION}"))
         .ok_or_else(|| format!("{} is not a project file", project.display()))?;
-    let folder = super::segment_folder(project);
-    let mut segments: Vec<(String, PathBuf)> = match std::fs::read_dir(&folder) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                (is_kept_segment_name(&name) && entry.path().is_file())
-                    .then(|| (name, entry.path()))
-            })
-            .collect(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(format!("{}: {error}", folder.display())),
-    };
-    segments.sort();
+    let segments = kept_segments(project)
+        .map_err(|error| format!("{}: {error}", super::segment_folder(project).display()))?;
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
     let total = size(project) + segments.iter().map(|(_, path)| size(path)).sum::<u64>();
 

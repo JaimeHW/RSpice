@@ -411,6 +411,54 @@ async fn put_in_open(
     }
 }
 
+/// The segments that the project file `bytes` names and its store keeps, each with the name of its
+/// file in a results folder and its size. What this page still has to write there is written
+/// first. A store is read only while its project is open.
+pub async fn kept_segments(bytes: &[u8]) -> Result<Vec<(String, [u8; 32], u64)>, String> {
+    let Some((project, named)) =
+        super::named::segments_named_in(bytes).filter(|(_, named)| !named.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let is_open = || with(|client| client.store.as_ref() == Some(&project));
+    while is_open()
+        && with(|client| {
+            client.standing == Standing::Opening
+                || client.standing == Standing::Held
+                    && (client.writing || client.preloading || client.seeking > 0)
+        })
+    {
+        sleep(50).await;
+    }
+    if !is_open() {
+        return Err(
+            "This browser can read the results of a project only while the project is open."
+                .to_owned(),
+        );
+    }
+    let mut segments: Vec<(String, [u8; 32], u64)> = with(|client| {
+        (named.iter())
+            .filter_map(|digest| {
+                let name = format!("{}.rsr", SegmentDigest(*digest));
+                Some((name, *digest, *client.kept.get(digest)?))
+            })
+            .collect()
+    });
+    segments.sort();
+    Ok(segments)
+}
+
+/// `len` bytes of the kept segment `digest` from `offset` on, for a copy of its file.
+pub async fn read_kept(digest: [u8; 32], offset: u64, len: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(len as usize);
+    while (bytes.len() as u64) < len {
+        let from = offset + bytes.len() as u64;
+        let some = (len - bytes.len() as u64).min(BYTES_PER_READ);
+        bytes.extend(read_bytes(digest, from, some).await?.to_vec());
+    }
+    Ok(bytes)
+}
+
 /// Copy into the store this tab holds the segments `digests` that another project's store
 /// keeps, and say the bytes of each it keeps now: a copy of a project under a new identity reads
 /// the segments of the one it was copied from.
@@ -1414,6 +1462,13 @@ async fn fetch_pieces(digest: [u8; 32], first: u64, count: u64, size: u64) -> Re
     if len == 0 {
         return Ok(());
     }
+    let chunk = read_bytes(digest, offset, len).await?;
+    pieces().hold(digest, first, &chunk.to_vec());
+    Ok(())
+}
+
+/// Ask the worker for `len` bytes of the kept segment `digest` from `offset` on.
+async fn read_bytes(digest: [u8; 32], offset: u64, len: u64) -> Result<Uint8Array, String> {
     let (response, buffers) = call(
         &ResultsStoreRequest::Read {
             digest: SegmentDigest(digest).to_string(),
@@ -1436,8 +1491,7 @@ async fn fetch_pieces(digest: [u8; 32], first: u64, count: u64, size: u64) -> Re
             chunk.length()
         ));
     }
-    pieces().hold(digest, first, &chunk.to_vec());
-    Ok(())
+    Ok(chunk)
 }
 
 thread_local! {
