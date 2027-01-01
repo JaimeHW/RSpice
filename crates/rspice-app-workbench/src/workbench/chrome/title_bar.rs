@@ -740,6 +740,12 @@ pub fn paint_title_context(
                 dirty
                     .then(|| "You have unsaved changes. Save the project to keep them.".to_owned()),
             )
+            // Words the bar has no room for are still read by pointing at the name.
+            .chain(
+                note.as_ref()
+                    .filter(|_| words.is_none())
+                    .map(|note| note.words.clone()),
+            )
             .collect::<Vec<_>>();
         if !hover.is_empty() {
             status.clone().on_hover_text(hover.join("\n"));
