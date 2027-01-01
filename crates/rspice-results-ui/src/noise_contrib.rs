@@ -22,6 +22,8 @@ pub enum ContributorEvidence<'a> {
     /// The selected, qualified analysis retains a contributor summary.
     Retained {
         summary: &'a NoiseSummary,
+        /// The unit the noise density at the output is kept in.
+        output_density: Option<&'a str>,
         label: &'a str,
         /// Whose contributors they are.
         result: ResultIdentity,
@@ -54,16 +56,17 @@ pub enum Ranking<'a> {
 /// unit, and what the lines were read at when they are not the run's own.
 fn heads<'a>(
     summary: &NoiseSummary,
+    output_density: Option<&str>,
     ranking: Ranking<'a>,
 ) -> (&'a str, (&'static str, &'static str), Option<NoiseSpan>) {
-    let power = ("Power", summary.power_unit());
+    let power = ("Power", summary.power_unit(output_density));
     let Ranking::Read { asked, words, .. } = ranking else {
         return ("band-integrated", power, None);
     };
-    let density = if summary.is_timing() {
-        "s\u{b2}/Hz"
-    } else {
-        "V\u{b2}/Hz"
+    let density = match power.1 {
+        "s\u{b2}" => "s\u{b2}/Hz",
+        "A\u{b2}" => "A\u{b2}/Hz",
+        _ => "V\u{b2}/Hz",
     };
     let figure = asked.spot.map_or(power, |_| ("Density", density));
     (words, figure, Some(asked))
@@ -112,10 +115,13 @@ pub fn right_panel(
     locate: &dyn Fn(&str) -> Option<String>,
 ) -> ContributorResponse {
     let frequency = |hertz| crate::presentation::frequency_readout(quantity_policy, hertz, digits);
-    let (summary, result) = match evidence {
+    let (summary, output_density, result) = match evidence {
         ContributorEvidence::Retained {
-            summary, result, ..
-        } => (summary, result),
+            summary,
+            output_density,
+            result,
+            ..
+        } => (summary, output_density, result),
         _ => {
             section_header(ui, "Contributors", None);
             crate::presentation::panel_note(
@@ -231,7 +237,7 @@ pub fn right_panel(
         crate::presentation::panel_note(ui, note);
         return ContributorResponse::default();
     }
-    let (words, figure, read_at) = heads(summary, ranking);
+    let (words, figure, read_at) = heads(summary, output_density, ranking);
     section_header_words(ui, "Contributors", Some(words));
     contributor_table(
         ui,
@@ -249,16 +255,18 @@ pub fn right_panel(
 }
 
 /// The contributor table in its words, for a printed page: every source the
-/// run ranked, by `ranking`, the `pinned` ones first. `None` where it ranked
-/// none.
+/// run ranked, by `ranking`, the `pinned` ones first, each figure in the unit
+/// `output_density`, the output density's, gives it. `None` where the run
+/// ranked none.
 pub fn printed(
     summary: &NoiseSummary,
+    output_density: Option<&str>,
     ranking: Ranking<'_>,
     digits: usize,
     pinned: &[PinnedContributor],
 ) -> Option<(String, crate::printed::PrintedTable)> {
     let lines = lines(summary, ranking);
-    let (words, figure, _) = heads(summary, ranking);
+    let (words, figure, _) = heads(summary, output_density, ranking);
     (!lines.is_empty()).then(|| {
         let title = format!("Contributors \u{b7} {words}");
         (title, printed_contributors(&lines, figure, digits, pinned))

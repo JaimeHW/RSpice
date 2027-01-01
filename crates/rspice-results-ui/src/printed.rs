@@ -51,7 +51,8 @@ mod tests {
     use rspice_results::visualization_document::PinnedContributor;
 
     /// A page lists every source the run ranked, each at its own rank, with
-    /// the one the reader pinned first, as the sheet lists them.
+    /// the one the reader pinned first, as the sheet lists them, and a
+    /// current's powers are in A².
     #[test]
     fn a_printed_noise_page_lists_the_pinned_source_first() {
         let row = |device: &str, power, share_pct| NoiseContributorRow {
@@ -73,9 +74,16 @@ mod tests {
             device: "R2".to_owned(),
             mechanism: "thermal".to_owned(),
         }];
-        let (_, (heads, rows)) = crate::noise_contrib::printed(&summary, Ranking::Run, 4, &pinned)
-            .expect("sources are ranked");
+        let print = |density| {
+            let ranking = Ranking::Run;
+            crate::noise_contrib::printed(&summary, density, ranking, 4, &pinned)
+                .expect("sources are ranked")
+                .1
+        };
+        let (heads, rows) = print(Some("V\u{b2}/Hz"));
         assert_eq!(heads[1], "Device");
+        assert_eq!(heads[3], "Power (V\u{b2})");
+        assert_eq!(print(Some("A\u{b2}/Hz")).0[3], "Power (A\u{b2})");
         let named = rows.iter().map(|row| (row[0].as_str(), row[1].as_str()));
         assert_eq!(named.collect::<Vec<_>>(), [("2", "R2"), ("1", "R1")]);
     }

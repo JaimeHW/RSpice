@@ -38,6 +38,19 @@ pub fn retained_noise_reference(name: &str) -> Option<RetainedNoiseReference> {
     }
 }
 
+/// The unit the noise density at the run's output is kept in, `None` where
+/// the run kept no such density or the density names none.
+pub fn output_density_unit<W: AsRef<RetainedWaveform>>(waveforms: &[W]) -> Option<&str> {
+    waveforms
+        .iter()
+        .map(|waveform| -> &RetainedWaveform { waveform.as_ref() })
+        .find(|waveform| {
+            retained_noise_reference(&waveform.name) == Some(RetainedNoiseReference::Output)
+        })?
+        .unit
+        .as_deref()
+}
+
 pub fn retained_noise_contributor(name: &str) -> bool {
     let name = name.trim().to_ascii_lowercase();
     name.starts_with("noise(") && name.ends_with(')')

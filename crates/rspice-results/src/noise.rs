@@ -105,7 +105,8 @@ pub struct NoiseContributorRow {
     pub device: String,
     /// Noise mechanism label ("thermal", "flicker", "shot", "burst").
     pub mechanism: String,
-    /// Output-referred noise power integrated over the band (V²).
+    /// Output-referred noise power integrated over the band, in the
+    /// summary's [`NoiseSummary::power_unit`].
     pub power: f64,
     /// Share of the total integrated output noise (percent).
     pub share_pct: f64,
@@ -118,8 +119,28 @@ impl NoiseSummary {
             .and_then(|conversion| conversion.sampling.as_ref())
             .is_some_and(|sampling| sampling.request.is_timing())
     }
-    pub fn power_unit(&self) -> &'static str {
-        if self.is_timing() { "s²" } else { "V²" }
+
+    /// The unit of the noise powers: what the output's noise density sums to
+    /// over frequency, `output_density` being the unit that density is kept
+    /// in. A density that names no unit is a voltage's.
+    pub fn power_unit(&self, output_density: Option<&str>) -> &'static str {
+        match output_density {
+            _ if self.is_timing() => "s²",
+            Some("A²/Hz" | "A^2/Hz") => "A²",
+            _ => "V²",
+        }
+    }
+
+    /// The units of the rms noise at the output and at the input. A source
+    /// quantity the run did not record is taken as a voltage.
+    pub fn rms_units(&self, output_density: Option<&str>) -> (&'static str, &'static str) {
+        use rspice_core::analysis::noise::NoiseInputQuantity;
+        let output = self.power_unit(output_density).trim_end_matches('²');
+        let input = match self.input_quantity {
+            Some(NoiseInputQuantity::Current) => "A",
+            Some(NoiseInputQuantity::Voltage) | None => "V",
+        };
+        (output, input)
     }
 }
 
@@ -154,6 +175,23 @@ impl NoiseSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A noise power is in the square of what the output is, and its rms in
+    /// that: a current's in A² and A, a voltage's in V² and V.
+    #[test]
+    fn a_noise_power_is_in_the_square_of_the_outputs_unit() {
+        let summary = NoiseSummary::default();
+        assert_eq!(summary.power_unit(Some("A²/Hz")), "A²");
+        assert_eq!(summary.power_unit(Some("A^2/Hz")), "A²");
+        assert_eq!(summary.power_unit(Some("V²/Hz")), "V²");
+        assert_eq!(summary.power_unit(None), "V²");
+        assert_eq!(summary.rms_units(Some("A²/Hz")), ("A", "V"));
+        let referred = NoiseSummary {
+            input_quantity: Some(rspice_core::analysis::noise::NoiseInputQuantity::Current),
+            ..NoiseSummary::default()
+        };
+        assert_eq!(referred.rms_units(Some("V²/Hz")), ("V", "A"));
+    }
 
     #[test]
     fn periodic_noise_conversion_rejects_invalid_channels_and_frequency_overflow() {

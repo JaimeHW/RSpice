@@ -7,6 +7,7 @@ use crate::state::SimulationState;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use crate::workbench::documents::result_document::{ResultViewer, ResultsParts, ResultsReads};
 use egui::Ui;
+use rspice_results::noise_spectrum::output_density_unit;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results_ui::bode::inspector::NoiseSpan;
 use rspice_results_ui::noise_contrib as view;
@@ -30,6 +31,7 @@ fn selected_evidence(
     match &analysis.noise_summary {
         Some(summary) => view::ContributorEvidence::Retained {
             summary,
+            output_density: output_density_unit(&analysis.waveforms),
             label: &analysis.label,
             result: ResultIdentity::new(
                 AnalysisPresentationKey::new(run.dataset_id, analysis),
@@ -130,11 +132,17 @@ pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
     });
     let words = read_words(state, asked);
     let ranking = ranking(asked, &words, &progress);
-    let summary = analysis
-        .and_then(|analysis| analysis.noise_summary.as_ref())
-        .filter(|_| !matches!(progress, Progress::Refused(_)));
-    let ranked = summary
-        .and_then(|summary| view::printed(summary, ranking, digits, &settings(state).pinned));
+    let ranked = analysis
+        .filter(|_| !matches!(progress, Progress::Refused(_)))
+        .and_then(|analysis| {
+            view::printed(
+                analysis.noise_summary.as_ref()?,
+                output_density_unit(&analysis.waveforms),
+                ranking,
+                digits,
+                &settings(state).pinned,
+            )
+        });
     SheetPrint::tables(
         analysis.map(|analysis| analysis.id),
         spectrum.into_iter().chain(ranked),

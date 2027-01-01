@@ -171,20 +171,27 @@ pub fn retained_result_artifacts(
         );
     }
     if let Some(noise) = &analysis.noise_summary {
+        let density = rspice_results::noise_spectrum::output_density_unit(&analysis.waveforms);
+        let (output, input) = noise.rms_units(density);
         if !noise.rows.is_empty() {
             push(
                 "noise/contributions",
                 "Noise contributors".to_owned(),
                 ResultArtifactKind::Contribution,
                 noise.rows.len(),
-                "V^2",
+                noise.power_unit(density),
                 None,
                 ResultViewer::NoiseContrib,
             );
         }
-        for (canonical, name, value) in [
-            ("noise/output-rms", "Output noise RMS", noise.total_rms),
-            ("noise/input-rms", "Input noise RMS", noise.input_rms),
+        for (canonical, name, value, unit) in [
+            (
+                "noise/output-rms",
+                "Output noise RMS",
+                noise.total_rms,
+                output,
+            ),
+            ("noise/input-rms", "Input noise RMS", noise.input_rms, input),
         ] {
             if let Some(value) = value {
                 push(
@@ -192,8 +199,8 @@ pub fn retained_result_artifacts(
                     name.to_owned(),
                     ResultArtifactKind::Scalar,
                     1,
-                    "V",
-                    Some(crate::ui::plot::fmt_column_reading(value, "V", 4)),
+                    unit,
+                    Some(crate::ui::plot::fmt_column_reading(value, unit, 4)),
                     ResultViewer::NoiseContrib,
                 );
             }

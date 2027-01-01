@@ -4,8 +4,8 @@
 //! Vector shape checks here prevent indexing malformed storage during encoding.
 
 use rspice_results::{
-    analysis_result::AnalysisResult, operating_point::OperatingPointValue,
-    waveform::RetainedWaveform,
+    analysis_result::AnalysisResult, noise_spectrum::output_density_unit,
+    operating_point::OperatingPointValue, waveform::RetainedWaveform,
 };
 use rspice_vocabulary::product::DatasetId;
 
@@ -90,7 +90,7 @@ pub fn encode_signal_tsv(
 }
 
 /// Encode the selected artifact; the host supplies its resolved analysis and name.
-pub fn encode_artifact_text<W>(
+pub fn encode_artifact_text<W: AsRef<RetainedWaveform>>(
     dataset: DatasetId,
     analysis: &AnalysisResult<W>,
     canonical_name: &str,
@@ -147,7 +147,13 @@ pub fn encode_artifact_text<W>(
             let noise = analysis.noise_summary.as_ref().ok_or_else(|| {
                 "The selected noise contribution table is unavailable.".to_owned()
             })?;
-            exact.push_str("device\tmechanism\tpower_v2\tshare_percent\n");
+            let power = match noise.power_unit(output_density_unit(&analysis.waveforms)) {
+                "A²" => "power_a2",
+                "s²" => "power_s2",
+                _ => "power_v2",
+            };
+            writeln!(exact, "device\tmechanism\t{power}\tshare_percent")
+                .expect("writing to a String cannot fail");
             for row in &noise.rows {
                 writeln!(
                     exact,
@@ -162,13 +168,15 @@ pub fn encode_artifact_text<W>(
                 .noise_summary
                 .as_ref()
                 .ok_or_else(|| "The selected noise scalar is unavailable.".to_owned())?;
-            let value = if canonical_name == "noise/output-rms" {
-                noise.total_rms
+            let (output, input) = noise.rms_units(output_density_unit(&analysis.waveforms));
+            let (value, unit) = if canonical_name == "noise/output-rms" {
+                (noise.total_rms, output)
             } else {
-                noise.input_rms
-            }
-            .ok_or_else(|| "The selected noise scalar was not retained.".to_owned())?;
-            writeln!(exact, "value\tunit\n{value:.17e}\tV")
+                (noise.input_rms, input)
+            };
+            let value =
+                value.ok_or_else(|| "The selected noise scalar was not retained.".to_owned())?;
+            writeln!(exact, "value\tunit\n{value:.17e}\t{unit}")
                 .expect("writing to a String cannot fail");
         }
         canonical if canonical.starts_with("payload/") => {

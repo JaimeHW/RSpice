@@ -5,6 +5,7 @@ use rspice_publication::format::{Cell, Content, Row, Rows, Table, TableColumn};
 use rspice_results::ac_mismatch::AcMismatchEvidence;
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::dc_mismatch::DcMismatchEvidence;
+use rspice_results::noise_spectrum::output_density_unit;
 use rspice_results::number_format::fmt_si_significant;
 use rspice_results::sensitivity::SensitivityStudyEvidence;
 use rspice_results_ui::sensitivity::ac_mismatch::band_label;
@@ -194,7 +195,10 @@ pub(super) fn noise(
         words("Noise"),
         TableColumn {
             optional: true,
-            ..numbers("Power", summary.power_unit())
+            ..numbers(
+                "Power",
+                summary.power_unit(output_density_unit(&analysis.waveforms)),
+            )
         },
         TableColumn {
             bars: true,
