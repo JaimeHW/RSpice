@@ -374,7 +374,8 @@ fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -
                 .filter(|worst| worst.value.is_none())
                 .and_then(|worst| worst_elsewhere(sheet, worst));
             Some(Wrong::NotMeasured(match at {
-                Some(at) => format!("{why} (at {at})"),
+                // First, where a cell too narrow for the reason keeps it.
+                Some(at) => format!("At {at}: {why}"),
                 None => why,
             }))
         }

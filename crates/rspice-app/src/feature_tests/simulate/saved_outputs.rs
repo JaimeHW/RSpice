@@ -883,14 +883,16 @@ fn a_limit_on_an_output_passes_and_fails_as_the_limit_moves() {
 /// A point whose output has no value fails the limit on it, and Verify says
 /// why. With a 50 Ω load the amplifier's loop gain is 0.5 at every
 /// frequency, so its phase margin is undefined there: that point fails, with
-/// the measure's own reason, while the 1 kΩ point's 95.74° holds.
+/// the measure's own reason, while the 1 kΩ point's 95.74° holds. Outputs
+/// opens the reason with the point it is of, as the value beside it is the
+/// other point's.
 #[test]
 fn a_point_with_no_value_fails_its_limit_and_says_why() {
     use rspice_results::verification::{CellStatus, RowStatus};
 
     let mut engineer = Engineer::new_project("no crossing");
     let e = &mut engineer;
-    one_pole_amplifier(e, &["50", "1000"]);
+    one_pole_amplifier(e, &["1000", "50"]);
     add_expression(e, "pm", "phaseMargin(V(out)/V(in))", true);
     limit_output(e, "pm", "85");
 
@@ -952,6 +954,16 @@ fn a_point_with_no_value_fails_its_limit_and_says_why() {
         failed[0].failure.as_deref(),
         Some(why),
         "and its cell says so"
+    );
+
+    e.setup_page("Outputs");
+    let controls = e.step(Vec::new());
+    assert!(
+        controls.iter().any(|control| control.role == Role::Row
+            && control
+                .label
+                .contains("At rl = 50: phaseMargin finds no frequency")),
+        "the status opens with the point: {controls:?}"
     );
 }
 
