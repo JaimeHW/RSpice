@@ -29,9 +29,14 @@ pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
 
 /// Ask the reader where to save the project, opening on `default_name`. A
 /// test that gets here saved a project that has no file: it saves it to a
-/// folder of its own first (`save_project_to_path` into `unique_temp_dir`).
+/// folder of its own first (`save_project_to_path` into `unique_temp_dir`), or
+/// answers with the file exchange's `script_next_choice`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, ProjectIoError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(chosen) = crate::io::file_exchange::scripted_project_file() {
+        return chosen.ok_or(ProjectIoError::Cancelled);
+    }
     let extensions = &["rspiceproj"];
     crate::io::native_window::FileDialog::new()
         .add_filter(PROJECT_FILTER.0, extensions)

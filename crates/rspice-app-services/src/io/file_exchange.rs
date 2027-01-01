@@ -487,6 +487,18 @@ fn chosen_sources_or_any(kind: FileKind) -> Vec<std::path::PathBuf> {
     next_scripted_choices(kind)
 }
 
+/// Where a test saves a project, when it scripted an answer: nothing inside
+/// for a cancellation.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub(super) fn scripted_project_file() -> Option<Option<std::path::PathBuf>> {
+    let choice = SCRIPTED_CHOICES.with_borrow_mut(std::collections::VecDeque::pop_front)?;
+    Some(match choice {
+        ScriptedChoice::Chose(path) => Some(path),
+        ScriptedChoice::ChoseSeveral(paths) => paths.into_iter().next(),
+        ScriptedChoice::Cancelled => None,
+    })
+}
+
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 fn chosen_destination(kind: FileKind, _file_name: &str) -> Option<std::path::PathBuf> {
     agreed_destination(next_scripted_choice(kind)?, kind.extensions, |_| false)

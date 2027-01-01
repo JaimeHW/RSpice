@@ -9,13 +9,18 @@ use rspice_app_cloud::services::saves::test_cloud::{ProjectFileRole, TestCloud};
 use rspice_app_cloud::workbench::saves::{
     Ask, EachSave, Here, InCloud, Known, NotSent, Question, Saves, Sending,
 };
+use rspice_app_services::io::file_exchange::{
+    ScriptedChoice, script_next_choice, scripted_choices_remaining,
+};
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{self, canonical_native_path};
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{ComponentType, Point};
 use rspice_app_state::workbench::examples::EXAMPLES;
 use rspice_app_workbench::workbench::framework::requests::ProjectFileAction;
 use rspice_project::cloud::CloudBinding;
 use uuid::Uuid;
 
+use super::saved_projects::run;
 use crate::feature_tests::replay::Replay;
 use crate::workbench::RSpiceApp;
 use crate::workbench::session::project_transactions::create_example_project;
@@ -268,6 +273,74 @@ fn a_project_goes_to_the_cloud_with_each_save() {
     computer.save();
     computer.frames(5);
     assert_eq!(computer.versions(), [1, 2]);
+}
+
+/// A project that has no file yet is asked where to save it first. It goes to
+/// the cloud once it has one, and stays as it was when the person cancels.
+#[test]
+fn a_project_without_a_file_gets_one_first() {
+    let mut computer = Computer::new();
+    let state = &mut computer.app().state;
+    create_example_project(state, EXAMPLES[1]).expect("the example opens");
+    assert_eq!(canonical_native_path(&state.platform), None);
+    let save = || Ask::SaveToCloud {
+        name: "Divider".to_owned(),
+        each_save: EachSave::WithResults,
+    };
+    script_next_choice(ScriptedChoice::Cancelled);
+    computer.ask(save());
+    computer.until("the dialog was answered", |_| {
+        scripted_choices_remaining() == 0
+    });
+    computer.frames(5);
+    assert_eq!(computer.cloud_of_file(), None);
+    assert_eq!(computer.cloud.used(), 0);
+
+    let file = computer.root.join("project").join("new.rspiceproj");
+    script_next_choice(ScriptedChoice::Chose(file.clone()));
+    computer.ask(save());
+    computer.until("it is in the cloud", |computer| {
+        computer.cloud_of_file().is_some() && computer.is_done(1)
+    });
+    assert_eq!(computer.version(1), std::fs::read(file).unwrap());
+}
+
+/// A run writes its results into the project's file by itself. They go to the
+/// cloud with the next Save, also when nothing else is there to save.
+#[test]
+fn a_save_sends_the_results_that_kept_themselves() {
+    let mut computer = Computer::with_project_in_cloud(EachSave::WithResults);
+    run(&mut computer.replay);
+    computer.save();
+    computer.until("the run is there", |computer| computer.is_done(2));
+    let results = |computer: &Computer, number| {
+        (computer.cloud.files(computer.id(), number).iter())
+            .filter(|(role, ..)| *role == ProjectFileRole::Results)
+            .count()
+    };
+    assert_eq!(results(&computer, 1), 0);
+    assert!(results(&computer, 2) > 0);
+
+    (computer.app()).execute_command_key(SimulateCommand::Run.key());
+    computer.until("it ran again", |computer| {
+        let state = &computer.replay.app.state;
+        let simulation = &state.model.simulation;
+        simulation.retained.runs.len() == 2
+            && !simulation.execution.has_active_execution()
+            && !project_lifecycle::has_unsaved_changes_fresh(state)
+    });
+    computer.frames(5);
+    assert_eq!(computer.versions(), [1, 2], "nobody saved");
+    computer.save();
+    computer.until("the second run is there", |computer| computer.is_done(3));
+    assert_eq!(computer.version(3), computer.saved());
+
+    // Everything is there, and no version is made of it.
+    computer.save();
+    computer.until("it is compared", |computer| {
+        matches!(computer.in_cloud().sending, Sending::Done { .. })
+    });
+    assert_eq!(computer.versions(), [1, 2, 3]);
 }
 
 /// A Save that does not happen leaves nothing in the cloud, and nothing of it

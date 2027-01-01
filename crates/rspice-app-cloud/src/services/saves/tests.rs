@@ -139,6 +139,7 @@ impl Desk {
             with_results: true,
             saved_at: record.unsent.unwrap_or_default(),
             design: None,
+            only_if_new: false,
         }
     }
 

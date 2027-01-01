@@ -402,28 +402,42 @@ fn take_saves(cx: &mut Cx<'_, CloudFeature>) {
         };
         let records = cx.own.saves.records.clone();
         let known = records.read(&source.file, cloud.id, cloud.account);
-        let nothing_new = !saved.is_new;
-        if nothing_new && known.as_ref().is_some_and(|known| known.unsent.is_none()) {
-            continue;
-        }
+        let is_new = saved.is_new || (known.as_ref()).is_none_or(|known| known.unsent.is_some());
         let mut record = known.unwrap_or_else(|| {
             let name = cx.model.workspace.content.project.name().to_owned();
             Record::of_unknown_version(cloud.id, cloud.account, source.file.clone(), name)
         });
-        if saved.is_new || record.unsent.is_none() {
-            record.unsent = Some(now());
+        if is_new {
+            if saved.is_new || record.unsent.is_none() {
+                record.unsent = Some(now());
+            }
+            let unsent = record.unsent.clone();
+            keep(&records, &record, |kept| kept.unsent = unsent);
+        } else if record.each_save != EachSave::WithResults {
+            continue;
         }
-        let unsent = record.unsent.clone();
-        keep(&records, &record, |kept| kept.unsent = unsent);
         let to_cloud = &mut cx.own.saves.to_cloud;
         to_cloud.stop(cloud);
         let over = to_cloud.front_of(cloud).and_then(|front| {
-            front.last = super::Sending::Quiet;
+            if is_new {
+                front.last = super::Sending::Quiet;
+            }
             front.over
         });
         if who == Who::Owner && (record.each_save.sends() || record.version.is_none()) {
             let with_results = with_results(record.each_save);
-            send(cx, source, &record, over, with_results, saved.design);
+            // A finished run writes its results into the file by itself. So
+            // the cloud may not have them when there was nothing to save.
+            let only_if_new = !is_new;
+            send(
+                cx,
+                source,
+                &record,
+                over,
+                with_results,
+                saved.design,
+                only_if_new,
+            );
         }
     }
 }
@@ -452,6 +466,7 @@ fn send(
     over: Option<u32>,
     with_results: bool,
     design: Option<ContentDigest>,
+    only_if_new: bool,
 ) {
     let Some(server) = cx.own.account.server() else {
         return;
@@ -469,6 +484,7 @@ fn send(
         with_results,
         saved_at: record.unsent.clone().unwrap_or_else(now),
         design,
+        only_if_new,
     };
     saves.to_cloud.stop(cloud_of(&order));
     let way = Way::start(server, saves.records.clone(), order);
@@ -507,7 +523,7 @@ fn send_after(cx: &mut Cx<'_, CloudFeature>, with_results: bool, over: Option<u3
     };
     front.check = None;
     let record = front.record.clone();
-    send(cx, source, &record, over, with_results, design);
+    send(cx, source, &record, over, with_results, design, false);
     true
 }
 
@@ -596,7 +612,7 @@ fn settle_ways(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     for way in ended {
         let order = way.sending.order();
         match way.sending.stage() {
-            Stage::UnderWay { .. } | Stage::Stopped => {}
+            Stage::UnderWay { .. } | Stage::Stopped | Stage::NothingNew => {}
             Stage::Sent(version) => sent(cx, order, &version),
             Stage::NotSent(why) => not_sent(cx, order, way.sending.size(), why),
         }

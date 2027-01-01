@@ -48,6 +48,8 @@ pub struct Order {
     pub saved_at: String,
     /// What the project file holds apart from its results.
     pub design: Option<ContentDigest>,
+    /// Whether nothing is sent when the cloud has the files as they are.
+    pub only_if_new: bool,
 }
 
 /// Where a sending is.
@@ -61,6 +63,8 @@ pub enum Stage {
         waiting: bool,
     },
     Sent(ProjectVersion),
+    /// The cloud had everything already.
+    NothingNew,
     NotSent(Why),
     /// Somebody stopped it. The Save is not in the cloud.
     Stopped,
@@ -100,6 +104,7 @@ impl From<Failure> for Why {
 enum Ended {
     File(Trouble),
     Why(Why),
+    NothingNew,
     /// The cloud is not what it was when this Save was asked for: it follows
     /// this version now.
     Again(Option<u32>),
@@ -214,6 +219,7 @@ impl Shared {
             match self.attempt(after).await {
                 Ok(version) => return Stage::Sent(version),
                 Err(Ended::Why(why)) => return Stage::NotSent(why),
+                Err(Ended::NothingNew) => return Stage::NothingNew,
                 Err(Ended::Again(now)) => after = now,
                 Err(Ended::File(Trouble::Unreadable(why))) => {
                     return Stage::NotSent(Why::Failed(why));
@@ -248,6 +254,14 @@ impl Shared {
         let order = &self.order;
         let look = order.source.look(&version, order.with_results).await;
         let contents = look.map_err(|why| Ended::File(Trouble::Unreadable(why)))?;
+        if order.only_if_new {
+            if (contents.is(&version, &known).await).map_err(Ended::File)? {
+                return Err(Ended::NothingNew);
+            }
+            self.change(|record| {
+                record.unsent.get_or_insert_with(|| order.saved_at.clone());
+            });
+        }
         let ready = contents.read(&known).await.map_err(Ended::File)?;
         let files = ready.list();
         self.state().size = ready.size();

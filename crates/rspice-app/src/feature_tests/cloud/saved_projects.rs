@@ -187,7 +187,7 @@ fn settle_results(replay: &mut Replay) {
 
 /// Run the project with another resistor, so that no other run has the same
 /// results.
-fn run(replay: &mut Replay) {
+pub(super) fn run(replay: &mut Replay) {
     static OHMS: AtomicU32 = AtomicU32::new(10_001);
     let ohms = OHMS.fetch_add(1, Ordering::Relaxed).to_string();
     let state = &mut replay.app.state;
