@@ -64,7 +64,7 @@ mod analysis_commands;
 mod analysis_plan;
 mod analysis_spec_build;
 mod completion;
-use analysis_spec_build::analysis_inputs;
+use analysis_spec_build::{analysis_inputs, analysis_inputs_under};
 mod deck_preparation;
 mod disk_pause;
 pub use deck_preparation::{

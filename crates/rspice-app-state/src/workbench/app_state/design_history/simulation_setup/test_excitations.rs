@@ -38,14 +38,16 @@ impl Model {
     ///
     /// Every omitted waveform field resolves against a stop time, so a
     /// preview has to name one. The open test's first enabled transient is
-    /// that one; a test without a transient yet gets the setup's own
+    /// that one, at the numbers its fields give; a test without a transient
+    /// yet gets the setup's own
     /// defaults, which is what a run would use if the user added one and
     /// changed nothing. The test's compatibility dialect and the program a
     /// drawing came from decide whose defaults fill the fields a card leaves
     /// out, as they do for the run.
     #[must_use]
     pub fn stimulus_preview_timing(&self) -> PreviewTiming {
-        let authored = self.sim_setup.analysis_plan.as_ref().and_then(|plan| {
+        let settings = self.settings_in_force();
+        let authored = settings.analysis_plan.as_ref().and_then(|plan| {
             plan.instances()
                 .iter()
                 .filter(|instance| instance.enabled())
@@ -56,8 +58,9 @@ impl Model {
         });
         let from_analysis = authored.is_some();
         let setup = authored.unwrap_or_default();
-        // A time the preview cannot read, `{tstop}`, is drawn with the
-        // default's and the caption says so rather than naming it the test's.
+        // A time the preview cannot read, an expression of a name the test
+        // gives no value, is drawn with the default's and the caption says so
+        // rather than naming it the test's.
         let seconds = |text: &str| {
             crate::quantity::parse_engineering_value(text)
                 .ok()

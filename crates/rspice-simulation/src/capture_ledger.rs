@@ -25,6 +25,7 @@
 //! instance.
 
 mod preparation;
+pub(crate) use preparation::plan_capture_workloads;
 pub use preparation::{plan_capture_workload, validate_plan_saved_output_budget};
 
 use crate::output_contract::SavedOutputPreflightReport;
@@ -66,6 +67,7 @@ pub struct IndeterminateOutput {
 /// the prepared expansion mints its tasks from, so the number the Save page
 /// forecasts against and the number preparation refuses against are the same
 /// projection of the same queue.
+#[derive(Clone)]
 pub struct CaptureWorkload {
     points_by_analysis:
         std::collections::HashMap<rspice_vocabulary::product::AnalysisInstanceId, u64>,
@@ -93,6 +95,15 @@ impl CaptureWorkload {
             default_points: points,
             engine_task_points: points
                 .saturating_mul(u64::try_from(engine_analysis_count).unwrap_or(u64::MAX)),
+        }
+    }
+
+    /// No point of any analysis, to be filled in for a part of a run.
+    fn none() -> Self {
+        Self {
+            points_by_analysis: std::collections::HashMap::new(),
+            default_points: 0,
+            engine_task_points: 0,
         }
     }
 

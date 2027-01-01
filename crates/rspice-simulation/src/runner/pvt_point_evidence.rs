@@ -300,6 +300,7 @@ fn prepare_declaration(
             )
             .with_saved_output_contracts(contracts),
         ],
+        point_settings: Default::default(),
         executable_netlist: deck.to_owned(),
         save_policy,
         model_identities: Vec::new(),

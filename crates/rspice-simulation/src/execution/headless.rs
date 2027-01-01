@@ -371,6 +371,7 @@ pub fn prepare_headless_run_with_circuit(
             ),
             run_set: None,
             tasks,
+            point_settings: Default::default(),
             executable_netlist: expanded,
             save_policy: input.save_policy,
             model_identities: Vec::new(),

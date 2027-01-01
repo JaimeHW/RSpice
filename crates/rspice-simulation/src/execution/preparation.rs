@@ -9,7 +9,7 @@ use super::{
 };
 use super::{attach_saved_output_contracts, prepare_manual_tasks, prepare_plan_tasks};
 use crate::analysis_preparation::AnalysisInputs;
-use crate::capture_ledger::{plan_capture_workload, validate_plan_saved_output_budget};
+use crate::capture_ledger::validate_plan_saved_output_budget;
 use crate::execution::SimulationRunIntent;
 use crate::execution_identity::{drc_receipt_digest, manual_source_receipt_digest};
 use crate::manual_deck;
@@ -349,10 +349,12 @@ where
     )?;
     let named_sources = named_model_sources(inputs.libraries, &execution_projection)?;
 
-    let plan = build_analysis_plan(inputs.analysis.sim_setup).map_err(|errors| {
-        PreparationError::new(PreparationStage::AnalysisPlan, errors.join("; "))
-    })?;
-    let plan_payload = inputs.plan_data(plan.plan_id()).ok_or_else(|| {
+    let authored = inputs.analysis.sim_setup;
+    let authored_plan = authored
+        .analysis_plan
+        .as_ref()
+        .ok_or_else(|| PreparationError::new(PreparationStage::AnalysisPlan, "No test is open"))?;
+    let plan_payload = inputs.plan_data(authored_plan.id()).ok_or_else(|| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
             "The open test has no record of its variables, outputs and specifications; save and \
@@ -362,16 +364,38 @@ where
     // The test's variables as its run reads them: the shared variables
     // under its own. A shared one that uses a variable only this test sets
     // would mean something else in every test, so the run does not start.
-    let variables = inputs
-        .analysis
-        .sim_setup
-        .variables_of(&plan_payload.design_variables);
+    let variables = authored.variables_of(&plan_payload.design_variables);
     if let Some(reach) = variables.reach() {
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
-            reach.sentence(inputs.analysis.sim_setup.active_plan_name().as_str()),
+            reach.sentence(authored.active_plan_name().as_str()),
         ));
     }
+    // From here on the analyses' fields hold numbers: those their expressions
+    // give at the test's own values. What a point gives them instead is
+    // worked out below, where it gives something else.
+    let parameter_cards = crate::test_values::parameter_cards(root_schematic.document());
+    let celsius = authored.reference_pvt.temperature_celsius;
+    let worked_out = crate::test_values::TestValues::of(&variables)
+        .with_cards(&parameter_cards)
+        .work_out_plan(authored_plan, celsius);
+    let worked_out_setup = worked_out.as_ref().map(|worked_out| {
+        let mut setup = authored.clone();
+        setup.analysis_plan = Some(worked_out.plan.clone());
+        setup
+    });
+    let analysis = crate::analysis_preparation::AnalysisInputs {
+        sim_setup: worked_out_setup.as_ref().unwrap_or(authored),
+        ..inputs.analysis
+    };
+    let refused = |errors: Vec<String>| {
+        let errors = match &worked_out {
+            Some(worked_out) => worked_out.explained(errors),
+            None => errors,
+        };
+        PreparationError::new(PreparationStage::AnalysisPlan, errors.join("; "))
+    };
+    let plan = build_analysis_plan(analysis.sim_setup).map_err(refused)?;
     // The sources the test chooses a stimulus for on its testbench are
     // written with that stimulus; the drawing is left as it is.
     let source_data = source_data.for_test(&root_reference, &plan_payload.stimulus_choices);
@@ -447,12 +471,45 @@ where
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     PreparationError::check_abort(abort)?;
     let tasks = prepare_plan_tasks(
-        inputs.analysis,
+        analysis,
         &plan,
         inputs.imported_transient_checkpoints,
         design_file,
+        None,
     )
-    .map_err(|errors| PreparationError::new(PreparationStage::AnalysisPlan, errors.join("; ")))?;
+    .map_err(refused)?;
+    let point_values = crate::point_values::PointValues::of(
+        authored_plan,
+        &authored.run_set,
+        &variables,
+        &parameter_cards,
+        celsius,
+    );
+    let point_settings = match &point_values {
+        None => super::snapshot::PointSettings::default(),
+        Some(values) => {
+            let mut setup = authored.clone();
+            super::snapshot::PointSettings::of(
+                values,
+                &authored.run_set,
+                &tasks,
+                &mut |plan, analyses| {
+                    setup.analysis_plan = Some(plan);
+                    prepare_plan_tasks(
+                        crate::analysis_preparation::AnalysisInputs {
+                            sim_setup: &setup,
+                            ..inputs.analysis
+                        },
+                        &build_analysis_plan(&setup)?,
+                        inputs.imported_transient_checkpoints,
+                        design_file,
+                        Some(analyses),
+                    )
+                },
+                abort,
+            )?
+        }
+    };
     let design_nets = std::sync::Arc::new(
         rspice_design::connectivity::summary::design_nets_with_hierarchy(
             root_schematic,
@@ -479,21 +536,19 @@ where
         .iter_mut()
         .for_each(crate::analysis_preparation::spell_output_as_the_deck);
     validate_plan_saved_output_budget(
-        &effective_saved_outputs,
-        tasks
-            .iter()
-            .map(|task| (task.instance_id(), &task.queued_analysis().spec)),
-        &plan_capture_workload(
-            &inputs.analysis.sim_setup.run_set,
-            &nominal,
-            tasks.iter().map(|task| (task.instance_id(), task.run_at())),
-        ),
-        inputs.analysis.sim_setup.save_policy.output_selection_mode,
         inputs
             .retention
             .cap(cfg!(target_arch = "wasm32"))
             .map(|cap| cap.max(1)),
-        inputs.analysis.sim_setup.options.ac_sweep_profile(),
+        || {
+            super::snapshot::proven_results_bytes(
+                &effective_saved_outputs,
+                &tasks,
+                &point_settings,
+                authored,
+                &nominal,
+            )
+        },
     )?;
     let tasks = attach_saved_output_contracts(tasks, &effective_saved_outputs)?;
     if tasks.is_empty() {
@@ -537,7 +592,8 @@ where
             super::snapshot::proven_results_bytes(
                 &effective_saved_outputs,
                 &tasks,
-                inputs.analysis.sim_setup,
+                &point_settings,
+                authored,
                 &nominal,
             )
         },
@@ -553,9 +609,7 @@ where
     // state card.
     let analysis_lines = tasks
         .iter()
-        .filter(|task| !matches!(task.queued_analysis().spec, AnalysisSpec::Fft { .. }))
-        .filter(|task| task.authored_ac_data_cards().is_none())
-        .filter(|task| !task.reads_transient_state())
+        .filter(|task| task.is_carded_in_the_run_deck())
         .map(|task| task.queued_analysis().analysis_line.clone())
         .collect::<Vec<_>>();
     let external_veriloga_runtimes = prepared_model_library_veriloga_runtimes(&sealed_models)?;
@@ -853,7 +907,7 @@ where
     }
     PreparationError::check_abort(abort)?;
     let touchstone_export = touchstone_export_policy(
-        &plan_sparameter_draft(inputs.analysis.sim_setup),
+        &plan_sparameter_draft(analysis.sim_setup),
         inputs.analysis.testbench,
         tasks.iter().map(PreparedTask::queued_analysis),
         design_file,
@@ -922,6 +976,7 @@ where
             reference_temperature_celsius,
             run_set: Some(prepared_run_set),
             tasks,
+            point_settings,
             executable_netlist: netlist,
             save_policy: inputs.save_policy(),
             model_identities,
@@ -1423,6 +1478,7 @@ fn prepare_manual_deck_reading<R, A>(
             reference_temperature_celsius,
             run_set: None,
             tasks,
+            point_settings: Default::default(),
             executable_netlist: expanded,
             save_policy: SavePolicy::RetainEngineProducedResults,
             model_identities: Vec::new(),

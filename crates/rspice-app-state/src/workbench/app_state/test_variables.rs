@@ -30,14 +30,7 @@ impl Model {
         let Some(root) = projection.root_schematic() else {
             return Vec::new();
         };
-        root.document()
-            .design_notes
-            .iter()
-            .filter(|note| note.kind == crate::state::DesignNoteKind::SpiceDirective)
-            .flat_map(|note| rspice_simulation::netlist_gen::directive_cards(&note.text))
-            .filter(|(_, keyword, _)| matches!(keyword.as_str(), ".param" | ".params"))
-            .map(|(_, _, card)| card)
-            .collect()
+        rspice_simulation::test_values::parameter_cards(root.document())
     }
 
     /// Whether a run of the open test finds a value for the parameter

@@ -402,7 +402,7 @@ pub fn analysis_point_count_with_profile(
 }
 
 /// The points `spec`'s own request fixes before it solves.
-fn fixed_point_count(spec: &AnalysisSpec, profile: AcSweepProfile) -> Option<usize> {
+pub(crate) fn fixed_point_count(spec: &AnalysisSpec, profile: AcSweepProfile) -> Option<usize> {
     match spec {
         AnalysisSpec::DcOp { .. } => Some(1_usize),
         AnalysisSpec::DcSweep {

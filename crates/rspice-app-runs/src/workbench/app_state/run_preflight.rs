@@ -16,8 +16,7 @@
 use crate::state::model_library::ModelLibraryManager;
 use crate::state::{PreflightRemediation, PreflightReport, ProjectWorkspace, SchematicState};
 use rspice_app_state::workbench::app_state::design_checks::DesignCheckStatus;
-use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
-use rspice_app_state::workbench::app_state::sim_setup::SimSetupState;
+use rspice_app_state::workbench::app_state::model::{Model, SettingsInForce, SlotFacts};
 use rspice_design::drc::DrcResult;
 
 /// The user-facing reason a new run cannot start, excluding the transient
@@ -28,14 +27,14 @@ use rspice_design::drc::DrcResult;
 /// no longer describes the current topology. `nominal` is the sections the
 /// nominal point reads of the files the run set's rows name.
 pub fn run_preflight_block_reason(
-    sim_setup: &SimSetupState,
+    settings: &SettingsInForce<'_>,
     workspace: &ProjectWorkspace,
     schematic: &SchematicState,
     model_library: &ModelLibraryManager,
     nominal: &rspice_vocabulary::product::ModelSections,
     blocking_drc: Option<&DrcResult>,
 ) -> Option<String> {
-    let plan = match sim_setup.stable_analysis_plan() {
+    let plan = match settings.stable_analysis_plan() {
         Ok(plan) => plan,
         Err(error) => return Some(error),
     };
@@ -50,18 +49,18 @@ pub fn run_preflight_block_reason(
     // The design the plan runs: a plan naming a cell or a configuration the
     // project no longer holds is refused here, before anything is prepared or
     // solved.
-    if let Err(error) = workspace.plan_configuration_sets(sim_setup.design()) {
+    if let Err(error) = workspace.plan_configuration_sets(settings.design()) {
         return Some(error.to_string());
     }
-    if let Some(refusal) = workspace.plan_root_refusal(sim_setup.design(), schematic) {
+    if let Some(refusal) = workspace.plan_root_refusal(settings.design(), schematic) {
         return Some(refusal.run_sentence());
     }
     if let Some(issue) = plan.validation_issues().first() {
         return Some(crate::workbench::preflight::plan_issue_line(plan, issue));
     }
     if let Some((instance, refusal)) = enabled.iter().find_map(|instance| {
-        sim_setup
-            .analysis_draft_refusals(instance.draft())
+        settings
+            .refusals(instance.id())
             .into_iter()
             .next()
             .map(|refusal| (*instance, refusal))
@@ -73,7 +72,7 @@ pub fn run_preflight_block_reason(
     }
     // A run seals the libraries its plan binds, and only those.
     let reference = model_library
-        .seal_execution_sources_for_plan(&sim_setup.model_file_choices, nominal)
+        .seal_execution_sources_for_plan(&settings.model_file_choices, nominal)
         .and_then(|sealed| sealed.reference_model_cards());
     if let Err(error) = reference {
         return Some(error);
@@ -83,7 +82,7 @@ pub fn run_preflight_block_reason(
     // preflight/controller pipeline, so an unrelated editor tab must not
     // block (or clear) the configured design's run eligibility.
     let configured_root_is_active = workspace
-        .plan_simulation_root(sim_setup.design())
+        .plan_simulation_root(settings.design())
         .key()
         .eq_ignore_ascii_case(&workspace.content.active_view.key());
     if configured_root_is_active && let Some(result) = blocking_drc {
@@ -111,7 +110,7 @@ pub fn simulation_run_block_reason(model: &Model, facts: SlotFacts) -> Option<St
 /// transient "already running" state so queued re-runs can share it.
 pub fn simulation_run_preflight_block_reason(model: &Model, facts: SlotFacts) -> Option<String> {
     run_preflight_block_reason(
-        &model.sim_setup,
+        &model.settings_in_force(),
         &model.workspace,
         &model.schematic,
         &model.model_library_manager,

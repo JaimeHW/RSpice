@@ -13,7 +13,8 @@
 //! the engine's fixed count of runs instead.
 
 use super::PreparedTask;
-use crate::capture_ledger::{CaptureLedger, plan_capture_workload};
+use super::point_settings::PointSettings;
+use crate::capture_ledger::CaptureLedger;
 use crate::execution::run_memory::{
     MachineMemory, MemoryUse, MemoryWarning, grouped, memory_words,
 };
@@ -133,39 +134,38 @@ pub fn run_set_machine(memory: Option<MachineMemory>) -> RunSetMachine {
 
 /// What the results of a run of `tasks` take on disk at least: the outputs
 /// it saves, priced over the run set at the points each analysis fixes
-/// before it solves, as the Save page prices them.
+/// before it solves, as the Save page prices them. Where `settings` gives
+/// points other settings, each point is priced at its own.
 pub(crate) fn proven_results_bytes(
     outputs: &[SavedOutput],
     tasks: &[PreparedTask],
+    settings: &PointSettings,
     setup: &SimulationSetup,
     nominal: &rspice_simulation_contract::run_set::NominalPoint,
 ) -> u64 {
-    let analyses = || {
-        tasks
-            .iter()
-            .map(|task| (task.instance_id(), &task.queued_analysis().spec))
-    };
-    let reports = outputs
+    let profile = setup.options.ac_sweep_profile();
+    let save_all = setup.save_policy.output_selection_mode
+        == rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll;
+    settings
+        .by_size(tasks, &setup.run_set, nominal, profile)
         .iter()
-        .map(|output| {
-            crate::output_contract::preflight_saved_output_with_profile(
-                output,
-                analyses(),
-                setup.options.ac_sweep_profile(),
+        .fold(0, |total, points| {
+            let reports = outputs
+                .iter()
+                .map(|output| {
+                    crate::output_contract::preflight_saved_output_with_profile(
+                        output,
+                        tasks
+                            .iter()
+                            .map(PreparedTask::instance_id)
+                            .zip(points.specs.iter().copied()),
+                        profile,
+                    )
+                })
+                .collect::<Vec<_>>();
+            total.saturating_add(
+                CaptureLedger::resolve(outputs, &reports, save_all, &points.workload)
+                    .proven_bytes(),
             )
         })
-        .collect::<Vec<_>>();
-    let workload = plan_capture_workload(
-        &setup.run_set,
-        nominal,
-        tasks.iter().map(|task| (task.instance_id(), task.run_at())),
-    );
-    CaptureLedger::resolve(
-        outputs,
-        &reports,
-        setup.save_policy.output_selection_mode
-            == rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll,
-        &workload,
-    )
-    .proven_bytes()
 }

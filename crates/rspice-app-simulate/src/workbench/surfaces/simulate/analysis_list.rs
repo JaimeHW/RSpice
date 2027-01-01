@@ -11,6 +11,7 @@ use crate::ui::widgets::table::{
     TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
 };
 use crate::workbench::app_state::design_history::SetupParts;
+use crate::workbench::app_state::model::SettingsInForce;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use std::collections::HashMap;
 
@@ -535,7 +536,7 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
 /// Why each analysis of `plan` cannot run on its own account: the plan's
 /// first finding about it, or else what its own settings lack.
 fn own_problems(
-    setup: &SimSetupState,
+    settings: &SettingsInForce<'_>,
     plan: &crate::simulation::plan::SimulationPlan,
 ) -> Vec<(AnalysisInstanceId, String)> {
     let issues = plan.validation_issues();
@@ -547,7 +548,7 @@ fn own_problems(
                 Some(issue) => issue_reason(plan, issue),
                 None => settings_reason(
                     instance.draft(),
-                    setup.analysis_draft_validation_error(instance.draft())?,
+                    settings.refusals(id).into_iter().next()?.reason,
                 ),
             };
             Some((id, problem))
@@ -609,7 +610,8 @@ pub(super) fn list_rows(
 ) -> Result<Vec<ListRow>, String> {
     let setup = &model.sim_setup;
     let plan = setup.stable_analysis_plan()?;
-    let rows = plan_rows(setup, plan, &swept_names(model, plan));
+    let settings = model.settings_in_force();
+    let rows = plan_rows(&settings, plan, &swept_names(model, plan));
     let last = last_runs(model, plan);
     Ok(with_runs(plan, participation, &rows, &last))
 }
@@ -635,11 +637,13 @@ fn swept_names(model: &Model, plan: &crate::simulation::plan::SimulationPlan) ->
 /// each analysis is, what it uses and why it cannot run. Where each runs and
 /// how it last ran are [`with_runs`]'s. `variables` are [`swept_names`].
 fn plan_rows(
-    setup: &SimSetupState,
+    settings: &SettingsInForce<'_>,
     plan: &crate::simulation::plan::SimulationPlan,
     variables: &[String],
 ) -> Vec<ListRow> {
-    let own = own_problems(setup, plan);
+    // What an analysis lacks is read at the numbers its fields give, and the
+    // Settings column says what the fields hold.
+    let own = own_problems(settings, settings.stable_analysis_plan().unwrap_or(plan));
     let instances = plan.instances();
     display_order(plan)
         .into_iter()
@@ -788,6 +792,8 @@ struct KeptRows {
     revision: crate::product::ObjectRevision,
     reference: u64,
     variables: Vec<String>,
+    /// The numbers the fields' expressions gave, where one holds any.
+    worked_out: Option<u64>,
     rows: std::sync::Arc<Vec<ListRow>>,
 }
 
@@ -804,7 +810,8 @@ fn kept_rows(
 }
 
 /// The rows the plan alone decides, in the list's order, kept since the plan,
-/// the reference temperature or the variables' names last changed: what
+/// the reference temperature, the variables' names or a number one of them
+/// gives a field last changed: what
 /// Design's Setup page lists as the Analyses page does.
 pub(crate) fn kept_plan_rows(
     ui: &Ui,
@@ -814,6 +821,8 @@ pub(crate) fn kept_plan_rows(
     let plan = setup.stable_analysis_plan()?;
     let reference = setup.reference_pvt.temperature_celsius;
     let variables = swept_names(model, plan);
+    let settings = model.settings_in_force();
+    let worked_out = settings.worked_out_stamp();
     let slot = egui::Id::new(LIST_TABLE).with("plan-rows");
     let kept = ui
         .ctx()
@@ -823,16 +832,18 @@ pub(crate) fn kept_plan_rows(
                 && kept.revision == plan.revision()
                 && kept.reference == reference.to_bits()
                 && kept.variables == variables
+                && kept.worked_out == worked_out
         });
     let rows = if let Some(kept) = kept {
         kept.rows
     } else {
-        let rows = std::sync::Arc::new(plan_rows(setup, plan, &variables));
+        let rows = std::sync::Arc::new(plan_rows(&settings, plan, &variables));
         let kept = KeptRows {
             plan: plan.id(),
             revision: plan.revision(),
             reference: reference.to_bits(),
             variables,
+            worked_out,
             rows: std::sync::Arc::clone(&rows),
         };
         ui.ctx().data_mut(|data| data.insert_temp(slot, kept));

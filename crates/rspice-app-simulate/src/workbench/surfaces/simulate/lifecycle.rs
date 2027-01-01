@@ -49,7 +49,15 @@ pub(super) fn selected_analysis(
     let Some(id) = state.active_analysis_instance else {
         return Ok(None);
     };
-    let plan = model.sim_setup.stable_analysis_plan()?;
+    // What it lacks is read at the numbers its fields give; the draft its
+    // form edits is the one that is typed.
+    let settings = model.settings_in_force();
+    let plan = settings.stable_analysis_plan()?;
+    let typed = model
+        .sim_setup
+        .stable_analysis_plan()?
+        .instance(id)
+        .map(|instance| instance.draft().clone());
     let Some((position, instance)) = plan
         .instances()
         .iter()
@@ -165,7 +173,7 @@ pub(super) fn selected_analysis(
         id,
         kind: instance.kind(),
         name: instance.display_name().to_owned(),
-        draft: instance.draft().clone(),
+        draft: typed.unwrap_or_else(|| instance.draft().clone()),
         dependencies: instance.dependencies().to_vec(),
         dependency_names: instance
             .dependencies()

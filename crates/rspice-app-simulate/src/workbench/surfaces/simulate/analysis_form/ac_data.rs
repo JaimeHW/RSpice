@@ -13,8 +13,9 @@ use crate::simulation::plan::AcDataDraft;
 
 use super::{field_advisory, field_note, hinted_name_input_row, name_input_row};
 
-/// Render the AC frequency-table fields.
-pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
+/// Render the AC frequency-table fields. `worked_out` is the same table with
+/// the numbers its lists' expressions give, where one holds any.
+pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft, worked_out: Option<&AcDataDraft>) {
     let mut source = usize::from(setup.from_netlist);
     if super::choice_row(
         ui,
@@ -56,6 +57,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
             setup.parameter_columns.push(Default::default());
         }
     }
+    let setup = worked_out.unwrap_or(&*setup);
     match setup.to_config() {
         Ok(_) => field_note(ui, &setup.summary()),
         // The axis is refused by the same rule the run is refused by, so the

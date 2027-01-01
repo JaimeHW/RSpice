@@ -8,6 +8,7 @@ mod engine_refusals;
 mod identity;
 mod named_corners;
 mod point_decks;
+mod point_settings;
 mod transient_checkpoint;
 
 /// The deck of `task`, which is not the run's own, written out.
@@ -218,6 +219,7 @@ fn parts() -> SnapshotParts {
         reference_temperature_celsius: 27.0,
         run_set: None,
         tasks: vec![prepared("op", "DC Operating Point", task())],
+        point_settings: Default::default(),
         executable_netlist: "deck\n.op\n.end\n".to_owned(),
         save_policy: SavePolicy::RetainEngineProducedResults,
         model_identities: Vec::new(),

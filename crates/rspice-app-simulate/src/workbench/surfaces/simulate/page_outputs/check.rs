@@ -48,6 +48,8 @@ struct OutputCheckKey {
     design: crate::state::workspace::DesignProjectionKey,
     models: u64,
     save: crate::workbench::app_state::SimulationSavePolicy,
+    /// The numbers the analyses' fields give, where one holds an expression.
+    worked_out: Option<u64>,
 }
 
 impl OutputCheckKey {
@@ -58,6 +60,7 @@ impl OutputCheckKey {
             design: model.plan_design_projection_key()?,
             models: model.model_library_manager.design_inspection_catalog_key(),
             save: model.sim_setup.save_policy,
+            worked_out: model.settings_in_force().worked_out_stamp(),
         })
     }
 }

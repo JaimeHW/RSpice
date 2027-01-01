@@ -1,6 +1,7 @@
 //! Committing an edited draft, or one analysis's solver overrides, to the plan.
 
 use super::*;
+use rspice_simulation_contract::field_expressions::brace_expressions;
 
 /// Commit `draft` as the settings of the analysis `id`: one step of the
 /// setup's history, and one plain line in the Console naming what changed.
@@ -8,10 +9,17 @@ use super::*;
 pub(crate) fn commit_draft(
     cx: &mut Cx<'_, SimulateFeature>,
     id: AnalysisInstanceId,
-    draft: AnalysisDraft,
+    mut draft: AnalysisDraft,
     field: Option<&str>,
 ) {
+    brace_expressions(&mut draft);
     let before = committed(cx.model, id, |instance| instance.draft().clone());
+    if before
+        .as_ref()
+        .is_some_and(|(_, held)| super::drafts::same_draft(held, &draft))
+    {
+        return;
+    }
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => plan
@@ -41,9 +49,12 @@ pub(crate) fn commit_draft(
 /// Console, naming `field`.
 pub(crate) fn commit_drafts(
     cx: &mut Cx<'_, SimulateFeature>,
-    edits: Vec<(AnalysisInstanceId, AnalysisDraft)>,
+    mut edits: Vec<(AnalysisInstanceId, AnalysisDraft)>,
     field: &str,
 ) -> Result<(), String> {
+    for (_, draft) in &mut edits {
+        brace_expressions(draft);
+    }
     let before = edits
         .iter()
         .map(|(id, _)| committed(cx.model, *id, |instance| instance.draft().clone()))

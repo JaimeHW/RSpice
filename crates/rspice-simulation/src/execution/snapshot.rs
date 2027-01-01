@@ -52,10 +52,12 @@ pub use engine_refusals::{
 mod hierarchy_map;
 mod participation;
 mod point_decks;
+mod point_settings;
 mod pvt_preparation;
 mod run_facts;
 mod run_set_room;
 mod transient_checkpoint;
+pub(crate) use point_settings::PointSettings;
 pub(crate) use run_facts::{settings_digest, stated_facts};
 pub use run_set_room::run_set_machine;
 pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
@@ -1160,6 +1162,9 @@ pub(crate) struct SnapshotParts {
     /// `.temp`, and corner directives and therefore leave this absent.
     pub(crate) run_set: Option<PreparedRunSet>,
     pub(crate) tasks: Vec<PreparedTask>,
+    /// What the points whose values move a field of an analysis make of
+    /// `tasks`.
+    pub(crate) point_settings: PointSettings,
     pub(crate) executable_netlist: String,
     pub(crate) save_policy: SavePolicy,
     pub(crate) model_identities: Vec<ModelSourceIdentity>,
@@ -1536,7 +1541,7 @@ impl PreparedRunSnapshot {
         progress: &dyn Fn(PreparationProgress),
     ) -> Result<Self, PreparationError> {
         PreparationError::check_abort(abort)?;
-        for task in &parts.tasks {
+        for task in parts.tasks.iter().chain(parts.point_settings.tasks()) {
             if let Some(reason) =
                 super::execution_resource_policy_blocker(&task.task.spec, parts.execution_limits)
             {
@@ -1666,6 +1671,7 @@ impl PreparedRunSnapshot {
             }
             expand_global_run_set_tasks(
                 parts.tasks,
+                &parts.point_settings,
                 &pvt_points,
                 &point_decks,
                 &participation,

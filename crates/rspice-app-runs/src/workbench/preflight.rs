@@ -1328,7 +1328,9 @@ pub(super) fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport
         }
     }
 
-    match model.sim_setup.stable_analysis_plan() {
+    // Each analysis is checked at the numbers its fields give.
+    let settings = model.settings_in_force();
+    match settings.stable_analysis_plan() {
         Err(error) => blockers.push(PreflightIssue {
             check: "Analyses".to_owned(),
             headline: None,
@@ -1377,7 +1379,7 @@ pub(super) fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport
             {
                 // Every field the analysis refuses is a finding of its own,
                 // and one about a field opens the page on that field.
-                for refusal in model.sim_setup.analysis_draft_refusals(instance.draft()) {
+                for refusal in settings.refusals(instance.id()) {
                     let (headline, required) = field_finding(instance.display_name(), &refusal);
                     let remediation = match refusal.field {
                         Some(field) => PreflightRemediation::AnalysisField {

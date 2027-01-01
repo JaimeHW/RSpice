@@ -84,6 +84,9 @@ const ENVELOPE_INLINE_CONTROL_GAP: f32 = 6.0;
 /// What a form reads from its test beyond its own draft.
 #[derive(Debug, Clone, Default)]
 pub(super) struct TestFacts {
+    /// The draft with the numbers its fields' expressions give, where one
+    /// holds any.
+    pub(super) worked_out: Option<AnalysisDraft>,
     /// The transient form's Accuracy row.
     pub(super) accuracy: AccuracyFacts,
     /// The test's transients, which a small-signal form's At row offers.
@@ -138,7 +141,11 @@ pub(super) fn form(
             operating_point::fields(ui, setup, op_context, policy, locale)
         }
         AnalysisDraft::Transient(setup) => {
-            transient::fields(ui, setup, &facts.accuracy, names, policy, locale)
+            let stop = match &facts.worked_out {
+                Some(AnalysisDraft::Transient(worked_out)) => worked_out.stop.clone(),
+                _ => setup.stop.clone(),
+            };
+            transient::fields(ui, setup, (&facts.accuracy, &stop), names, policy, locale)
         }
         AnalysisDraft::Ac(setup) => {
             ac::fields(ui, setup, names, policy, locale);
@@ -210,7 +217,13 @@ pub(super) fn form(
         }
         AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup, names),
         AnalysisDraft::AcMismatch(setup) => ac_mismatch::fields(ui, setup, names, policy, locale),
-        AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
+        AnalysisDraft::AcData(setup) => {
+            let worked_out = match &facts.worked_out {
+                Some(AnalysisDraft::AcData(worked_out)) => Some(worked_out),
+                _ => None,
+            };
+            ac_data::fields(ui, setup, worked_out);
+        }
         AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, names, policy, locale),
     }
 }

@@ -1956,7 +1956,7 @@ mod tests {
 
     fn schematic_readiness(state: &AppState) -> Option<String> {
         rspice_app_runs::workbench::app_state::run_preflight::run_preflight_block_reason(
-            &state.model.sim_setup,
+            &state.model.settings_in_force(),
             &state.model.workspace,
             &state.model.schematic,
             &state.model.model_library_manager,

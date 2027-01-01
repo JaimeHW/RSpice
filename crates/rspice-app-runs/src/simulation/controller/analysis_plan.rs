@@ -34,15 +34,13 @@ impl SimulationController {
         if outputs.is_empty() {
             return Vec::new();
         }
-        let plan = match Self::build_analysis_plan(&model.sim_setup) {
-            Ok(plan) => plan,
-            Err(errors) => {
-                return invalid_saved_output_reports(outputs.len(), errors.join("; "));
-            }
-        };
-        let tasks = match Self::build_queue_from_plan(model, &plan) {
+        let settings = model.settings_in_force();
+        let tasks = Self::build_analysis_plan(&settings)
+            .and_then(|plan| Self::build_queue_from_plan(model, &plan));
+        let tasks = match tasks {
             Ok(tasks) => tasks,
             Err(errors) => {
+                let errors = settings.explained(errors);
                 return invalid_saved_output_reports(outputs.len(), errors.join("; "));
             }
         };
@@ -98,7 +96,7 @@ impl SimulationController {
     fn points_kept(
         model: &Model,
     ) -> Option<(Vec<u64>, rspice_simulation::capture_ledger::CaptureWorkload)> {
-        let plan = Self::build_analysis_plan(&model.sim_setup).ok()?;
+        let plan = Self::build_analysis_plan(&model.settings_in_force()).ok()?;
         let tasks = Self::build_queue_from_plan(model, &plan).ok()?;
         let workload = rspice_simulation::capture_ledger::plan_capture_workload(
             &model.sim_setup.run_set,
@@ -110,18 +108,61 @@ impl SimulationController {
             == rspice_simulation_contract::output_policy::KeptPoints::FixedInterval)
             .then_some(policy.interval)
             .flatten();
+        let of_one_point = |task: &PreparedTask| {
+            rspice_simulation::output_contract::analysis_point_count(
+                &task.queued_analysis().spec,
+                interval,
+            )
+            .unwrap_or(1)
+        };
+        let mut most = tasks.iter().map(of_one_point).collect::<Vec<_>>();
+        for moved in Self::queues_at_the_ends(model) {
+            for (at, task) in moved.iter().enumerate() {
+                if let Some(most) = most.get_mut(at) {
+                    *most = (*most).max(of_one_point(task));
+                }
+            }
+        }
         let points = tasks
             .iter()
-            .map(|task| {
-                rspice_simulation::output_contract::analysis_point_count(
-                    &task.queued_analysis().spec,
-                    interval,
-                )
-                .unwrap_or(1)
-                .saturating_mul(workload.points_for(task.instance_id()))
-            })
+            .zip(most)
+            .map(|(task, most)| most.saturating_mul(workload.points_for(task.instance_id())))
             .collect();
         Some((points, workload))
+    }
+
+    /// The open test's queue at the ends of the rows that move a field of
+    /// its analyses, where the points of a run differ most: none where no
+    /// row does. A point that does not prepare keeps nothing, and is left
+    /// out.
+    fn queues_at_the_ends(model: &Model) -> Vec<Vec<PreparedTask>> {
+        let setup = &model.sim_setup;
+        let Ok(authored) = setup.stable_analysis_plan() else {
+            return Vec::new();
+        };
+        if model.settings_in_force().worked_out_stamp().is_none() {
+            return Vec::new();
+        }
+        let (variables, cards) = (model.test_variables(), model.deck_param_cards());
+        let Some(values) = rspice_simulation::point_values::PointValues::of(
+            authored,
+            &setup.run_set,
+            &variables,
+            &cards,
+            setup.reference_pvt.temperature_celsius,
+        ) else {
+            return Vec::new();
+        };
+        let mut moved = setup.setup.clone();
+        values
+            .ends(&setup.run_set)
+            .iter()
+            .filter_map(|given| {
+                moved.analysis_plan = Some(values.plan_at(given).plan);
+                let plan = Self::build_analysis_plan(&moved).ok()?;
+                Self::queue_under(model, &moved, &plan).ok()
+            })
+            .collect()
     }
 
     pub(super) fn build_analysis_plan(
@@ -134,11 +175,20 @@ impl SimulationController {
         model: &Model,
         plan: &FrozenSimulationPlan,
     ) -> Result<Vec<PreparedTask>, Vec<String>> {
+        Self::queue_under(model, &model.settings_in_force(), plan)
+    }
+
+    fn queue_under(
+        model: &Model,
+        setup: &SimulationSetup,
+        plan: &FrozenSimulationPlan,
+    ) -> Result<Vec<PreparedTask>, Vec<String>> {
         crate::simulation::execution::prepare_plan_tasks(
-            analysis_inputs(model),
+            analysis_inputs_under(model, setup),
             plan,
             &model.simulation.retained.imported_transient_checkpoints,
             model.design_file(),
+            None,
         )
     }
 }

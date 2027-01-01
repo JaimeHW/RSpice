@@ -38,11 +38,12 @@ pub(in crate::workbench::surfaces::simulate) struct AccuracyFacts {
 /// The Accuracy row's choice for no preset: the Options page's tolerances.
 const OPTIONS_PAGE: &str = "Options page";
 
-/// Render the transient fields.
+/// Render the transient fields. What the Accuracy row reads comes with the
+/// stop time as the number it stands for.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut TranSetup,
-    accuracy: &AccuracyFacts,
+    accuracy: (&AccuracyFacts, &str),
     names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
@@ -192,7 +193,7 @@ pub(in crate::workbench::surfaces::simulate) fn window_fields(
 /// the truncation relative bound, the truncation bound and the step ceiling
 /// together. A bound set here by hand keeps its value under the preset, and
 /// the row then reads Custom. Its hover gives what each choice sets.
-fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, facts: &AccuracyFacts) {
+fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, (facts, stop): (&AccuracyFacts, &str)) {
     let mut stated = facts.stated.clone();
     let max_step = setup.max_step.trim();
     if !max_step.is_empty() && !max_step.eq_ignore_ascii_case("auto") {
@@ -207,7 +208,7 @@ fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, facts: &AccuracyFacts) {
         .chain(TransientAccuracy::ALL.map(TransientAccuracy::display_name))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let hover = accuracy_hover(setup, facts, &stated);
+    let hover = accuracy_hover(setup, stop, facts, &stated);
     let picked = field_cell(ui, "Accuracy", Some(&hover), |ui| {
         let salt = format!("analysis-field-{}-accuracy", ui.id().value());
         let width = choice_width(ui);
@@ -222,8 +223,8 @@ fn accuracy_row(ui: &mut Ui, setup: &mut TranSetup, facts: &AccuracyFacts) {
 
 /// What each Accuracy choice sets, with this window's step ceilings, and
 /// which bounds set here by hand a preset leaves alone.
-fn accuracy_hover(setup: &TranSetup, facts: &AccuracyFacts, stated: &[&str]) -> String {
-    let stop = rspice_simulation_contract::options::parse_si_value(&setup.stop)
+fn accuracy_hover(setup: &TranSetup, stop: &str, facts: &AccuracyFacts, stated: &[&str]) -> String {
+    let stop = rspice_simulation_contract::options::parse_si_value(stop)
         .ok()
         .filter(|stop| *stop > 0.0);
     let mut lines = vec![format!(

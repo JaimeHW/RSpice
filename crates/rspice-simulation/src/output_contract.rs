@@ -18,6 +18,7 @@ pub mod engine_saves;
 pub mod kept_blocks;
 pub mod materialization;
 mod preflight;
+pub(crate) use preflight::fixed_point_count;
 pub mod save_census;
 pub mod selection;
 pub use bindings::SourceCandidate;

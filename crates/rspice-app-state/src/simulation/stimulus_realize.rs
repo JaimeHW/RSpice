@@ -372,9 +372,9 @@ pub struct PreviewTiming {
     pub automatic_step: bool,
     /// Whether these came from a transient analysis the plan actually holds.
     pub from_analysis: bool,
-    /// Whether that transient's stop was not a number the preview could read
-    /// (`{tstop}`), so [`Self::tstop`] is the default's and is never named as
-    /// the test's.
+    /// Whether that transient's stop gave no number the preview could read
+    /// (`{tstop}` where the test has no `tstop`), so [`Self::tstop`] is the
+    /// default's and is never named as the test's.
     pub unread_stop: bool,
     /// The same for the transient's step.
     pub unread_step: bool,

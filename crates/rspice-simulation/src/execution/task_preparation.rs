@@ -15,11 +15,14 @@ use rspice_simulation_contract::small_signal_at::SmallSignalAt;
 use rspice_vocabulary::product::AnalysisInstanceId;
 use std::collections::{HashMap, HashSet};
 
+/// The tasks of `plan`'s analyses, or of `only` those of them that are
+/// named, which are bound to none of the others.
 pub fn prepare_plan_tasks<'a, R, A, W>(
     inputs: AnalysisInputs<'a, R, A>,
     plan: &FrozenSimulationPlan,
     imported_transient_checkpoints: &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     design_file: Option<&std::path::Path>,
+    only: Option<&HashSet<AnalysisInstanceId>>,
 ) -> Result<Vec<PreparedTask>, Vec<String>>
 where
     R: AsRef<rspice_results::run::SimulationRun<A>>,
@@ -31,6 +34,9 @@ where
     let mut at_transient_times = Vec::new();
 
     for instance in plan.instances() {
+        if only.is_some_and(|only| !only.contains(&instance.id())) {
+            continue;
+        }
         let dependency_ids = instance
             .dependencies()
             .iter()

@@ -48,9 +48,11 @@ mod js_error;
 #[cfg(not(target_arch = "wasm32"))]
 mod partial_transient;
 pub mod point_family;
+pub mod point_values;
 pub mod runner;
 pub mod status;
 #[cfg(any(target_arch = "wasm32", test))]
 mod streamed_rows;
 #[cfg(test)]
 mod test_memory;
+pub mod test_values;

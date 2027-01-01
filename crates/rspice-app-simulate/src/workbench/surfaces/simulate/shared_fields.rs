@@ -218,7 +218,7 @@ pub(super) fn write_shared_field(
     };
     let label = field_label(field, spacing);
     let read = match field {
-        SharedField::Start | SharedField::Stop => analysis_form::read_typed_quantity(
+        SharedField::Start | SharedField::Stop => drafts::read_number_or_expression(
             text,
             StatedUnit::of("Hz"),
             cx.model.preferences.quantity_presentation_policy(),

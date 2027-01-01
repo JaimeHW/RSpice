@@ -227,3 +227,60 @@ fn a_spelling_the_deck_cannot_read_is_rewritten_in_engineering_notation() {
         "whatever is left behind has to be a value the deck can read: {rewritten}"
     );
 }
+
+/// A name or an expression typed for a time is stored in braces, as a part's
+/// value is, and the analysis runs to what it is worth; a name the test does
+/// not have yet is taken too, and the field says it has no value.
+#[test]
+fn a_name_typed_for_a_time_is_stored_in_braces_and_read_at_its_value() {
+    use rspice_simulation_contract::design_variable::DesignVariable;
+    use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+
+    let mut route = Route::analyses(AnalysisKind::Transient);
+    let refusals = |route: &Route| {
+        let model = &route.app.state.model;
+        let selected = route.app.state.simulate.active_analysis_instance.unwrap();
+        model
+            .settings_in_force()
+            .refusals(selected)
+            .into_iter()
+            .map(|refusal| (refusal.field, refusal.reason))
+            .collect::<Vec<_>>()
+    };
+    route.retype("Stop time", "tend");
+    assert_eq!(route.transient_stop(), "{tend}");
+    assert_eq!(
+        refusals(&route),
+        [(
+            Some("Stop time"),
+            "tend is not defined in the active test.".to_owned()
+        )]
+    );
+
+    let model = &mut route.app.state.model;
+    let plan = model.sim_setup.stable_analysis_plan().unwrap().id();
+    model
+        .workspace
+        .content
+        .add_design_variable(
+            plan,
+            DesignVariable::new(
+                "tend",
+                "40u",
+                DesignVariableQuantity::Dimensionless,
+                "",
+                None,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(refusals(&route), []);
+
+    route.retype("Stop time", "2*tend");
+    assert_eq!(route.transient_stop(), "{2*tend}");
+    // What does not read as one stays in the field, and the test keeps what
+    // it held.
+    route.retype("Stop time", "{3*tend");
+    assert_eq!(route.transient_stop(), "{2*tend}");
+}

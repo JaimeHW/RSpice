@@ -142,8 +142,9 @@ impl PlanWorkload {
     /// than a row priced at one, because a plan that silently under-counts is
     /// exactly the budget an operator would approve by mistake.
     pub fn resolve(model: &Model) -> Result<Self, String> {
+        let settings = model.settings_in_force();
         Self::resolve_for(
-            model.sim_setup.enabled_analysis_instances(),
+            settings.enabled_analysis_instances(),
             &model.sim_setup.run_set,
             &model.nominal().point,
         )
@@ -192,8 +193,9 @@ impl PlanWorkload {
         run_set: &run_set::RunSetState,
         participation: &PlanParticipation,
     ) -> Result<Self, String> {
+        let settings = model.settings_in_force();
         Self::priced(
-            model.sim_setup.enabled_analysis_instances(),
+            settings.enabled_analysis_instances(),
             run_set,
             &ResolvedParticipation::Reported(participation),
         )

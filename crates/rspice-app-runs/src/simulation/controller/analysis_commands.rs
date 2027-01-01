@@ -10,8 +10,19 @@ impl SimulationController {
         model: &Model,
         draft: &crate::simulation::plan::AnalysisDraft,
     ) -> Result<String, String> {
-        let state = &analysis_inputs(model);
-        let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(state, draft)?;
+        let settings = model.settings_in_force();
+        let state = &analysis_inputs_under(model, &settings);
+        let (draft, unreadable) = model.worked_out(draft);
+        let draft = &*draft;
+        // The reason an expression gives no number, not that its text is none.
+        let explained = |error: String| {
+            unreadable
+                .iter()
+                .find(|held| error.contains(held.text.trim()))
+                .map_or(error, |held| format!("{}: {}", held.field, held.reason))
+        };
+        let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(state, draft)
+            .map_err(explained)?;
         let line = rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
             state, draft, &spec,
         )?;

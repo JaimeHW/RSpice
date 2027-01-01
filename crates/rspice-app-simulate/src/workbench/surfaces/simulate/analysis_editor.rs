@@ -1140,7 +1140,13 @@ fn test_facts(
     draft: &AnalysisDraft,
     selected: AnalysisInstanceId,
 ) -> analysis_form::TestFacts {
-    let mut facts = analysis_form::TestFacts::default();
+    let mut facts = analysis_form::TestFacts {
+        worked_out: match model.worked_out(draft) {
+            (std::borrow::Cow::Owned(draft), _) => Some(draft),
+            (std::borrow::Cow::Borrowed(_), _) => None,
+        },
+        ..Default::default()
+    };
     if matches!(draft, AnalysisDraft::Transient(_)) {
         let record = model
             .sim_setup
@@ -1170,7 +1176,7 @@ fn test_facts(
     }
     if draft.small_signal_at().is_some() {
         facts.transients = model
-            .sim_setup
+            .settings_in_force()
             .stable_analysis_plan()
             .ok()
             .into_iter()
@@ -1205,10 +1211,11 @@ pub(super) fn analysis_refusals(
     draft: &AnalysisDraft,
     envelope_sources: Option<&EnvelopeSourceCatalog>,
 ) -> Vec<FieldRefusal> {
-    let refusals = model.sim_setup.analysis_draft_refusals(draft);
+    let refusals = model.analysis_draft_refusals(draft);
     if !refusals.is_empty() {
         return refusals;
     }
+    let (draft, _) = model.worked_out(draft);
     let at_sources = |field: &'static str, listed: bool, reason: String| {
         if listed {
             FieldRefusal::at(field, reason)
@@ -1216,7 +1223,7 @@ pub(super) fn analysis_refusals(
             FieldRefusal::whole(reason)
         }
     };
-    match (draft, envelope_sources) {
+    match (&*draft, envelope_sources) {
         (AnalysisDraft::Envelope(setup), Some(catalog)) => setup
             .to_config()
             .ok()

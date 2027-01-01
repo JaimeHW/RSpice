@@ -150,9 +150,10 @@ impl Model {
     pub fn add_analysis_card_to_plan(&mut self, card: &str) -> Result<String, String> {
         use crate::workbench::app_state::design_history::SetupParts;
 
-        let (draft, _) = rspice_simulation_contract::analysis_card::analysis_card_draft(card)?;
-        if let Some(error) = self.sim_setup.analysis_draft_validation_error(&draft) {
-            return Err(error);
+        let (mut draft, _) = rspice_simulation_contract::analysis_card::analysis_card_draft(card)?;
+        rspice_simulation_contract::field_expressions::brace_expressions(&mut draft);
+        if let Some(refusal) = self.analysis_draft_refusals(&draft).into_iter().next() {
+            return Err(refusal.reason);
         }
         let step = self.setup_snapshot(SetupParts::ANALYSES);
         let plan = self.sim_setup.stable_analysis_plan_mut()?;

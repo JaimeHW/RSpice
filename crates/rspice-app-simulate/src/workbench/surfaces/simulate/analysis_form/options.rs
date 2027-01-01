@@ -65,7 +65,9 @@ fn ownership_and_rows(
         || draft.solver_ownership_with_options(record),
         |plan| plan.solver_ownership_for_draft(draft, record),
     );
-    let rows = advanced_options::form_rows(draft.kind(), draft, record, &model.sim_setup.options);
+    let (worked_out, _) = model.worked_out(draft);
+    let rows =
+        advanced_options::form_rows(draft.kind(), &worked_out, record, &model.sim_setup.options);
     (ownership, rows)
 }
 

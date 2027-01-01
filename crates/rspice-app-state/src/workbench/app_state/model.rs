@@ -18,6 +18,7 @@ mod drawing_sheet;
 mod drawing_sheet_overflow;
 mod drawn_device;
 mod export_name;
+mod field_values;
 mod generated_instance;
 mod gesture_hold;
 mod in_place_layout;
@@ -59,6 +60,7 @@ pub use definition_index::DefinitionRow;
 pub use deleted_symbol::DeletedSymbol;
 pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use drawn_device::DrawnDevice;
+pub use field_values::{SettingsInForce, WorkedOutTest};
 pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
 pub use library_catalog::{
@@ -212,6 +214,9 @@ pub struct Model {
     /// What the open test's rows and corners make, read again only when the
     /// test moves.
     swept_rows_memo: swept_rows::SweptRowsMemo,
+    /// The open test with the numbers its analyses' fields give, worked out
+    /// again only when the test, a variable or a note moves.
+    field_values_memo: field_values::FieldValuesMemo,
     /// The sections a run reads together that define one card two ways, as
     /// last read, and what they were read from. Runtime only.
     section_clashes_memo: section_clashes::SectionClashesMemo,

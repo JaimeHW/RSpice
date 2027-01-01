@@ -119,10 +119,17 @@ impl Runs {
     fn axis(&mut self, axis: &DcAxis<'_>, unit: &str) -> &mut Self {
         self.value(axis.source.trim()).muted(" ");
         if axis.mode == 1 {
+            // A blank inside an expression's braces parts nothing.
+            let mut depth = 0_i32;
             let values = axis
                 .values
                 .split(|character: char| {
-                    character.is_whitespace() || matches!(character, ',' | ';')
+                    depth += match character {
+                        '{' => 1,
+                        '}' => -1,
+                        _ => 0,
+                    };
+                    depth <= 0 && (character.is_whitespace() || matches!(character, ',' | ';'))
                 })
                 .filter(|value| !value.is_empty());
             for (position, value) in values.enumerate() {
@@ -869,6 +876,14 @@ mod tests {
                     ..dc("V1")
                 }),
                 "V1 0, 1 V, 2.5 V \u{b7} by TEMP 10 \u{00b0}C \u{2013} 80 \u{00b0}C \u{b7} 2/oct",
+            ),
+            (
+                AnalysisDraft::DcSweep(DcSetup {
+                    mode: 1,
+                    values: "1, {2 * vdd}, 3".to_owned(),
+                    ..dc("V1")
+                }),
+                "V1 1 V, {2 * vdd}, 3 V",
             ),
             (
                 AnalysisDraft::DcSweep(DcSetup {

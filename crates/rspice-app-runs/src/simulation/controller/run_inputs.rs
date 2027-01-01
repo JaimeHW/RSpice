@@ -543,10 +543,11 @@ fn origin_identity(origin: Option<&Path>) -> Option<PathBuf> {
 /// else it reads is setup, held by the setup's own identity, so two equal
 /// lowerings under one setup read the same devices and the same evidence.
 fn operating_point_reads(model: &Model) -> Vec<Result<AnalysisSpec, String>> {
-    let Some(plan) = model.sim_setup.analysis_plan.as_ref() else {
+    let settings = model.settings_in_force();
+    let Some(plan) = settings.analysis_plan.as_ref() else {
         return Vec::new();
     };
-    let inputs = analysis_inputs(model);
+    let inputs = analysis_inputs_under(model, &settings);
     plan.instances()
         .iter()
         .filter_map(|instance| match instance.draft() {

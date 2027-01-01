@@ -9,7 +9,9 @@
 //! switch does not start then, and the status line names the field.
 
 use egui::{Id, Response, Stroke, Ui};
+use rspice_simulation::test_values::TestValues;
 use rspice_simulation_contract::design_variable_quantity::typed_quantity;
+use rspice_simulation_contract::field_expressions::is_typed_expression;
 
 use crate::product::AnalysisInstanceId;
 use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
@@ -272,6 +274,35 @@ fn unit_slot() -> Id {
     Id::new("rspice.simulate.typed-unit")
 }
 
+/// Where the form of an analysis notes that its fields take expressions of
+/// the test's variables.
+fn expressions_slot() -> Id {
+    Id::new("rspice.simulate.takes-expressions")
+}
+
+/// What an analysis's field of `unit` is to hold for the typed `text`, as
+/// [`super::analysis_form::read_typed_quantity`] says it, or the expression
+/// it is, which the analysis takes where a number goes.
+pub(super) fn read_number_or_expression(
+    text: &str,
+    unit: StatedUnit<'static>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<Option<String>, String> {
+    let read = super::analysis_form::read_typed_quantity(text, unit, policy, locale);
+    if read.is_ok() {
+        return read;
+    }
+    let Ok(spelled) = unit.deck_text(text, policy, locale) else {
+        return read;
+    };
+    if is_typed_expression(&spelled)? {
+        Ok(Some(spelled))
+    } else {
+        read
+    }
+}
+
 /// What is being typed in one value field, and what its draft holds for it,
 /// as the deck spells it.
 #[derive(Clone)]
@@ -345,7 +376,14 @@ pub(crate) fn value_text(
             .unwrap_or_default();
         let read = match expected {
             Some(Expected::Number(unit, policy, locale)) => {
-                super::analysis_form::read_typed_quantity(&text, unit, policy, locale)
+                let takes_expressions = ui
+                    .data(|data| data.get_temp::<bool>(expressions_slot()))
+                    .unwrap_or_default();
+                if takes_expressions {
+                    read_number_or_expression(&text, unit, policy, locale)
+                } else {
+                    super::analysis_form::read_typed_quantity(&text, unit, policy, locale)
+                }
             }
             Some(Expected::List) => Ok(Some(policy.deck_spelling(&text))),
             None => match StatedUnit::of("").deck_text(&text, policy, locale) {
@@ -431,6 +469,7 @@ pub(super) fn begin_form(
     });
     note_spelling(ui, policy, locale);
     ui.data_mut(|data| {
+        data.insert_temp(expressions_slot(), true);
         data.insert_temp(cue_slot(), cue);
         data.remove::<OpenField>(mark_slot());
     });
@@ -440,6 +479,7 @@ pub(super) fn begin_form(
 pub(super) fn end_form(ui: &Ui) -> Option<OpenField> {
     ui.data_mut(|data| {
         data.remove::<FieldCue>(cue_slot());
+        data.remove::<bool>(expressions_slot());
         let open = data.get_temp::<OpenField>(mark_slot());
         data.remove::<OpenField>(mark_slot());
         open
@@ -666,6 +706,10 @@ pub(super) fn same_draft(left: &AnalysisDraft, right: &AnalysisDraft) -> bool {
 /// together, which names no field, is the edit's where there was none before.
 /// What the circuit's sources refuse is asked of the design as it stands,
 /// waited for where `sources` is still reading it.
+///
+/// A name the test gives no value yet is no problem of the edit's: the field
+/// takes it, as a part's value does, and the form, the list and the check say
+/// it has none.
 pub(super) fn new_problem(
     model: &Model,
     sources: &mut super::PeriodicSources,
@@ -688,6 +732,7 @@ pub(super) fn new_problem(
     problems(working)
         .into_iter()
         .filter(|problem| !before.contains(problem))
+        .filter(|problem| !TestValues::is_refusal(&problem.reason))
         .find(|problem| match problem.field {
             Some(at) => at == field,
             None => before.is_empty(),

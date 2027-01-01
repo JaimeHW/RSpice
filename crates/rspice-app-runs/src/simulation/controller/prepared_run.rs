@@ -928,7 +928,8 @@ fn analysis_cards(model: &Model) -> Result<Vec<String>, PreparationError> {
             .stable_analysis_plan()
             .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?,
     };
-    let inputs = analysis_inputs(model);
+    let settings = model.settings_in_force();
+    let inputs = analysis_inputs_under(model, &settings);
     let mut cards = Vec::new();
     for instance in plan
         .instances()
@@ -938,12 +939,14 @@ fn analysis_cards(model: &Model) -> Result<Vec<String>, PreparationError> {
         let draft = instance.draft();
         // A setting Run refuses writes no card: the export refuses it in the
         // sentence Run gives.
-        if let Some(refusal) = model.sim_setup.analysis_draft_refusals(draft).first() {
+        if let Some(refusal) = model.analysis_draft_refusals(draft).first() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
                 crate::workbench::preflight::field_line(instance.display_name(), refusal),
             ));
         }
+        let (draft, _) = model.worked_out(draft);
+        let draft = &*draft;
         let card = rspice_simulation::analysis_preparation::analysis_draft_spec(&inputs, draft)
             .and_then(|spec| {
                 rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
@@ -2035,6 +2038,8 @@ mod binned_family_tests;
 mod design_variable_tests;
 #[cfg(test)]
 mod dispatch_parity_tests;
+#[cfg(test)]
+mod field_expression_tests;
 #[cfg(test)]
 mod named_source_tests;
 #[cfg(test)]

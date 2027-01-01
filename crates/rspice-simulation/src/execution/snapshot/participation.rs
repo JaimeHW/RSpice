@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::point_settings::CardLines;
 use super::*;
 
 /// Which positions of the declared space each authored analysis runs at.
@@ -99,12 +100,15 @@ pub(super) fn held_by_tasks(
 
 /// Expand every ordinary plan analysis across the points it declared itself at.
 ///
-/// Each point's deck is in `point_decks`. The tasks of a machine that says
-/// what it has are `weighed` against it already ([`held_by_tasks`]);
-/// elsewhere their count must fit the engine's fixed count of runs.
+/// Each point's deck is in `point_decks`, and `settings` has what a point
+/// that moves a field of an analysis makes of the tasks. The tasks of a
+/// machine that says what it has are `weighed` against it already
+/// ([`held_by_tasks`]); elsewhere their count must fit the engine's fixed
+/// count of runs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn expand_global_run_set_tasks(
     tasks: Vec<PreparedTask>,
+    settings: &PointSettings,
     pvt_points: &[PreparedPvtPoint],
     point_decks: &PointDecks,
     participation: &RunSetParticipation,
@@ -190,13 +194,20 @@ pub(super) fn expand_global_run_set_tasks(
 
     let mut expanded = Vec::with_capacity(requested);
     let mut task_points = Vec::with_capacity(requested);
-    for task in tasks {
+    // Where the decks hold the cards the points rewrite, worked out once for
+    // the decks that share a text.
+    let mut card_lines: Vec<(TaskDeck, CardLines)> = Vec::new();
+    for (position, task) in tasks.iter().enumerate() {
         let original_identity = task.instance_id;
-        let original_label = task.label.clone();
-        for point_index in participating_positions(&task, participation)? {
+        for point_index in participating_positions(task, participation)? {
             PreparationError::check_abort(abort)?;
             let point = &pvt_points[point_index];
             let mut point_task = task.clone();
+            let own_settings = settings.at(point.run_set_point_key.as_deref());
+            if let Some(own) = own_settings.and_then(|own| own[position].as_ref()) {
+                point_task.take_settings_of(own);
+            }
+            let original_label = point_task.label.clone();
             if let Some(derivation) = derivations.get(&(original_identity, point_index)) {
                 point_task.adopt_derived_identity(derivation.clone());
             }
@@ -232,6 +243,17 @@ pub(super) fn expand_global_run_set_tasks(
             let own = point_decks.point(point_index);
             let nominal_supply_voltage = own.nominal_supply_voltage;
             point_task.executable_netlist_override = own.deck.clone();
+            if let Some(settings) = own_settings {
+                let deck = point_task.deck_mut(run_deck);
+                let known = card_lines
+                    .iter()
+                    .position(|(held, _)| held.shares_text_with(deck));
+                let known = known.unwrap_or_else(|| {
+                    card_lines.push((deck.clone(), CardLines::of(deck, &tasks)));
+                    card_lines.len() - 1
+                });
+                card_lines[known].1.write(deck, &tasks, settings)?;
+            }
             point_task.pvt_point = Some(attributed_pvt_point(point).map_err(|error| {
                 PreparationError::new(
                     PreparationStage::AnalysisPlan,

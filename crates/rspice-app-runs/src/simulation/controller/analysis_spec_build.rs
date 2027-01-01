@@ -9,8 +9,17 @@ pub(super) type AnalysisInputs<'a> = rspice_simulation::analysis_preparation::An
 >;
 
 pub(super) fn analysis_inputs(model: &Model) -> AnalysisInputs<'_> {
+    analysis_inputs_under(model, &model.sim_setup)
+}
+
+/// [`analysis_inputs`] with `sim_setup` in place of the test's own: the
+/// test with its fields' expressions worked out.
+pub(super) fn analysis_inputs_under<'a>(
+    model: &'a Model,
+    sim_setup: &'a SimulationSetup,
+) -> AnalysisInputs<'a> {
     AnalysisInputs {
-        sim_setup: &model.sim_setup,
+        sim_setup,
         schematic: model.schematic.document(),
         testbench: model.testbench(),
         selected_components: &model.schematic.session.editor.selection.components,
