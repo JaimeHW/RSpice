@@ -8,7 +8,7 @@ use super::{
     working_view::{self, KeptAnalysis},
 };
 use crate::product::{AnalysisInstanceId, DatasetId};
-use crate::state::{AnalysisResult, SimulationRun};
+use crate::state::{AnalysisResult, SimulationRun, at_the_nominal_point};
 use crate::ui::tokens::Tokens;
 use egui::Ui;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
@@ -251,8 +251,12 @@ fn analysis_picker(ui: &mut Ui, state: &mut ResultsParts<'_>, offered: &[Offered
     output
         .response
         .on_hover_text("The analysis the page plots; Results lays out every one");
-    if let Some(picked) = output.picked {
-        show_on_plot_page(state, offered[picked].key);
+    if let Some(picked) = output.picked
+        && let Some(run) = state.model.simulation.active_run()
+    {
+        let index = at_the_nominal_point(run, offered[picked].index);
+        let key = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[index]);
+        show_on_plot_page(state, key);
     }
 }
 
@@ -493,20 +497,19 @@ fn settle_shown(state: &mut ResultsParts<'_>, offered: &[OfferedAnalysis]) {
 /// the one last probed, plotted or picked on the page, as the authored
 /// analysis this run solved; else the one the run's view keeps, which the
 /// reader last picked in the data browser; else the run's lead analysis, the
-/// one the toolbar's run chip names; else the first offered. With whether it
-/// is the first of those, which a run still writing does not wait past.
+/// one the toolbar's run chip names; else the first offered. Each as solved
+/// at the nominal point. With whether it is the first of those, which a run
+/// still writing does not wait past.
 fn chosen(state: ResultsReads<'_>, offered: &[OfferedAnalysis]) -> Option<(usize, bool)> {
+    let run = state.model.simulation.active_run()?;
+    let nominal = |found: &OfferedAnalysis| at_the_nominal_point(run, found.index);
     let followed = state.results.plot_page_followed;
     if let Some(found) =
         followed.and_then(|followed| offered.iter().find(|analysis| analysis.solved(followed)))
     {
-        return Some((found.index, true));
+        return Some((nominal(found), true));
     }
-    let kept = state
-        .model
-        .simulation
-        .active_run()
-        .and_then(|run| working_view::kept_analysis(state, run));
+    let kept = working_view::kept_analysis(state, run);
     if let Some(KeptAnalysis::Solved(index)) = kept
         && offered.iter().any(|analysis| analysis.draws(index))
     {
@@ -516,12 +519,12 @@ fn chosen(state: ResultsReads<'_>, offered: &[OfferedAnalysis]) -> Option<(usize
     for (rank, lead) in leading.iter().enumerate() {
         if let Some(found) = offered.iter().find(|analysis| analysis.solved(lead.id())) {
             return Some((
-                found.index,
+                nominal(found),
                 followed.is_none() && kept.is_none() && rank == 0,
             ));
         }
     }
-    offered.first().map(|analysis| (analysis.index, false))
+    offered.first().map(|analysis| (nominal(analysis), false))
 }
 
 /// Show `analysis` on the Plot page, as a probe, a plot into the dock or the

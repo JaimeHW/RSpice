@@ -212,6 +212,43 @@ fn the_data_browser_picks_the_analysis_and_the_tabs_offer_only_its_views() {
     assert_eq!((shown(&app), sheet(&app)), (Some(0), ResultViewer::Table));
 }
 
+/// A run of several points opens on the one the setup names, whichever it
+/// solved first, and on the curves it has where that point kept none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_of_several_points_opens_on_its_nominal_one() {
+    use rspice_results::provenance::AnalysisResultPvtPoint;
+    for (nominal_has_curves, opened) in [(true, 1), (false, 0)] {
+        let plan = Plan::new();
+        let mut run = plan.running(1, &[]);
+        for (celsius, nominal) in [(-40.0, false), (27.0, true), (125.0, false)] {
+            let point = AnalysisResultPvtPoint::new("", None, celsius, None, nominal)
+                .expect("a point of the run");
+            let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+                AnalysisResultSourceDomain::SimulationPlan,
+                AnalysisInstanceId::new(),
+                plan.tran,
+                ObjectRevision::INITIAL,
+                digest(0x41),
+                Vec::new(),
+            )
+            .expect("authored analysis provenance")
+            .with_pvt_point(Some(point));
+            let mut analysis = transient_analysis().with_provenance(provenance);
+            if nominal && !nominal_has_curves {
+                analysis.waveforms.clear();
+            }
+            run.add_analysis(analysis);
+        }
+        run.lifecycle = SimulationRunLifecycle::Completed;
+        let mut app = results_app(vec![run]);
+        assert!(select_result_dataset(&mut app.state.results_parts(), 0));
+        frame(&mut app);
+        assert_eq!(shown(&app), Some(opened));
+        assert_eq!(sheet(&app), ResultViewer::Waves);
+    }
+}
+
 /// The analysis the reader picked is the plan's view's: a re-run shows it
 /// once it has written it and shows what it writes until then, and a run of
 /// the plan opened later opens on it.

@@ -2697,7 +2697,7 @@ fn shown_analysis(simulation: &crate::state::SimulationState) -> Option<&Analysi
 }
 
 /// The analysis the active run opens on when nothing has picked one: its
-/// first curves, else its first analysis.
+/// first curves, else its first analysis, as solved at the nominal point.
 fn opening_analysis(state: ResultsReads<'_>) -> Option<usize> {
     let run = state.model.simulation.active_run()?;
     let kinds = run
@@ -2705,11 +2705,20 @@ fn opening_analysis(state: ResultsReads<'_>) -> Option<usize> {
         .iter()
         .map(|analysis| analysis.analysis_type)
         .collect::<Vec<_>>();
-    rspice_results::result_presentation::opening_analysis(&kinds, |index, sheet| {
+    let fills = |index: usize, sheet: ResultViewer| {
         let analysis = &run.analyses[index];
         rspice_results::renderability::viewer_can_render(sheet, analysis, |gate| {
             analysis_answers_structural_gate(state, run.dataset_id, analysis, gate)
         })
+    };
+    let first = rspice_results::result_presentation::opening_analysis(&kinds, fills)?;
+    let nominal = crate::state::at_the_nominal_point(run, first);
+    // A nominal point that kept no curves leaves the run on those it has.
+    let sheet = ResultViewer::default_sheet(kinds[first]);
+    Some(if fills(nominal, sheet) || !fills(first, sheet) {
+        nominal
+    } else {
+        first
     })
 }
 
@@ -2727,7 +2736,8 @@ pub(crate) enum ShowingRun {
 /// one its view keeps, which the reader last picked in the data browser in
 /// a run of the plan or the deck, when the run solved it. A run still
 /// writing waits for that analysis and shows what it writes meanwhile; an opened run that did
-/// not solve it opens on its curves, else on its first analysis.
+/// not solve it opens on its curves, else on its first analysis, at the
+/// nominal point.
 ///
 /// `None` once the run is settled, while it waits, and for a finished run
 /// the quick view merely draws: whatever showed that run chose its analysis.

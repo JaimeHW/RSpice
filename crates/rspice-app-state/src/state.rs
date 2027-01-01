@@ -134,8 +134,8 @@ pub use schematic::transform_preview_memo;
 pub use schematic::*;
 pub use simulation::CampaignMemberRefusal;
 pub use simulation::RunChanges;
-pub use simulation::point_name;
 pub(crate) use simulation::{JudgedAgainst, JudgedAt};
+pub use simulation::{at_the_nominal_point, point_name};
 pub use simulation::{run_reader, run_store};
 // Test-only aliases: the submodule is private, so this path is the only way
 // the tests can name an attribution's vocabulary directly.

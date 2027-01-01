@@ -86,6 +86,29 @@ fn is_at_the_nominal_point(analysis: &AnalysisResult) -> bool {
     point_of(analysis).is_none_or(|point| point.is_nominal() && point.trial().is_none())
 }
 
+/// Where `run` holds the analysis at `index` as it was solved at the nominal
+/// point; `index` itself where the run did not solve it there.
+#[must_use]
+pub fn at_the_nominal_point(run: &SimulationRun, index: usize) -> usize {
+    let solves = |analysis: &AnalysisResult| {
+        let provenance = analysis.provenance()?;
+        Some((
+            provenance.authored_source_instance_id(),
+            analysis.analysis_type,
+        ))
+    };
+    let Some(of) = run.analyses.get(index).and_then(solves) else {
+        return index;
+    };
+    if is_at_the_nominal_point(&run.analyses[index]) {
+        return index;
+    }
+    run.analyses
+        .iter()
+        .position(|analysis| is_at_the_nominal_point(analysis) && solves(analysis) == Some(of))
+        .unwrap_or(index)
+}
+
 /// The first analysis of `run` at its nominal point, else its first: a run
 /// whose rows and corners leave that point out has none there.
 pub(super) fn first_at_the_nominal_point(run: &SimulationRun) -> Option<usize> {
