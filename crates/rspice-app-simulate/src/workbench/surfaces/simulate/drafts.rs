@@ -421,13 +421,14 @@ pub(super) fn expect_list(ui: &Ui) {
 }
 
 /// Draw a field for a value over `value`, the text the deck is generated
-/// from. The field shows what is typed, `10M` or `10 kΩ`, for as long as it
-/// has the keyboard, while `value` always holds what the deck is to read,
-/// `10Meg` or `10k`: a run started with the field still open reads the same
-/// number. Text that does not read stays as it was typed, and is refused with
-/// the reason once the field lets go.
+/// from, in the row labelled `label`. The field shows what is typed, `10M` or
+/// `10 kΩ`, for as long as it has the keyboard, while `value` always holds
+/// what the deck is to read, `10Meg` or `10k`: a run started with the field
+/// still open reads the same number. Text that does not read stays as it was
+/// typed, and is refused with the reason once the field lets go.
 pub(crate) fn value_text(
     ui: &mut Ui,
+    label: &str,
     value: &mut String,
     draw: impl FnOnce(&mut Ui, &mut String) -> Response,
 ) -> Response {
@@ -463,7 +464,7 @@ pub(crate) fn value_text(
                 Err(_) => Ok(None),
             },
         };
-        note_reading(&response, read.as_ref().err().cloned());
+        note_reading(&response, label, read.as_ref().err().cloned());
         *value = match read {
             // Blanks at the ends stay, as the deck reads past them.
             Ok(Some(spelled)) if spelled != text.trim() => spelled,
@@ -493,35 +494,36 @@ fn readings_slot() -> Id {
     Id::new("rspice.simulate.unread-fields")
 }
 
-/// Note what a quantity field reads as it is typed in: `refusal`, the reason
-/// its text does not read, or that it does.
-fn note_reading(response: &Response, refusal: Option<String>) {
+/// Note what the quantity field of the row labelled `label` reads as it is
+/// typed in: `refusal`, the reason its text does not read, or that it does.
+fn note_reading(response: &Response, label: &str, refusal: Option<String>) {
     response.ctx.data_mut(|data| {
-        let unread = data.get_temp_mut_or_default::<Vec<(Id, String)>>(readings_slot());
-        unread.retain(|(field, _)| *field != response.id);
+        let unread = data.get_temp_mut_or_default::<Vec<(OpenField, String)>>(readings_slot());
+        unread.retain(|(field, _)| field.id != response.id);
         unread.extend(refusal.map(|reason| {
             let stop = if reason.ends_with('.') { "" } else { "." };
-            (response.id, format!("{reason}{stop}"))
+            let field = OpenField {
+                id: response.id,
+                label: label.to_owned(),
+            };
+            (field, format!("{reason}{stop}"))
         }));
     });
 }
 
-/// Why what `field` holds does not read, if it does not.
-pub(super) fn unread_text(ui: &Ui, field: Id) -> Option<String> {
-    let unread = ui.data(|data| data.get_temp::<Vec<(Id, String)>>(readings_slot()))?;
-    let (_, reason) = unread.into_iter().find(|(id, _)| *id == field)?;
-    Some(reason)
+/// The fields of the form whose text does not read, each with its own reason,
+/// the one typed in first in front.
+pub(super) fn unread_fields(ui: &Ui) -> Vec<(OpenField, String)> {
+    ui.data(|data| data.get_temp(readings_slot()))
+        .unwrap_or_default()
 }
 
-/// Why a field of the form that drew does not read: `field`'s own reason
-/// before that of a field left earlier.
-pub(super) fn unread_field(ui: &Ui, field: Id) -> Option<String> {
-    let unread = ui.data(|data| data.get_temp::<Vec<(Id, String)>>(readings_slot()))?;
+/// Why what `field` holds does not read, if it does not.
+pub(super) fn unread_text(ui: &Ui, field: Id) -> Option<String> {
+    let mut unread = unread_fields(ui).into_iter();
     unread
-        .iter()
-        .find(|(id, _)| *id == field)
-        .or_else(|| unread.first())
-        .map(|(_, reason)| reason.clone())
+        .find(|(unread, _)| unread.id == field)
+        .map(|(_, reason)| reason)
 }
 
 /// Before the form of an analysis of `model`'s open test draws: tell
@@ -536,7 +538,7 @@ pub(super) fn begin_form(
 ) {
     if open.is_none() {
         // Every field shows what the test holds.
-        ui.data_mut(|data| data.remove::<Vec<(Id, String)>>(readings_slot()));
+        ui.data_mut(|data| data.remove::<Vec<(OpenField, String)>>(readings_slot()));
     }
     let cue = open.map_or_else(FieldCue::default, |open| FieldCue {
         id: Some(open.field.id),

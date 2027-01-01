@@ -899,7 +899,7 @@ fn text_term(ui: &mut Ui, label: &str, value: &mut String, unit: Option<&str>, h
         let _ = drafts::text_field(ui, label, |ui| {
             let width = ui.available_width();
             match unit {
-                Some(_) => drafts::value_text(ui, value, |ui, text| {
+                Some(_) => drafts::value_text(ui, label, value, |ui, text| {
                     mono_input_with_unit(ui, label, text, width, unit)
                 }),
                 None => mono_input_with_unit(ui, label, value, width, None),

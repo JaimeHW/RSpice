@@ -333,6 +333,44 @@ fn a_value_in_another_unit_is_refused_under_its_field_with_what_it_takes() {
     assert_eq!(planned_stop(&replay.app), PLANNED_STOP, "nothing commits");
 }
 
+/// Two fields left with values they do not take: each says under itself why,
+/// in whichever order they were typed, and one put right leaves the other's
+/// reason where it is.
+#[test]
+fn two_refused_fields_each_keep_their_own_reason() {
+    let errors = |replay: &mut Replay| -> Vec<String> {
+        replay
+            .frames(Vec::new())
+            .into_iter()
+            .filter(|shown| shown.role == Role::Label)
+            .map(|shown| format!("{}{}", shown.label, shown.value))
+            .filter(|words| words.starts_with("Error: "))
+            .collect()
+    };
+    let voltage = "Error: 2 mV is a voltage; a time takes s, ms, us, ns or ps.";
+    let order = "Error: Must be below Stop time";
+    for typed in [
+        [("Start time", "5m"), ("Step time", "2 mV")],
+        [("Step time", "2 mV"), ("Start time", "5m")],
+    ] {
+        let mut replay = analyses_page();
+        for (field, text) in typed {
+            type_into(&mut replay, field, text);
+            replay.key(Key::Tab, Modifiers::NONE);
+        }
+
+        assert_eq!(errors(&mut replay), [voltage, order], "{typed:?}");
+
+        type_into(&mut replay, "Start time", "0");
+        replay.key(Key::Tab, Modifiers::NONE);
+
+        assert_eq!(errors(&mut replay), [voltage], "{typed:?}");
+        let (start, _) = field_and_focus(&mut replay, "Start time");
+        assert_eq!(start.description, "", "{typed:?}");
+        assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
+    }
+}
+
 /// `10q` names no suffix, so Run commits nothing and starts nothing: the
 /// field keeps the text, states why it does not read and has the keyboard
 /// back.

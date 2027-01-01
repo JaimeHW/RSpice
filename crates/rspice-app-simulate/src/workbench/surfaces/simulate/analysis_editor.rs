@@ -247,20 +247,27 @@ pub(super) fn analysis_editor(
     {
         keyed.push(("Name".to_owned(), reason.clone()));
     }
-    if let Some((id, label, reason)) = cx
+    if let Some(open) = cx
         .state
         .open_draft
         .as_ref()
         .filter(|open| open.edit.instance() == selected.id)
-        .and_then(|open| Some((open.field.id, &open.field.label, open.refusal.clone()?)))
     {
-        // The field knows what it takes, and says why it does not read its
-        // text; the check of the draft knows only that it is no number.
-        let unread = drafts::unread_text(ui, id).is_some();
-        match keyed.iter_mut().find(|(field, _)| field == label) {
-            Some((_, stated)) if unread => *stated = reason,
-            Some(_) => {}
-            None => keyed.push((label.clone(), reason)),
+        // A field knows what it takes, and says why it does not read its
+        // text; the check of the draft knows only that it is no number. The
+        // one being typed in says nothing new before it lets go.
+        for (field, reason) in drafts::unread_fields(ui) {
+            let reason = drafts::field_reason(&field.label, &reason);
+            match keyed.iter_mut().find(|(label, _)| *label == field.label) {
+                Some((_, stated)) => *stated = reason,
+                None if ui.memory(|memory| memory.has_focus(field.id)) => {}
+                None => keyed.push((field.label, reason)),
+            }
+        }
+        if let Some(reason) = &open.refusal
+            && !keyed.iter().any(|(label, _)| *label == open.field.label)
+        {
+            keyed.push((open.field.label.clone(), reason.clone()));
         }
     }
     let focus = cx
@@ -493,13 +500,17 @@ fn settle_fields(
                 DraftEdit::Analysis { draft, .. } => drafts::same_draft(draft, &working),
                 DraftEdit::AnalysisOption { .. } => true,
             };
+        let refused_in = |field: &OpenField, problem: &str| {
+            let reason = drafts::field_reason(&field.label, problem);
+            (field.clone(), reason)
+        };
         let outcome = if still_refused {
-            Err(held.refusal.clone().unwrap_or_default())
+            Err((held.field.clone(), held.refusal.clone().unwrap_or_default()))
         } else {
             match &held.edit {
                 DraftEdit::Analysis { .. } if drafts::same_draft(&working, committed) => Ok(()),
                 DraftEdit::Analysis { .. } => {
-                    let problem = drafts::unread_field(ui, held.field.id).or_else(|| {
+                    let problem = drafts::unread_text(ui, held.field.id).or_else(|| {
                         drafts::new_problem(
                             cx.model,
                             &mut cx.state.periodic_sources,
@@ -508,26 +519,30 @@ fn settle_fields(
                             &held.field.label,
                         )
                     });
-                    match problem {
-                        None => {
+                    // This field is right now, but one left earlier is not:
+                    // the form is kept for that one, with its reason.
+                    let unread = drafts::unread_fields(ui).into_iter().next();
+                    match (problem, unread) {
+                        (Some(problem), _) => Err(refused_in(&held.field, &problem)),
+                        (None, Some((field, problem))) => Err(refused_in(&field, &problem)),
+                        (None, None) => {
                             commit_draft(cx, instance, working.clone(), Some(&held.field.label));
                             Ok(())
                         }
-                        Some(problem) => Err(drafts::field_reason(&held.field.label, &problem)),
                     }
                 }
                 DraftEdit::AnalysisOption { option, text, .. } => {
                     drafts::commit_option(cx, instance, *option, text)
-                        .map_err(|problem| drafts::field_reason(&held.field.label, &problem))
+                        .map_err(|problem| refused_in(&held.field, &problem))
                 }
             }
         };
         match outcome {
             Ok(()) => changed = true,
-            Err(reason) => refusal = Some((reason, !still_refused)),
+            Err((field, reason)) => refusal = Some((field, reason, !still_refused)),
         }
     }
-    if let (Some((reason, new)), Some(held)) = (refusal, held.as_ref()) {
+    if let (Some((field, reason, new)), Some(held)) = (refusal, held.as_ref()) {
         // Set aside, uncommitted and outlined, in its field. Enter there
         // keeps the keyboard in it. A move to another of the analysis's own
         // fields or a press elsewhere leaves it, so what is typed next lands
@@ -544,7 +559,7 @@ fn settle_fields(
             other @ DraftEdit::AnalysisOption { .. } => other.clone(),
         };
         cx.state.open_draft = Some(OpenDraft {
-            field: held.field.clone(),
+            field,
             edit,
             refusal: Some(reason),
             unread: None,

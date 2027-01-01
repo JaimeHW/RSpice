@@ -276,7 +276,7 @@ pub(super) fn full_width_field<R>(
 /// control height of the row it stands in, a field tall in a form's row.
 pub(super) fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> Response {
     drafts::text_field(ui, label, |ui| {
-        drafts::value_text(ui, value, |ui, text| {
+        drafts::value_text(ui, label, value, |ui, text| {
             let response = ui.add_sized(
                 vec2(width, control_height(ui)),
                 egui::TextEdit::singleline(text)
@@ -540,7 +540,7 @@ pub(super) fn placeholder_input(
 ) -> Response {
     let t = Tokens::get(ui.ctx());
     drafts::text_field(ui, label, |ui| {
-        drafts::value_text(ui, value, |ui, text| {
+        drafts::value_text(ui, label, value, |ui, text| {
             let response = ui.add_sized(
                 vec2(width, control_height(ui)),
                 egui::TextEdit::singleline(text)
