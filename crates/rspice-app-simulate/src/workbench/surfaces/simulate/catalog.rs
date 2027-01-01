@@ -242,30 +242,57 @@ fn empty_line(ui: &mut Ui, text: &str) {
 pub const ANALYSIS_CATALOG_SEARCH_LABEL: &str = "Search the analysis catalogue";
 
 /// The kinds whose name, card, detail, group or preview mark holds `query`,
-/// ignoring case, in manifest order.
+/// ignoring case: first those whose name holds it, then those whose card does,
+/// then the rest, each in manifest order but for a name or a card that is the
+/// query or starts with it, which comes before one that only holds it.
 pub(super) fn filtered_catalog_kinds(query: &str) -> Vec<AnalysisKind> {
     let query = query.trim().to_lowercase();
-    AnalysisKind::MANIFEST_ORDER
+    if query.is_empty() {
+        return AnalysisKind::MANIFEST_ORDER.to_vec();
+    }
+    let mut found = AnalysisKind::MANIFEST_ORDER
         .into_iter()
-        .filter(|kind| {
-            // One field to a line, so a query never matches across the seam
-            // between two of them.
-            query.is_empty()
-                || [
-                    kind.stable_id(),
-                    kind.code(),
-                    kind.label(),
-                    kind.card().unwrap_or_default(),
-                    kind.detail(),
-                    analysis_catalog_group(*kind),
-                    if is_preview(*kind) { PREVIEW } else { "" },
-                    if is_preview(*kind) { PREVIEW_HOVER } else { "" },
-                ]
-                .join("\n")
-                .to_lowercase()
-                .contains(&query)
-        })
-        .collect()
+        .filter_map(|kind| Some((catalog_rank(kind, &query)?, kind)))
+        .collect::<Vec<_>>();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, kind)| kind).collect()
+}
+
+/// How well `kind` answers `query`, in lower case, the lowest best; `None`
+/// where nothing of it holds the query.
+fn catalog_rank(kind: AnalysisKind, query: &str) -> Option<(u8, u8)> {
+    let holds = |text: &str, query: &str| {
+        let text = text.to_lowercase();
+        if text == query {
+            Some(0)
+        } else if text.starts_with(query) {
+            Some(1)
+        } else {
+            text.contains(query).then_some(2)
+        }
+    };
+    if let Some(how) = holds(kind.label(), query) {
+        return Some((0, how));
+    }
+    let card = query.strip_prefix('.').unwrap_or(query);
+    let cards = [kind.stable_id(), kind.code(), kind.card().unwrap_or(".")];
+    if let Some(how) = cards
+        .into_iter()
+        .filter_map(|text| holds(text.strip_prefix('.').unwrap_or(text), card))
+        .min()
+    {
+        return Some((1, how));
+    }
+    let preview: &[&str] = if is_preview(kind) {
+        &[PREVIEW, PREVIEW_HOVER]
+    } else {
+        &[]
+    };
+    [kind.detail(), analysis_catalog_group(kind)]
+        .iter()
+        .chain(preview)
+        .any(|text| holds(text, query).is_some())
+        .then_some((2, 0))
 }
 
 #[cfg(test)]
@@ -434,8 +461,36 @@ mod tests {
         );
     }
 
+    /// A search lists a kind it finds by its name before one it finds by its
+    /// card, and both before one whose description alone holds the words.
+    #[test]
+    fn a_search_lists_a_name_before_a_card_before_a_description() {
+        let noise = filtered_catalog_kinds("noise");
+        assert_eq!(noise[0], AnalysisKind::Noise);
+        let named = noise
+            .iter()
+            .take_while(|kind| kind.label().to_lowercase().contains("noise"))
+            .count();
+        assert!(
+            noise[named..]
+                .iter()
+                .all(|kind| !kind.label().to_lowercase().contains("noise")),
+            "{noise:?}"
+        );
+        assert!(noise[named..].contains(&AnalysisKind::Transient));
+        for typed in ["tran", ".tran", "TRAN"] {
+            assert_eq!(
+                filtered_catalog_kinds(typed)[0],
+                AnalysisKind::Transient,
+                "{typed}"
+            );
+        }
+        assert_eq!(filtered_catalog_kinds("ac")[0], AnalysisKind::Ac);
+        assert_eq!(filtered_catalog_kinds(".dc")[0], AnalysisKind::DcSweep);
+    }
+
     /// Typing narrows the table, and Enter adds the row it leaves selected:
-    /// "noise" finds Transient first, by its noise block.
+    /// "noise" finds Noise first, by its name.
     #[test]
     fn enter_adds_the_first_kind_the_search_finds() {
         let mut catalogue = Catalogue::open();
@@ -443,7 +498,7 @@ mod tests {
         assert_eq!(catalogue.setup.session.palette_query, "noise");
         assert_eq!(catalogue.chosen, None);
         catalogue.press(egui::Key::Enter);
-        assert_eq!(catalogue.chosen, Some(AnalysisKind::Transient));
+        assert_eq!(catalogue.chosen, Some(AnalysisKind::Noise));
         assert!(
             catalogue.setup.session.palette_open,
             "the catalogue stays open until the kind it chose is added"
