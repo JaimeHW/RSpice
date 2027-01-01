@@ -912,7 +912,9 @@ endmodule
             .find_map(|task| task.spec_options.pnoise.as_ref())
             .unwrap();
         assert_eq!(config.noise_ref, PnoiseReference::Input);
-        assert_eq!(config.input_source, "Iprobe");
+        // The simulator's parser reads a source's name in capitals, as it
+        // reads every name of a card.
+        assert_eq!(config.input_source, "IPROBE");
         assert_eq!(config.input_sideband, 1);
         assert!(config.integrated_noise);
         assert!(matches!(
