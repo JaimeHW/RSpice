@@ -5,6 +5,7 @@
 //! field in °C, `27`, `27 °C`, `300 K` and `80 °F` are all temperatures.
 
 use super::parse::{spice_suffix_scale, suffix_of};
+use super::typed::{farad_or_femto, known_unit, part_code_spelling, without_name};
 use super::{
     QuantityInputError, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
     exact_engineering_value, parse_ui_quantity,
@@ -70,9 +71,12 @@ impl<'a> StatedUnit<'a> {
         if text.is_empty() {
             return Err(QuantityInputError::Empty);
         }
+        if let Some(spelled) = part_code_spelling(text, self.unit) {
+            return self.read(&spelled, policy, locale);
+        }
         let kind = self.kind();
         if kind == QuantityInputKind::EngineeringScalar {
-            return parse_ui_quantity(self.without_unit(text), kind, policy, locale);
+            return self.read_scalar(text, policy, locale);
         }
         let in_this_unit = match (kind, suffix_of(text)) {
             (QuantityInputKind::Angle, "")
@@ -92,6 +96,32 @@ impl<'a> StatedUnit<'a> {
         parse_ui_quantity(number, QuantityInputKind::EngineeringScalar, policy, locale)
     }
 
+    /// What `text` says in a unit that only takes a scale in front of it.
+    fn read_scalar(
+        self,
+        text: &str,
+        policy: QuantityPresentationPolicy,
+        locale: UiNumberLocale,
+    ) -> Result<f64, QuantityInputError> {
+        let number = self.without_unit(text);
+        if self.unit == "F" && number.ends_with('F') {
+            let digits = number.trim_end_matches('F').trim_end();
+            if digits.contains(['e', 'E']) {
+                return parse_ui_quantity(digits, self.kind(), policy, locale);
+            }
+            if suffix_of(digits).is_empty() {
+                return Err(farad_or_femto(digits));
+            }
+        }
+        parse_ui_quantity(number, self.kind(), policy, locale).or_else(|error| {
+            // A field that states no unit takes the one that is written.
+            match known_unit(text).filter(|_| self.unit.is_empty()) {
+                Some(unit) => StatedUnit::of(unit).read(text, policy, locale),
+                None => Err(error),
+            }
+        })
+    }
+
     /// What `text` says, in this unit, in a field that is compared with
     /// results and never written into a netlist: a limit, a goal, a spread.
     /// The unit is understood, so in a field in hertz `10M` is ten megahertz.
@@ -102,9 +132,12 @@ impl<'a> StatedUnit<'a> {
         locale: UiNumberLocale,
     ) -> Result<f64, QuantityInputError> {
         let text = text.trim();
+        if let Some(spelled) = part_code_spelling(text, self.unit) {
+            return self.read_understood(&spelled, policy, locale);
+        }
         match self.kind() {
             QuantityInputKind::EngineeringScalar => {
-                let number = text.strip_suffix(self.unit).unwrap_or(text).trim_end();
+                let number = without_name(text, self.unit).unwrap_or(text).trim_end();
                 parse_ui_quantity(number, self.kind(), policy, locale)
             }
             QuantityInputKind::Time | QuantityInputKind::Frequency => {
@@ -134,7 +167,7 @@ impl<'a> StatedUnit<'a> {
     /// m of `2m` as milli, and so they stay. In a field in teslas a last T is
     /// the unit.
     fn without_unit(self, text: &str) -> &str {
-        let Some(number) = text.strip_suffix(self.unit) else {
+        let Some(number) = without_name(text, self.unit) else {
             return text;
         };
         let scale = |text| spice_suffix_scale(suffix_of(text)).0;
@@ -238,6 +271,9 @@ mod tests {
         assert_eq!(read_in("0.4 T", "T"), Ok(0.4));
         assert_eq!(read_in("10MΩ", "Ω"), Ok(10e6));
         assert!(read_in("10F", "F").is_err(), "the simulator reads femto");
+        assert_eq!(read_in("4k7", "Ω"), Ok(4.7e3));
+        assert_eq!(read_in("10k ohm", "Ω"), Ok(10e3));
+        assert_eq!(read_in("4n7", "s"), Ok(4.7e-9));
         assert_eq!(read("10M"), Ok(10e6));
     }
 

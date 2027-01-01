@@ -11,6 +11,7 @@ mod parse;
 mod preferences;
 mod standard_series;
 mod stated_unit;
+mod typed;
 
 pub use axis_caption::{axis_caption, axis_caption_read_in};
 pub use elapsed::format_elapsed;
@@ -27,3 +28,4 @@ pub use preferences::{
 };
 pub use standard_series::ESeries;
 pub use stated_unit::StatedUnit;
+pub use typed::part_code_spelling;

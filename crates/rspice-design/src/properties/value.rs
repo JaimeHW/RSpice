@@ -7,8 +7,8 @@ use rspice_core_netlist::netlist::expr::{
 use rspice_core_netlist::netlist::lexer::parse_spice_value_complete;
 use rspice_vocabulary::property::deck_number_spelling;
 use rspice_vocabulary::quantity::{
-    QuantityInputError, QuantityInputKind, QuantityPresentationPolicy, StatedUnit, UiNumberLocale,
-    exact_engineering_value,
+    EngineeringSuffixPolicy, QuantityInputKind, QuantityPresentationPolicy, StatedUnit,
+    UiNumberLocale, exact_engineering_value,
 };
 
 /// What the text of a number field says.
@@ -36,8 +36,7 @@ pub fn read_number_source(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Result<NumberSource, String> {
-    let typed = typed_spelling(def, text, policy);
-    let text = typed.trim();
+    let text = text.trim();
     if text.is_empty() {
         return if def.required {
             Err(format!("{} is required.", def.display_name))
@@ -45,39 +44,31 @@ pub fn read_number_source(
             Ok(NumberSource::Empty)
         };
     }
-    let quantity = |text: &str| stated_unit(def).read(text, policy, locale);
-    let refused = match quantity(text) {
+    // In a Verilog-A module's number a bare `M` is mega whatever the reader
+    // chose for the netlist's.
+    let policy = if def.verilog_numbers {
+        QuantityPresentationPolicy {
+            engineering_suffixes: EngineeringSuffixPolicy::StrictRspice,
+            ..policy
+        }
+    } else {
+        policy
+    };
+    let unit = stated_unit(def);
+    let refused = match unit.read(text, policy, locale) {
         Ok(value) => {
             def.validate(&PropertyValue::number(value))?;
             return Ok(NumberSource::Quantity(value));
         }
-        // The simulator would take the text for another number than the
-        // reader means, so it is no formula either.
-        Err(error @ QuantityInputError::SpiceReadsDifferently(_)) => return Err(error.to_string()),
         Err(error) => error,
     };
-    read_formula(def, text, &refused.to_string()).or_else(|error| {
-        let value = resistor_code_spelling(text)
-            .and_then(|spelled| quantity(&spelled).ok())
-            .ok_or(error)?;
-        def.validate(&PropertyValue::number(value))?;
-        Ok(NumberSource::Quantity(value))
-    })
-}
-
-/// What is typed in `def` in the simulator's spelling, which stored text and
-/// formulas are read in: a bare `M` is mega in a field, and always where the
-/// field holds a Verilog-A module's number.
-fn typed_spelling(
-    def: &PropertyDefinition,
-    text: &str,
-    policy: QuantityPresentationPolicy,
-) -> String {
-    if def.verilog_numbers {
-        deck_number_spelling(text)
-    } else {
-        policy.deck_spelling(text)
-    }
+    // The simulator would take such a text for another number than the
+    // reader means, so it is no formula either.
+    let spelled = match unit.deck_text(text, policy, locale) {
+        Err(error) if error.asks_for_another_spelling() => return Err(error.to_string()),
+        spelled => spelled.unwrap_or_else(|_| policy.deck_spelling(text)),
+    };
+    read_formula(def, &spelled, &refused.to_string())
 }
 
 /// `text` as a formula. `not_a_quantity` is why it is no number of the
@@ -227,36 +218,6 @@ pub fn stored_number_text(def: &PropertyDefinition, typed: &str, source: &Number
     exact_engineering_value(value)
 }
 
-/// The engineering spelling of a value written in resistor code, where the
-/// scale letter stands in the decimal point (IEC 60062): `4k7` is `4.7k`,
-/// `1R5` is `1.5`, `2M2` is `2.2Meg`, `6n8` is `6.8n`. `None` for any other
-/// text, so `1N4148`, `10k` and `1.5k` are left to the ordinary parser.
-///
-/// A part's field reads this spelling; the number parser itself does not, so
-/// the deck, the plan and a measurement never take `4k7` for a number.
-pub fn resistor_code_spelling(text: &str) -> Option<String> {
-    let text = text.trim();
-    let (index, letter) = text.char_indices().find(|(_, c)| !c.is_ascii_digit())?;
-    let whole = &text[..index];
-    let fraction = &text[index + letter.len_utf8()..];
-    if whole.is_empty() || fraction.is_empty() || !fraction.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let scale = match letter {
-        'R' | 'r' => "",
-        'p' => "p",
-        'n' => "n",
-        'u' | '\u{b5}' | '\u{3bc}' => "u",
-        'm' => "m",
-        'k' | 'K' => "k",
-        'M' => "Meg",
-        'G' => "G",
-        'T' => "T",
-        _ => return None,
-    };
-    Some(format!("{whole}.{fraction}{scale}"))
-}
-
 /// Read a number field that does not take the start of a number for one.
 pub fn parse_number_source(
     def: &PropertyDefinition,
@@ -319,7 +280,9 @@ fn property_value(source: NumberSource) -> PropertyValue {
 /// The unit the field `def` states, and whether its number is a value in it
 /// or the difference between two: `temp` is a device's temperature, any other
 /// field in degrees Celsius a rise.
-fn stated_unit(def: &PropertyDefinition) -> StatedUnit<'_> {
+/// The unit `def`'s field states.
+#[must_use]
+pub fn stated_unit(def: &PropertyDefinition) -> StatedUnit<'_> {
     let unit = def.unit.as_deref().unwrap_or_default();
     if unit == "°C" && !def.name.eq_ignore_ascii_case("temp") {
         StatedUnit::difference_in(unit)
@@ -625,6 +588,42 @@ mod tests {
         );
     }
 
+    /// A number and its unit read alike with and without a space between them,
+    /// and one that can be two numbers is refused with both.
+    #[test]
+    fn a_value_field_reads_a_unit_after_a_space() {
+        let read = |unit: &str, text: &str| {
+            let field = PropertyDefinition::new("x").with_unit(unit);
+            read_number_source(&field, text, Default::default(), Default::default())
+        };
+        for (unit, text, value) in [
+            ("V", "3.3 V", 3.3),
+            ("V", "3300 mV", 3.3),
+            ("\u{3a9}", "1 k\u{3a9}", 1e3),
+            ("\u{3a9}", "10k ohm", 10e3),
+            ("F", "4.7 nF", 4.7e-9),
+            ("A", "10 uA", 10e-6),
+            ("H", "10 K", 10e3),
+        ] {
+            assert_eq!(
+                read(unit, text),
+                Ok(NumberSource::Quantity(value)),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            read("s", "1M"),
+            Err(
+                "1M is a million seconds. Write 1m for a millisecond, or 1Meg if you mean it."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            read("V", "3,3*2"),
+            Err("Decimals take a point: 3.3*2.".to_owned())
+        );
+    }
+
     /// A resistance, a capacitance and an inductance written in resistor
     /// code read as the value the code stands for; text that is not resistor
     /// code is refused as before, with the parser's own reason.
@@ -666,10 +665,12 @@ mod tests {
                 "{text} reads {value}"
             );
         }
-        assert_eq!(resistor_code_spelling("4k7").as_deref(), Some("4.7k"));
-        assert_eq!(resistor_code_spelling("1N4148"), None);
-        assert_eq!(resistor_code_spelling("10k"), None);
-        assert_eq!(resistor_code_spelling("1.5k"), None);
-        assert!(read(&resistance, "1k5k").is_err());
+        for (definition, text) in [
+            (&resistance, "1k5k"),
+            (&resistance, "1N4148"),
+            (&capacitance, "4R7"),
+        ] {
+            assert!(read(definition, text).is_err(), "{text}");
+        }
     }
 }

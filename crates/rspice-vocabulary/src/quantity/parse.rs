@@ -3,11 +3,13 @@
 //! Accepts SPICE suffixes, engineering prefixes, and plain exponents,
 //! resolved against the field's expected kind. A typed `M` is mega, as every
 //! editor's fields read it, unless the reader chose SPICE's spelling, where it
-//! is milli and mega is `Meg`.
+//! is milli and mega is `Meg`. In a time it is refused, for the reader may
+//! mean either.
 
 use std::fmt;
 
 use super::engineering::scaled_decimal;
+use super::typed::{is_million_seconds, million_seconds};
 use super::{
     DecimalSeparatorInput, EngineeringSuffixPolicy, QuantityPresentationPolicy, TimeFrequencyInput,
 };
@@ -108,20 +110,31 @@ pub fn parse_ui_quantity(
     Ok(si)
 }
 
-fn normalize_decimal_separator(
-    text: &str,
+/// The decimal mark in force: a point, or the computer's where the reader
+/// follows it.
+pub(super) fn decimal_mark(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
-) -> Result<String, QuantityInputError> {
+) -> Result<char, QuantityInputError> {
     let decimal = match policy.decimal_separator_input {
         DecimalSeparatorInput::PeriodEverywhere => '.',
         DecimalSeparatorInput::LocaleAwareUiPortableFiles => {
             locale.decimal_separator.unwrap_or('.')
         }
     };
-    if decimal != '.' && decimal != ',' {
-        return Err(QuantityInputError::UnsupportedDecimalSeparator(decimal));
+    if decimal == '.' || decimal == ',' {
+        Ok(decimal)
+    } else {
+        Err(QuantityInputError::UnsupportedDecimalSeparator(decimal))
     }
+}
+
+fn normalize_decimal_separator(
+    text: &str,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> Result<String, QuantityInputError> {
+    let decimal = decimal_mark(policy, locale)?;
     // A minus sign copied from a table is the one a keyboard has.
     let text = text.replace('\u{2212}', "-");
     if decimal == ',' {
@@ -130,7 +143,12 @@ fn normalize_decimal_separator(
         }
         Ok(text.replace(',', "."))
     } else if text.contains(',') {
-        Err(QuantityInputError::AmbiguousDecimalSeparator)
+        if text.contains('.') || text.matches(',').count() > 1 {
+            return Err(QuantityInputError::AmbiguousDecimalSeparator);
+        }
+        Err(QuantityInputError::DecimalComma {
+            pointed: text.replace(',', "."),
+        })
     } else {
         Ok(text)
     }
@@ -144,7 +162,7 @@ pub(super) fn suffix_of(text: &str) -> &str {
     number[numeric_prefix_len(&number.replace(',', "."))..].trim()
 }
 
-fn numeric_prefix_len(source: &str) -> usize {
+pub(super) fn numeric_prefix_len(source: &str) -> usize {
     let bytes = source.as_bytes();
     let mut index = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
     let mut digits = 0;
@@ -208,6 +226,9 @@ fn parse_time_or_frequency(
             parse_prefix(typed, prefix, unit, policy.engineering_suffixes)?,
         ));
     }
+    if infer && is_million_seconds(QuantityInputKind::Time, suffix, policy) && unit == "s" {
+        return Err(million_seconds(number));
+    }
     let suffix_read = match unit {
         "Hz" => mega_spelled_out(suffix, policy.engineering_suffixes),
         _ => suffix,
@@ -232,8 +253,8 @@ fn mega_spelled_out(suffix: &str, policy: EngineeringSuffixPolicy) -> &str {
 /// way a SPICE deck writes a time: `49n`, `2.5p`, `10meg`, `1m`.
 ///
 /// Read as the engine reads the same text, case folded, so a value typed here
-/// and the same characters in a deck are one number. In a time `M` is milli,
-/// since no one means a megasecond. `None` when the suffix is no scale at all.
+/// and the same characters in a deck are one number. `None` when the suffix is
+/// no scale at all.
 fn bare_scale(number: &str, value: f64, suffix: &str) -> Option<f64> {
     let multiplier = match suffix.to_ascii_lowercase().as_str() {
         "f" => 1e-15,
@@ -475,7 +496,14 @@ pub enum QuantityInputError {
     /// Strict spelling refuses a prefix and unit the engine reads as another
     /// value (`mHz` is megahertz to SPICE).
     SpiceReadsDifferently(String),
+    /// A number with more than one mark that can be the decimal one.
     AmbiguousDecimalSeparator,
+    /// A decimal comma where decimals take a point: the text with one.
+    DecimalComma {
+        pointed: String,
+    },
+    /// A number that can be read in two ways: the sentence that says both.
+    TwoReadings(String),
     UnsupportedDecimalSeparator(char),
     BelowAbsoluteZero,
 }
@@ -501,7 +529,11 @@ impl fmt::Display for QuantityInputError {
                     "SPICE reads {spelling} as another value; use an exponent"
                 )
             }
-            Self::AmbiguousDecimalSeparator => f.write_str("ambiguous decimal separator"),
+            Self::AmbiguousDecimalSeparator => {
+                f.write_str("Write one decimal mark, and nothing between the thousands: 1000.5.")
+            }
+            Self::DecimalComma { pointed } => write!(f, "Decimals take a point: {pointed}."),
+            Self::TwoReadings(sentence) => f.write_str(sentence),
             Self::UnsupportedDecimalSeparator(separator) => {
                 write!(f, "unsupported locale decimal separator: {separator}")
             }
@@ -511,6 +543,19 @@ impl fmt::Display for QuantityInputError {
 }
 
 impl QuantityInputError {
+    /// Whether the text is a number its reader has to write in another way,
+    /// so that nothing else is tried on it.
+    #[must_use]
+    pub const fn asks_for_another_spelling(&self) -> bool {
+        matches!(
+            self,
+            Self::SpiceReadsDifferently(_)
+                | Self::AmbiguousDecimalSeparator
+                | Self::DecimalComma { .. }
+                | Self::TwoReadings(_)
+        )
+    }
+
     /// `typed` refused for its unit `suffix`, saying what the field `takes`.
     fn unit(typed: &str, suffix: &str, takes: &'static str) -> Self {
         let typed = typed.to_owned();
@@ -605,10 +650,9 @@ mod tests {
     }
 
     /// A time field reads a SPICE scale suffix with no unit the way a deck
-    /// does, so `49n` typed into a pulse width is 49 ns. A frequency reads the
-    /// same suffixes but refuses `M` and `m`, which SPICE takes for milli and
-    /// every other tool for mega, and says what to write instead. Requiring
-    /// the unit refuses them all.
+    /// does, so `49n` typed into a pulse width is 49 ns. A time refuses a bare
+    /// `M`, which SPICE takes for milli and every other tool for mega, and says
+    /// what to write instead. Requiring the unit refuses them all.
     #[test]
     fn a_time_or_frequency_takes_a_spice_scale_suffix_without_its_unit() {
         let infer = QuantityPresentationPolicy::default();
@@ -625,7 +669,6 @@ mod tests {
             ("1µ", 1e-6),
             ("2.5p", 2.5e-12),
             ("1m", 1e-3),
-            ("1M", 1e-3),
             ("3f", 3e-15),
             ("2k", 2e3),
             ("1meg", 1e6),
@@ -797,7 +840,7 @@ mod tests {
     }
 
     /// A bare `M` typed in a field is mega and `m` milli, in a frequency as in
-    /// a value; a time has no mega, and SPICE's spelling, where the reader
+    /// a value; a time refuses the `M`, and SPICE's spelling, where the reader
     /// chose it, reads both as milli.
     #[test]
     fn a_typed_m_is_mega_and_a_small_m_milli() {
@@ -818,7 +861,11 @@ mod tests {
             assert_eq!(read("10m", kind, ours), Ok(1e-2), "{kind:?}");
             assert_eq!(read("10M", kind, spice), Ok(1e-2), "{kind:?}");
         }
-        assert_eq!(read("10M", QuantityInputKind::Time, ours), Ok(1e-2));
+        assert_eq!(read("10M", QuantityInputKind::Time, spice), Ok(1e-2));
+        assert!(matches!(
+            read("10M", QuantityInputKind::Time, ours),
+            Err(QuantityInputError::TwoReadings(_))
+        ));
     }
 
     /// SPICE spelling is the engine's: `MHz` is megahertz whatever its case,
@@ -923,7 +970,7 @@ mod tests {
                     decimal_separator: Some(','),
                 },
             ),
-            Err(QuantityInputError::AmbiguousDecimalSeparator)
+            Err(QuantityInputError::DecimalComma { .. })
         ));
     }
 
