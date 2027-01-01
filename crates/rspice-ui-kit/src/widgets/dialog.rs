@@ -939,7 +939,9 @@ impl<'a> Dialog<'a> {
     /// margins, and the whole viewport where a narrow layout runs edge to
     /// edge. For a manager whose list takes whatever height it is given and
     /// scrolls inside it, so the surface never answers to how many rows
-    /// there are.
+    /// there are. Every dialog whose list a typed filter shortens is one:
+    /// left to its content, its surface shrinks about the window's centre
+    /// and carries the filter down the window under whoever types in it.
     pub fn fill_available_height(mut self) -> Self {
         self.fill_available_height = true;
         self
@@ -1464,6 +1466,12 @@ impl<'a> Dialog<'a> {
                         vec2(ui.available_width(), body_max_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
+                            // The footer stands at the bottom of a surface
+                            // that keeps its height, however little of the
+                            // body is drawn.
+                            if fill_surface_height {
+                                ui.set_min_height(body_max_height);
+                            }
                             Frame::NONE
                                 .inner_margin(if self.flush_body {
                                     Margin::same(0)

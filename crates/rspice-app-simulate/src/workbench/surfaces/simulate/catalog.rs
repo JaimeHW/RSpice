@@ -86,6 +86,7 @@ pub(super) fn analysis_catalog_window(
         .size(DialogSize::WideWorkflow)
         .initial_focus(DialogInitialFocus::BodyControl)
         .primary_enabled(!filtered_catalog_kinds(&query).is_empty())
+        .fill_available_height()
         .flush_body()
         .manual_body_scroll()
         .show_with_initial_body_focus(ctx, |ui| {
@@ -325,6 +326,39 @@ mod tests {
             *shapes = output.shapes;
         }
 
+        /// How high the dialog's title and its button stand, which are its
+        /// top and its bottom.
+        fn stands(&self) -> Vec<(String, f32)> {
+            let mut painted = self.painted();
+            painted.retain(|(text, _)| matches!(text.as_str(), "Add analysis" | "Add"));
+            assert_eq!(painted.len(), 2, "the title and the button: {painted:?}");
+            painted
+        }
+
+        /// Every text painted where it shows, and how high, from the top.
+        fn painted(&self) -> Vec<(String, f32)> {
+            fn collect(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, f32)>) {
+                match shape {
+                    egui::epaint::Shape::Text(text) if clip.contains(text.pos) => {
+                        out.push((text.galley.job.text.clone(), text.pos.y));
+                    }
+                    egui::epaint::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            collect(shape, clip, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut painted = Vec::new();
+            for clipped in &self.shapes {
+                collect(&clipped.shape, clipped.clip_rect, &mut painted);
+            }
+            painted.sort_by(|a, b| a.1.total_cmp(&b.1));
+            painted
+        }
+
         fn press(&mut self, key: egui::Key) {
             self.frame(vec![egui::Event::Key {
                 key,
@@ -343,28 +377,9 @@ mod tests {
         /// into is what separates a row that is on screen from one that is
         /// merely drawn.
         fn visible_names(&mut self) -> Vec<String> {
-            fn collect(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, f32)>) {
-                match shape {
-                    egui::epaint::Shape::Text(text) if clip.contains(text.pos) => {
-                        out.push((text.galley.job.text.clone(), text.pos.y));
-                    }
-                    egui::epaint::Shape::Vec(shapes) => {
-                        for shape in shapes {
-                            collect(shape, clip, out);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
             self.frame(Vec::new());
-            let mut painted = Vec::new();
-            for clipped in &self.shapes {
-                collect(&clipped.shape, clipped.clip_rect, &mut painted);
-            }
-            painted.sort_by(|a, b| a.1.total_cmp(&b.1));
             let names = AnalysisKind::MANIFEST_ORDER.map(AnalysisKind::label);
-            painted
+            self.painted()
                 .into_iter()
                 .map(|(text, _)| text)
                 .filter(|text| names.contains(&text.as_str()))
@@ -433,6 +448,19 @@ mod tests {
             catalogue.setup.session.palette_open,
             "the catalogue stays open until the kind it chose is added"
         );
+    }
+
+    /// The dialog stands still while the search narrows its list, to nothing
+    /// too.
+    #[test]
+    fn the_dialog_keeps_its_place_however_few_kinds_match() {
+        let mut catalogue = Catalogue::open();
+        let opened = catalogue.stands();
+        for typed in ["a", "c", "x", "x"] {
+            catalogue.frame(vec![egui::Event::Text(typed.to_owned())]);
+            assert_eq!(catalogue.stands(), opened, "after typing {typed}");
+        }
+        assert!(filtered_catalog_kinds(&catalogue.setup.session.palette_query).is_empty());
     }
 
     /// The groups head the kinds they name, and a search shows none.

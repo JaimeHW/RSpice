@@ -262,6 +262,7 @@ impl RSpiceApp {
                 "Search every discoverable command by name, stable identity, category, or shortcut.",
             )
             .size(DialogSize::Manager)
+            .fill_available_height()
             .hint(&hint)
             .show(ctx, |ui| {
                 let t = Tokens::get(ui.ctx());
