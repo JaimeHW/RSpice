@@ -582,6 +582,26 @@ fn an_operating_point_and_the_analyses_beside_it_are_one_point() {
     assert_eq!(build(&specifications, &policy, &run, None).points.len(), 2);
 }
 
+/// A row names where its worst value was among several points. A run of one
+/// point has nowhere else, and a drawn test has no deck to name.
+#[test]
+fn a_worst_value_is_placed_only_among_several_points() {
+    let specifications = vec![limit("gain", Some(40.0), None, "dB")];
+    let policy = SpecificationPolicy::default();
+    let placed = |analyses| {
+        let sheet = build(&specifications, &policy, &history(analyses), None);
+        let worst = sheet.rows[0].worst.clone().expect("a worst value");
+        sheet.worst_at(&worst)
+    };
+    let solved = |point, gain| measured(AnalysisType::Ac, point, &[("gain", gain)]);
+    assert_eq!(placed(vec![solved(None, 44.0)]), None);
+    let two = vec![
+        solved(Some(at("TT", 1.8, 27.0, true)), 44.0),
+        solved(Some(at("SS", 1.8, 27.0, false)), 41.0),
+    ];
+    assert_eq!(placed(two).as_deref(), Some("SS"));
+}
+
 /// A waived failure is stated as waived and does not block; another row's
 /// failure still does, and the summary names that row.
 #[test]

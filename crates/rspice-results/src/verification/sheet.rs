@@ -413,20 +413,20 @@ impl Sheet {
         self.analysis_points.get(analysis).copied().flatten()
     }
 
-    /// Where a row's worst value was: the trial, or the point.
+    /// Where a row's worst value was: the trial, or the point; `None` in a
+    /// run of one point, which every value is at.
     #[must_use]
     pub fn worst_at(&self, worst: &Worst) -> Option<String> {
         let point = worst
             .point
+            .filter(|_| self.points.len() > 1)
             .and_then(|point| self.points.get(point))
             .map(|point| point.label.clone());
         match &worst.member {
-            Some(member) if let Some(number) = member.trial_number() => {
-                Some(match point.filter(|_| self.points.len() > 1) {
-                    Some(point) => format!("trial {number} \u{b7} {point}"),
-                    None => format!("trial {number}"),
-                })
-            }
+            Some(member) if let Some(number) = member.trial_number() => Some(match point {
+                Some(point) => format!("trial {number} \u{b7} {point}"),
+                None => format!("trial {number}"),
+            }),
             _ => point,
         }
     }
