@@ -687,3 +687,46 @@ fn measurement_units_drive_guard_bands_family_limits_and_legacy_verdicts() {
         "historical numeric interpretation is retained"
     );
 }
+
+/// A transient cut short by a full results store meets no limit its
+/// measurement would have read on for, and still breaks one it broke.
+#[test]
+fn a_measurement_that_reads_past_a_cut_short_run_meets_no_limit() {
+    let source = AnalysisInstanceId::new();
+    let judged = |value: f64, open: bool| {
+        let mut analysis = typed_result(1, source, AnalysisType::Transient, value);
+        analysis.checks.cut_short = Some(crate::cut_short::CutShort {
+            last_time: 3.0e-3,
+            stop_time: 10.0e-3,
+            measurements: if open {
+                vec!["GAIN".to_owned()]
+            } else {
+                Vec::new()
+            },
+            assertions: Vec::new(),
+        });
+        let specifications = governed_gain_at_least(1.0);
+        let verdicts = evaluate_specifications(&specifications, &[analysis.clone()], &[]);
+        let blocked = acceptance_is_blocked(
+            &specifications,
+            &SpecificationPolicy::default(),
+            &verdicts,
+            &[analysis],
+            &[],
+        );
+        (verdicts[0].status(), blocked)
+    };
+    assert_eq!(
+        judged(2.0, true),
+        (SpecificationVerdictStatus::MissingEvidence, true)
+    );
+    assert_eq!(
+        judged(2.0, false),
+        (SpecificationVerdictStatus::Pass, false),
+        "its window ended before the run did"
+    );
+    assert_eq!(
+        judged(0.5, true),
+        (SpecificationVerdictStatus::BoundFailure, true)
+    );
+}

@@ -521,6 +521,10 @@ where
             writer.string("run-soa-unchecked/v1");
             encode_soa_unchecked(&mut writer, unchecked);
         }
+        if let Some(cut) = &self.checks.cut_short {
+            writer.string("run-cut-short/v1");
+            encode_cut_short(&mut writer, cut);
+        }
         writer
     }
 }
@@ -789,6 +793,20 @@ fn encode_run_checks(writer: &mut ResultDigestWriter, checks: &crate::analysis_r
         writer.option(report.error.as_deref(), |writer, error| {
             writer.string(error)
         });
+    }
+}
+
+/// How far a transient that was cut short got, and what it left undecided.
+fn encode_cut_short(writer: &mut ResultDigestWriter, cut: &crate::cut_short::CutShort) {
+    writer.f64(cut.last_time);
+    writer.f64(cut.stop_time);
+    writer.sequence(cut.measurements.len());
+    for name in &cut.measurements {
+        writer.string(name);
+    }
+    writer.sequence(cut.assertions.len());
+    for index in &cut.assertions {
+        writer.usize(*index);
     }
 }
 
@@ -1805,6 +1823,7 @@ const fn soa_rule_verdict_tag(verdict: SoaRuleVerdictEvidence) -> u8 {
         SoaRuleVerdictEvidence::Warning => 1,
         SoaRuleVerdictEvidence::Violation => 2,
         SoaRuleVerdictEvidence::Critical => 3,
+        SoaRuleVerdictEvidence::Undecided => 4,
     }
 }
 

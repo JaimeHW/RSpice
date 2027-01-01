@@ -227,7 +227,7 @@ fn soa_problem(
         .max()?;
     if worst.is_violation() {
         Some(Problem::Failure)
-    } else if worst == CheckStatus::Warning {
+    } else if matches!(worst, CheckStatus::Undecided | CheckStatus::Warning) {
         Some(Problem::Warning)
     } else {
         None
@@ -340,6 +340,7 @@ fn check_identity(row: &CheckRow) -> String {
                 AssertionOutcome::Violated { start, .. } => format!("{start:?}"),
                 AssertionOutcome::Held => "held".to_owned(),
                 AssertionOutcome::NotEvaluated(_) => "not evaluated".to_owned(),
+                AssertionOutcome::Undecided(_) => "undecided".to_owned(),
                 AssertionOutcome::SamplesAfterStop { .. } => "after stop".to_owned(),
             };
             format!(
@@ -372,23 +373,29 @@ pub(crate) fn checks_summary(checks: &Checks) -> Summary {
     let plural =
         |count: usize, word: &str| format!("{count} {word}{}", if count == 1 { "" } else { "s" });
     let warnings = (counts.warnings > 0).then(|| plural(counts.warnings, "warning"));
+    let undecided = (counts.undecided > 0).then(|| format!("{} undecided", counts.undecided));
     let text = if counts.violations == 0 {
         let clean = format!("{}, none violated", plural(counts.total, "check"));
-        match warnings {
-            Some(warnings) => format!("{clean} \u{00b7} {warnings}"),
-            None => clean,
-        }
-    } else {
-        [Some(plural(counts.violations, "violation")), warnings]
+        [Some(clean), warnings, undecided]
             .into_iter()
             .flatten()
-            .chain([plural(counts.total, "check")])
             .collect::<Vec<_>>()
             .join(" \u{00b7} ")
+    } else {
+        [
+            Some(plural(counts.violations, "violation")),
+            warnings,
+            undecided,
+        ]
+        .into_iter()
+        .flatten()
+        .chain([plural(counts.total, "check")])
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
     };
     if counts.violations > 0 {
         Summary::failing(text)
-    } else if counts.warnings > 0 {
+    } else if counts.warnings + counts.undecided > 0 {
         Summary::warning(text)
     } else {
         Summary::plain(text)
@@ -417,6 +424,7 @@ pub(crate) fn status_word(status: CheckStatus) -> &'static str {
     match status {
         CheckStatus::Pass => "Pass",
         CheckStatus::Info => "Info",
+        CheckStatus::Undecided => "Undecided",
         CheckStatus::Warning => "Warning",
         CheckStatus::Error => "Error",
         CheckStatus::Fail => "Fail",
@@ -429,7 +437,7 @@ fn status_cell(status: CheckStatus) -> Cell {
     let cell = Cell::text(status_word(status));
     let cell = match status {
         CheckStatus::Pass | CheckStatus::Info => cell,
-        CheckStatus::Warning => cell.judged(Verdict::Near),
+        CheckStatus::Undecided | CheckStatus::Warning => cell.judged(Verdict::Near),
         CheckStatus::Error | CheckStatus::Fail => cell.judged(Verdict::Fail),
     };
     cell.sort_by(SortKey::Status(status as u8))
@@ -540,7 +548,7 @@ fn row_cells(checks: &Checks, row: &CheckRow, several_points: bool) -> Vec<Cell>
                     axis_cell(assertion.analysis, *start),
                     duration.map_or_else(Cell::absent, seconds_cell),
                 ],
-                AssertionOutcome::NotEvaluated(reason) => [
+                AssertionOutcome::NotEvaluated(reason) | AssertionOutcome::Undecided(reason) => [
                     target,
                     check.hint(reason.clone()),
                     Cell::absent(),

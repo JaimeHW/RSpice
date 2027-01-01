@@ -160,6 +160,9 @@ impl SoaParameterEvidence {
 #[serde(rename_all = "snake_case")]
 pub enum SoaRuleVerdictEvidence {
     Pass,
+    /// Within its limit over the part of the run that was solved; the run
+    /// ended before its stop time.
+    Undecided,
     Warning,
     Violation,
     Critical,
@@ -173,9 +176,19 @@ impl SoaRuleVerdictEvidence {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
+            Self::Undecided => "UNDECIDED",
             Self::Warning => "WARNING",
             Self::Violation => "VIOLATION",
             Self::Critical => "CRITICAL",
+        }
+    }
+
+    /// Whether the rule warned or failed.
+    #[must_use]
+    pub const fn is_against(self) -> bool {
+        match self {
+            Self::Pass | Self::Undecided => false,
+            Self::Warning | Self::Violation | Self::Critical => true,
         }
     }
 }

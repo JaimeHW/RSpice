@@ -45,6 +45,9 @@ pub struct ScalarEvidenceCandidate {
     pub passed: bool,
     /// Why it holds no value, in its producer's words, when it holds none.
     pub failure: Option<String>,
+    /// Why the value is not the whole measurement's, when it reads past the
+    /// end of a run that was cut short: it can break a limit, not meet one.
+    pub open: Option<String>,
 }
 
 impl ScalarEvidenceCandidate {
@@ -393,6 +396,7 @@ impl AnalysisResultPayload {
             value: Some(value),
             passed: true,
             failure: None,
+            open: None,
         })
     }
 

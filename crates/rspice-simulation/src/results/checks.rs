@@ -27,6 +27,8 @@ pub struct SimulationChecks {
     /// The devices none of those limits applied to, by kind; `None` for an
     /// analysis that carried no limits.
     pub soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
+    /// The checks a transient left undecided by ending before its stop time.
+    pub cut_short: Option<rspice_results::cut_short::CutShort>,
 }
 
 impl SimulationChecks {
@@ -43,6 +45,7 @@ impl SimulationChecks {
             finish: None,
             soa: Vec::new(),
             soa_unchecked: None,
+            cut_short: None,
         }
     }
 
@@ -59,6 +62,7 @@ impl SimulationChecks {
             && self.finish.is_none()
             && self.soa.is_empty()
             && self.soa_unchecked.is_none()
+            && self.cut_short.is_none()
     }
 
     /// The checks as a retained analysis result keeps them.
@@ -81,6 +85,7 @@ impl SimulationChecks {
             finish: self.finish,
             soa: self.soa,
             soa_unchecked: self.soa_unchecked,
+            cut_short: self.cut_short,
         }
     }
 }

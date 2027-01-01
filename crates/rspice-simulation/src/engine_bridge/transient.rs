@@ -14,6 +14,8 @@ use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::config::TransientAnalysisConfig;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod cut_short;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod live;
 mod soa_checks;
 #[cfg(not(target_arch = "wasm32"))]
@@ -314,6 +316,7 @@ impl EngineBridge {
                         if let Some(verdicts) = verdicts {
                             verdicts.record(&mut converted);
                         }
+                        cut_short::mark_undecided(&mut converted, netlist, config.stop_time);
                         self.publish_wave_files(&wave_files, abort)?;
                         rows.finished();
                         return Ok(converted);

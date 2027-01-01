@@ -191,6 +191,9 @@ pub(crate) enum Reading {
     Failed,
     /// Nothing, though it ran and the analysis gives a value elsewhere.
     Unmeasured,
+    /// Nothing yet: what it gave holds as far as the run went, and it reads
+    /// on past where the run was cut short.
+    Undecided,
     /// Nothing: it never ran.
     NotRun,
 }
@@ -248,9 +251,25 @@ impl Candidate {
         self.reading != Reading::NotRun
     }
 
+    /// Whether the solve was made to its end, so that it says something of
+    /// the requirement whatever it gave.
+    fn answered(&self) -> bool {
+        !matches!(self.reading, Reading::NotRun | Reading::Undecided)
+    }
+
     /// Whether the requirement has no reading of it, for or against.
     fn is_missing(&self) -> bool {
-        matches!(self.reading, Reading::Unmeasured | Reading::NotRun)
+        matches!(
+            self.reading,
+            Reading::Unmeasured | Reading::Undecided | Reading::NotRun
+        )
+    }
+
+    /// Why the solve decides nothing, for one that was cut short.
+    pub(crate) fn why_undecided(&self) -> Option<&str> {
+        (self.reading == Reading::Undecided)
+            .then_some(self.failure.as_deref())
+            .flatten()
     }
 
     /// The place of the candidate among the others, the worst first: what
@@ -259,7 +278,7 @@ impl Candidate {
         match self.reading {
             Reading::Failed => 0,
             Reading::Value if self.signed_margin.is_some_and(|margin| margin < 0.0) => 1,
-            Reading::Unmeasured | Reading::NotRun => 2,
+            Reading::Unmeasured | Reading::Undecided | Reading::NotRun => 2,
             Reading::Value => 3,
         }
     }
@@ -461,11 +480,11 @@ impl Answer<'_> {
     /// [`trial_count`] counts it.
     pub(crate) fn is_a_trials_sample(&self) -> bool {
         self.solves.iter().any(|solve| solve.is_monte_carlo)
-            && (self.ran()
+            && (self.solves.iter().all(|solve| solve.answered())
                 || self
                     .solves
                     .iter()
-                    .any(|solve| solve.ran() && !candidate_is_passing(solve)))
+                    .any(|solve| solve.answered() && !candidate_is_passing(solve)))
     }
 
     /// Whether every solve there was made.
@@ -658,6 +677,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
                 unit: Option<&rspice_core::analysis::MeasurementUnit>,
                 measured: bool,
                 failure: Option<String>,
+                open: Option<String>,
                 member: Option<FamilyMemberId>| {
         let value = if !spec.unit.trim().is_empty() {
             value.and_then(|value| {
@@ -669,6 +689,22 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
         };
         let value = value.filter(|value| value.is_finite());
         let measurement_passed = analysis.success && value.is_some() && measured;
+        let signed_margin = value.and_then(|value| specification.signed_margin(value));
+        // A limit broken in the part of the run that was solved is broken.
+        let broken = measurement_passed && signed_margin.is_some_and(|margin| margin < 0.0);
+        if let Some(open) = open.filter(|_| analysis.success && !broken) {
+            return Candidate {
+                value: None,
+                reading: Reading::Undecided,
+                failure: Some(open),
+                signed_margin: None,
+                source_instance_id,
+                is_monte_carlo,
+                member,
+                sample: None,
+                source: CandidateSource::Analysis(position),
+            };
+        }
         Candidate {
             value,
             reading: if measurement_passed {
@@ -677,7 +713,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
                 Reading::Failed
             },
             failure: failure.filter(|_| !measurement_passed),
-            signed_margin: value.and_then(|value| specification.signed_margin(value)),
+            signed_margin,
             source_instance_id,
             is_monte_carlo,
             member,
@@ -700,6 +736,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
                 evidence.unit.as_ref(),
                 evidence.passed,
                 evidence.failure,
+                evidence.open,
                 trial.clone(),
             )
         });
@@ -722,6 +759,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
                     evidence.value,
                     evidence.unit.as_ref(),
                     evidence.passed,
+                    None,
                     None,
                     Some(member.member.clone()),
                 )
@@ -803,9 +841,9 @@ pub(crate) fn trial_count<C: Borrow<Candidate>>(candidates: &[C]) -> TrialCount 
     let (mut passing, mut failing) = (0, 0);
     for draw in &draws {
         let at = || draw.iter().map(|at| trials[*at]);
-        if at().any(|solve| solve.ran() && !candidate_is_passing(solve)) {
+        if at().any(|solve| solve.answered() && !candidate_is_passing(solve)) {
             failing += 1;
-        } else if at().all(Candidate::ran) {
+        } else if at().all(Candidate::answered) {
             passing += 1;
         }
     }
@@ -919,9 +957,9 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
             // and parametric evidence as well, and a passing yield
             // says nothing about that — so this is the OR of the two,
             // never the first one that had an answer. Returning here
-            // read a failed corner as "not blocked". A trial that never ran
-            // is not one the yield answers for either.
-            candidates.retain(|candidate| !candidate.is_monte_carlo || !candidate.ran());
+            // read a failed corner as "not blocked". A trial that never ran,
+            // or was cut short, is not one the yield answers for either.
+            candidates.retain(|candidate| !candidate.is_monte_carlo || !candidate.answered());
             let other_blocks = !candidates.is_empty() && status_blocks(status_of(&mut candidates));
             return yield_blocks || other_blocks;
         }

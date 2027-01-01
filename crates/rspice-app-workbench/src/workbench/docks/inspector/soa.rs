@@ -55,8 +55,14 @@ pub fn component_soa_display(
                 .then_some((limit - evaluation.worst_actual_value.abs()) / limit * 100.0)
         })
         .min_by(f64::total_cmp);
+    if verdict == SoaRuleVerdictEvidence::Undecided {
+        return Some(ComponentSoaDisplay {
+            label: "not decided".to_owned(),
+            problem: Some(Problem::Warning),
+        });
+    }
     let (problem, without_margin) = match verdict {
-        SoaRuleVerdictEvidence::Pass => (None, "within limits"),
+        SoaRuleVerdictEvidence::Pass | SoaRuleVerdictEvidence::Undecided => (None, "within limits"),
         SoaRuleVerdictEvidence::Warning => (Some(Problem::Warning), "near a limit"),
         SoaRuleVerdictEvidence::Violation | SoaRuleVerdictEvidence::Critical => {
             (Some(Problem::Failure), "past a limit")

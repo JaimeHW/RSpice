@@ -109,6 +109,9 @@ fn sentence(sheet: &Sheet, row: &Row, gate: &MonteCarloSpecificationGate) -> Str
 /// Why nothing, or not all of the run, answered `row`.
 fn unmeasured(row: &Row) -> String {
     let name = &row.name;
+    if let Some(why) = &row.failure {
+        return format!("{name} is not decided: {why}.");
+    }
     let (read, missing) = row.verdict.as_ref().map_or((0, 0), |verdict| {
         (verdict.evidence_count(), verdict.missing_count())
     });

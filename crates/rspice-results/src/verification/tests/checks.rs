@@ -28,7 +28,7 @@ fn assert_checks_agree(checks: &Checks, run: &SimulationRun) {
             .unwrap_or(CheckStatus::Pass);
         let graded = match worst {
             CheckStatus::Pass | CheckStatus::Info => CheckVerdict::Passed,
-            CheckStatus::Warning => CheckVerdict::Warned,
+            CheckStatus::Undecided | CheckStatus::Warning => CheckVerdict::Warned,
             CheckStatus::Error | CheckStatus::Fail => CheckVerdict::Failed,
         };
         assert_eq!(graded, analysis.checks.verdict(), "analysis {position}");
@@ -415,9 +415,51 @@ fn counts_hold_the_warnings_apart_from_the_violations() {
         CheckCounts {
             violations: 2,
             warnings: 2,
+            undecided: 0,
             total: 6,
         }
     );
     assert!(!CheckStatus::Warning.is_violation());
     assert_eq!(Checks::default().counts(), CheckCounts::default());
+}
+
+/// A card that held as far as a cut-short run went is not decided; one that
+/// was broken there stays broken.
+#[test]
+fn a_card_that_reads_past_a_cut_short_run_is_undecided() {
+    let run = history(vec![checked(
+        None,
+        RunChecks {
+            assertions: vec![
+                report(AssertLevel::Error, Vec::new()),
+                report(AssertLevel::Error, vec![violation(1.0e-9, None)]),
+                report(AssertLevel::Error, Vec::new()),
+            ],
+            cut_short: Some(crate::cut_short::CutShort {
+                last_time: 3.0e-3,
+                stop_time: 10.0e-3,
+                measurements: Vec::new(),
+                assertions: vec![0, 1],
+            }),
+            ..RunChecks::default()
+        },
+    )]);
+
+    let checks = Checks::of(&run);
+    assert_eq!(
+        checks.rows.iter().map(|row| row.status).collect::<Vec<_>>(),
+        [CheckStatus::Undecided, CheckStatus::Fail, CheckStatus::Pass]
+    );
+    let Check::Assertion(card) = &checks.rows[0].check else {
+        panic!("an assertion");
+    };
+    assert_eq!(
+        card.outcome,
+        AssertionOutcome::Undecided(
+            "the transient stopped at 3 ms of 10 ms, because its results had no more room"
+                .to_owned()
+        )
+    );
+    let counts = checks.counts();
+    assert_eq!((counts.violations, counts.undecided), (1, 1));
 }

@@ -502,7 +502,9 @@ fn row<W: AsRef<RetainedWaveform>>(
             value,
             signed_margin: worst.and_then(|worst| worst.signed_margin),
             evidence_count,
-            failure: worst.and_then(|worst| worst.failure.clone()),
+            failure: worst
+                .and_then(|worst| worst.failure.clone())
+                .or_else(|| undecided(status, &evidence)),
             evidence: worst
                 .and_then(|worst| worst.evidence())
                 .or_else(|| without_value(point)),
@@ -534,7 +536,9 @@ fn row<W: AsRef<RetainedWaveform>>(
     let mut ordered = candidates.iter().collect::<Vec<_>>();
     let verdict = verdict_over(specification, &mut ordered, &answers);
     let read = worst_read(&ordered);
-    let failure = read.and_then(|worst| worst.failure.clone());
+    let failure = read
+        .and_then(|worst| worst.failure.clone())
+        .or_else(|| undecided(verdict.status(), &ordered));
     let worst = read.map(|worst| Worst {
         value: worst.value,
         signed_margin: worst.signed_margin,
@@ -612,6 +616,14 @@ fn row<W: AsRef<RetainedWaveform>>(
             ended,
         }),
     }
+}
+
+/// Why nothing decides a requirement the run was cut short of answering.
+fn undecided(status: SpecificationVerdictStatus, evidence: &[&Candidate]) -> Option<String> {
+    (status == SpecificationVerdictStatus::MissingEvidence)
+        .then(|| evidence.iter().find_map(|solve| solve.why_undecided()))
+        .flatten()
+        .map(str::to_owned)
 }
 
 /// One point's status from the judge's status over its evidence. A run that

@@ -24,6 +24,8 @@ pub(crate) struct WorkerChecks {
     soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_short: Option<rspice_results::cut_short::CutShort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +171,7 @@ impl From<SimulationChecks> for WorkerChecks {
             finish: checks.finish,
             soa: checks.soa,
             soa_unchecked: checks.soa_unchecked,
+            cut_short: checks.cut_short,
         }
     }
 }
@@ -185,6 +188,7 @@ impl From<WorkerChecks> for SimulationChecks {
             finish: checks.finish,
             soa: checks.soa,
             soa_unchecked: checks.soa_unchecked,
+            cut_short: checks.cut_short,
         }
     }
 }

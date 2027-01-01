@@ -23,6 +23,8 @@ pub mod convergence_quality;
 pub mod counterpart;
 #[cfg(feature = "engine-evidence")]
 pub mod current_impulses;
+#[cfg(feature = "engine-evidence")]
+pub mod cut_short;
 pub mod dc_mismatch;
 pub mod dc_sweep;
 pub mod deck_text;

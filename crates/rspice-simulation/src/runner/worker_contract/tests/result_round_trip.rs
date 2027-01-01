@@ -253,6 +253,12 @@ fn checks_cross_the_worker_field_for_field() {
             kind: rspice_results::soa_evidence::SoaDeviceKind::Diode,
             devices: vec!["D1".to_owned()],
         }]),
+        cut_short: Some(rspice_results::cut_short::CutShort {
+            last_time: 1.0e-6,
+            stop_time: 2.0e-6,
+            measurements: vec!["peak".to_owned()],
+            assertions: vec![0],
+        }),
     };
 
     let expected = checks(AssertAnalysis::Op, HdlPoint::OperatingPoint);

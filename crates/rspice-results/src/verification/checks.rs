@@ -24,6 +24,9 @@ pub enum CheckStatus {
     Pass,
     /// Reported for information only.
     Info,
+    /// Held over what the run solved, and reads on past where it was cut
+    /// short.
+    Undecided,
     Warning,
     /// The check could not be evaluated.
     Error,
@@ -48,6 +51,8 @@ pub struct CheckCounts {
     pub violations: usize,
     /// Checks that warned.
     pub warnings: usize,
+    /// Checks the run was cut short of deciding.
+    pub undecided: usize,
     /// Every check, whatever it says.
     pub total: usize,
 }
@@ -93,6 +98,8 @@ pub enum AssertionOutcome {
     },
     /// Why the card could not be evaluated.
     NotEvaluated(String),
+    /// Why the card is not decided: it held as far as the run went.
+    Undecided(String),
     /// Expected outputs a vector file states for after the stop time, which
     /// the run could not check.
     SamplesAfterStop { count: usize, first_time: f64 },
@@ -183,8 +190,9 @@ impl Checks {
                     Check::Soa(soa_check(evaluation)),
                 );
             }
-            for report in &analysis.checks.assertions {
-                for (status, check) in assertion_rows(report) {
+            for (index, report) in analysis.checks.assertions.iter().enumerate() {
+                let open = analysis.checks.open_assertion(index);
+                for (status, check) in assertion_rows(report, open) {
                     push(status, Check::Assertion(check));
                 }
             }
@@ -237,6 +245,8 @@ impl Checks {
                 counts.violations += 1;
             } else if row.status == CheckStatus::Warning {
                 counts.warnings += 1;
+            } else if row.status == CheckStatus::Undecided {
+                counts.undecided += 1;
             }
         }
         counts
@@ -262,6 +272,7 @@ fn add_unchecked(all: &mut Vec<SoaUnchecked>, more: &[SoaUnchecked]) {
 fn soa_status(verdict: SoaRuleVerdictEvidence) -> CheckStatus {
     match verdict {
         SoaRuleVerdictEvidence::Pass => CheckStatus::Pass,
+        SoaRuleVerdictEvidence::Undecided => CheckStatus::Undecided,
         SoaRuleVerdictEvidence::Warning => CheckStatus::Warning,
         SoaRuleVerdictEvidence::Violation | SoaRuleVerdictEvidence::Critical => CheckStatus::Fail,
     }
@@ -287,8 +298,10 @@ fn soa_check(evaluation: &SoaEvaluationEvidence) -> SoaCheck {
 
 /// One `.ASSERT` report's rows: one per violation at its level, or one row for
 /// a report that held, could not be evaluated, or left samples unchecked.
+/// `open` says why a report that held is not decided.
 fn assertion_rows(
     report: &rspice_core::analysis::AssertionReport,
+    open: Option<String>,
 ) -> Vec<(CheckStatus, AssertionCheck)> {
     let check = |outcome| AssertionCheck {
         name: report.name.clone(),
@@ -303,6 +316,12 @@ fn assertion_rows(
         return vec![(
             CheckStatus::Error,
             check(AssertionOutcome::NotEvaluated(error.clone())),
+        )];
+    }
+    if let Some(reason) = open {
+        return vec![(
+            CheckStatus::Undecided,
+            check(AssertionOutcome::Undecided(reason)),
         )];
     }
     if let (Some(count), Some(late)) = (samples_after_stop(report), report.after_stop) {

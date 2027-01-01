@@ -546,6 +546,9 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
                 SpecificationVerdictStatus::Pass => "Inside its limit",
                 SpecificationVerdictStatus::BoundFailure => "Outside its limit",
                 SpecificationVerdictStatus::MeasurementFailure => "The measurement failed",
+                SpecificationVerdictStatus::MissingEvidence if row.failure.is_some() => {
+                    "Not decided"
+                }
                 SpecificationVerdictStatus::MissingEvidence => "No value answered it",
             };
             let _ = property_row_wrapped(ui, "Verdict", words);

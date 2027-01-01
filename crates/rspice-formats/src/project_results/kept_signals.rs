@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rspice_core::CurrentImpulseOwner;
 use rspice_results::analysis_payload::AnalysisResultPayload;
+use rspice_results::cut_short::CutShort;
 use rspice_results::saved_output::{SavedOutputAxis, SavedOutputBoundSource, SavedOutputReceipt};
 
 use super::{
@@ -148,15 +149,22 @@ impl ProjectAnalysisResult {
         self.transient_checkpoint = PersistedField::Missing;
         if let PersistedField::Value(checks) = &mut self.checks {
             let finish = checks.finish.take();
-            self.checks = match finish {
-                Some(_) => PersistedField::Value(ProjectRunChecks {
+            // The reports that it counts by their place are not here.
+            let cut_short = checks.cut_short.take().map(|cut| CutShort {
+                assertions: Vec::new(),
+                ..cut
+            });
+            self.checks = if finish.is_some() || cut_short.is_some() {
+                PersistedField::Value(ProjectRunChecks {
                     hdl: Vec::new(),
                     assertions: Vec::new(),
                     finish,
                     soa: Vec::new(),
                     soa_unchecked: None,
-                }),
-                None => PersistedField::Missing,
+                    cut_short,
+                })
+            } else {
+                PersistedField::Missing
             };
         }
         self.leave_out_receipts();

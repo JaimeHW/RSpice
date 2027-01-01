@@ -51,6 +51,9 @@ pub struct RunChecks {
     /// The devices none of those limits applied to, by kind; `None` for an
     /// analysis that carried no limits.
     pub soa_unchecked: Option<Vec<crate::soa_evidence::SoaUnchecked>>,
+    /// The checks a transient left undecided by ending before its stop time;
+    /// `None` for an analysis that solved all it was to.
+    pub cut_short: Option<crate::cut_short::CutShort>,
 }
 
 /// How many expected outputs a vector file's report says were due after the
@@ -85,6 +88,21 @@ impl RunChecks {
             && self.finish.is_none()
             && self.soa.is_empty()
             && self.soa_unchecked.is_none()
+            && self.cut_short.is_none()
+    }
+
+    /// Why the `.ASSERT` report at `index` is not decided: it held over the
+    /// rows the run kept, and reads on past them.
+    #[must_use]
+    pub fn open_assertion(&self, index: usize) -> Option<String> {
+        let report = self.assertions.get(index)?;
+        if report.error.is_some() || !report.violations.is_empty() {
+            return None;
+        }
+        self.cut_short
+            .as_ref()
+            .filter(|cut| cut.assertions.contains(&index))
+            .map(crate::cut_short::CutShort::reason)
     }
 
     /// Whether the analysis carried SOA limits and none of them applied to a
@@ -102,10 +120,7 @@ impl RunChecks {
     pub fn has_messages(&self) -> bool {
         use rspice_core::config::HdlSeverity;
         self.finish.is_some()
-            || self
-                .soa
-                .iter()
-                .any(|rule| rule.verdict != crate::soa_evidence::SoaRuleVerdictEvidence::Pass)
+            || self.soa.iter().any(|rule| rule.verdict.is_against())
             || self
                 .hdl
                 .iter()
@@ -131,11 +146,11 @@ impl RunChecks {
             HdlSeverity::Warning => CheckVerdict::Warned,
             HdlSeverity::Error | HdlSeverity::Fatal => CheckVerdict::Failed,
         });
-        let assertions = self.assertions.iter().map(|report| {
+        let assertions = self.assertions.iter().enumerate().map(|(index, report)| {
             if report.error.is_some() {
                 return CheckVerdict::Failed;
             }
-            if samples_after_stop(report).is_some() {
+            if self.open_assertion(index).is_some() || samples_after_stop(report).is_some() {
                 return CheckVerdict::Warned;
             }
             match (report.level, report.violations.is_empty()) {
@@ -155,7 +170,9 @@ impl RunChecks {
             use crate::soa_evidence::SoaRuleVerdictEvidence;
             match rule.verdict {
                 SoaRuleVerdictEvidence::Pass => CheckVerdict::Passed,
-                SoaRuleVerdictEvidence::Warning => CheckVerdict::Warned,
+                SoaRuleVerdictEvidence::Undecided | SoaRuleVerdictEvidence::Warning => {
+                    CheckVerdict::Warned
+                }
                 SoaRuleVerdictEvidence::Violation | SoaRuleVerdictEvidence::Critical => {
                     CheckVerdict::Failed
                 }
@@ -572,6 +589,15 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                 value: measurement.value.filter(|value| value.is_finite()),
                 passed: measurement.passed && measurement.error.is_none(),
                 failure: measurement.error.clone(),
+                open: self
+                    .checks
+                    .cut_short
+                    .as_ref()
+                    .filter(|cut| {
+                        !measurement.failure_limit_exceeded
+                            && cut.leaves_measurement_open(&measurement.name)
+                    })
+                    .map(crate::cut_short::CutShort::reason),
             })
             .collect::<Vec<_>>();
         if !measurements.is_empty() {
@@ -607,6 +633,17 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                     .map(crate::saved_output::ScalarOutputValue::value),
                 passed: receipt.value().is_some(),
                 failure: no_value_reason(receipt),
+                open: self
+                    .checks
+                    .cut_short
+                    .as_ref()
+                    .filter(|cut| {
+                        cut.leaves_output_open(
+                            &receipt.source_expression,
+                            receipt.value().is_some(),
+                        )
+                    })
+                    .map(crate::cut_short::CutShort::reason),
             })
             .collect()
     }

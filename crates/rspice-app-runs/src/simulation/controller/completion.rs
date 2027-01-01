@@ -1441,6 +1441,7 @@ mod tests {
             }),
             soa: Vec::new(),
             soa_unchecked: None,
+            cut_short: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
 
@@ -1538,6 +1539,7 @@ mod tests {
             finish: None,
             soa: Vec::new(),
             soa_unchecked: None,
+            cut_short: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
         assert_eq!(
@@ -1616,6 +1618,7 @@ mod tests {
             }),
             soa: Vec::new(),
             soa_unchecked: None,
+            cut_short: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
         let rows = check_rows(&state, run_sequence);

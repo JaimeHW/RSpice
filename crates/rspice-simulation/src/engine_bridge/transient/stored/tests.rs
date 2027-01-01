@@ -601,6 +601,43 @@ fn a_volume_that_fills_stops_the_run_keeping_the_rows_it_wrote_and_names_the_sto
     );
 }
 
+#[test]
+fn a_run_its_store_stops_leaves_undecided_what_reads_past_its_last_row() {
+    let deck = "cut short
+V1 in 0 PULSE(0 1 0 1u 1u 50u 100u)
+R1 in out 1k
+C1 out 0 10n
+.tran 0.1u 300u
+.meas tran early MAX v(out) FROM=0 TO=20u
+.meas tran whole MAX v(out)
+.assert settles EXPR='v(out)' MAX=2 TO=20u
+.assert stays EXPR='v(out)' MAX=2
+.end
+";
+    FREE_SPACE.with(|free| *free.borrow_mut() = Some(quota(1_760_000)));
+    let result = EngineBridge::new().run(
+        &AnalysisConfig::Transient(config(300e-6, 0.0, Some(1e-8))),
+        deck,
+    );
+    FREE_SPACE.with(|free| *free.borrow_mut() = None);
+    let SimulationResult::Transient {
+        measurements,
+        checks,
+        store,
+        ..
+    } = result.unwrap()
+    else {
+        panic!("a transient");
+    };
+    let last = store.unwrap().stopped.expect("the volume filled").at;
+    let cut = checks.cut_short.expect("the run was cut short");
+    assert_eq!(Some(cut.last_time), last);
+    assert_eq!(cut.stop_time, 300e-6);
+    assert_eq!(cut.measurements, ["whole"]);
+    assert_eq!(cut.assertions, [1]);
+    assert_eq!(measurements.len(), 2, "each keeps what it measured");
+}
+
 /// Stop pressed as the solve ends answers there: the run reports that it stopped, reads nothing
 /// back and leaves no segment, where it used to read every row and device of the run back first.
 #[test]

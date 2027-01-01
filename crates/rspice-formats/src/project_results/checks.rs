@@ -26,6 +26,10 @@ pub struct ProjectRunChecks {
     /// that carried no limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
+    /// The checks a transient left undecided by ending before its stop time;
+    /// absent for an analysis that solved all it was to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_short: Option<rspice_results::cut_short::CutShort>,
 }
 
 /// One `.ASSERT` report for one checked instance.
@@ -97,6 +101,7 @@ impl From<&RunChecks> for ProjectRunChecks {
             finish: checks.finish.clone(),
             soa: checks.soa.clone(),
             soa_unchecked: checks.soa_unchecked.clone(),
+            cut_short: checks.cut_short.clone(),
         }
     }
 }
@@ -148,6 +153,7 @@ impl ProjectRunChecks {
             finish: self.finish,
             soa: self.soa,
             soa_unchecked: self.soa_unchecked,
+            cut_short: self.cut_short,
         })
     }
 
@@ -157,6 +163,7 @@ impl ProjectRunChecks {
             && self.finish.is_none()
             && self.soa.is_empty()
             && self.soa_unchecked.is_none()
+            && self.cut_short.is_none()
         {
             return Err(format!(
                 "{prefix} is empty; a result without checks omits the field"

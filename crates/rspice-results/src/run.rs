@@ -1118,7 +1118,7 @@ impl<A> SimulationRun<A> {
             .analyses
             .iter()
             .flat_map(|analysis| &analysis.as_ref().checks.soa)
-            .filter(|rule| rule.verdict != crate::soa_evidence::SoaRuleVerdictEvidence::Pass)
+            .filter(|rule| rule.verdict.is_against())
             .map(|rule| rule.device_id.clone())
             .collect::<Vec<_>>();
         devices.sort();

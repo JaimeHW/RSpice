@@ -99,6 +99,12 @@ fn checks() -> RunChecks {
             kind: rspice_results::soa_evidence::SoaDeviceKind::VerilogModule("ganfet".into()),
             devices: vec!["XQ1".into()],
         }]),
+        cut_short: Some(rspice_results::cut_short::CutShort {
+            last_time: 1.0e-6,
+            stop_time: 2.0e-6,
+            measurements: vec!["peak".into()],
+            assertions: vec![0],
+        }),
     }
 }
 
@@ -135,6 +141,14 @@ fn run_checks_survive_the_project_file_and_are_sealed_into_the_result_digest() {
         soa_unchecked: checks().soa_unchecked,
         ..RunChecks::default()
     });
+    let cut_short = persisted(RunChecks {
+        cut_short: checks().cut_short,
+        ..RunChecks::default()
+    });
+    assert_ne!(
+        cut_short.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
+        "so is what a transient cut short left undecided"
+    );
     assert_ne!(
         left_out.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
         "so are the devices its limits leave out"
