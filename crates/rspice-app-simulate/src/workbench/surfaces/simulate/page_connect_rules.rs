@@ -201,10 +201,7 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses
     }
     if let Some(name) = presses.copy {
         let draft = &mut cx.model.sim_setup.session.options_draft;
-        let block = match &draft.connect_rule_block {
-            Some(block) => connect_rules::rebased(block, &name),
-            None => connect_rules::started_from(&name),
-        };
+        let block = connect_rules::copied_from(draft.connect_rule_block.as_ref(), &name);
         draft.connect_rules.clone_from(&block.name);
         draft.connect_rule_block = Some(block);
         commit_draft(cx);

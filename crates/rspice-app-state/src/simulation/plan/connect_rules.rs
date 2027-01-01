@@ -210,6 +210,16 @@ pub fn started_from(base: &str) -> RunConnectRules {
     }
 }
 
+/// The values of shipped set `base` as a run block, in place of whatever
+/// `block` holds. The block keeps its name.
+pub fn copied_from(block: Option<&RunConnectRules>, base: &str) -> RunConnectRules {
+    let mut copied = started_from(base);
+    if let Some(block) = block {
+        copied.name.clone_from(&block.name);
+    }
+    copied
+}
+
 /// `block` started again from `base`: every value set here stays, and the
 /// rest are `base`'s. A statement `base` does not make (a real converter)
 /// keeps what was set here.
@@ -671,6 +681,20 @@ mod tests {
             .map(|cell| cell.text),
             Some("100 ps".to_owned())
         );
+    }
+
+    #[test]
+    fn a_set_copied_over_a_block_leaves_none_of_the_blocks_values() {
+        let mut block = started_from("rspice_1v8_fast");
+        block.name = "mine".to_owned();
+        set_cell(&mut block, "a2d", ConnectRuleColumn::Supply, "1.2").expect("volts");
+        let copied = copied_from(Some(&block), "rspice_3v3_fast");
+        assert_eq!(copied.name, "mine");
+        assert_eq!(
+            copied.statements,
+            started_from("rspice_3v3_fast").statements
+        );
+        assert_eq!(copied.base.as_deref(), Some("rspice_3v3_fast"));
     }
 
     #[test]
