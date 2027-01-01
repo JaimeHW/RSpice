@@ -192,7 +192,7 @@ async fn ask(
 }
 
 /// The bytes of `file` from `start` to `end`.
-async fn read(file: &web_sys::Blob, start: u64, end: u64) -> Result<Vec<u8>, String> {
+pub(crate) async fn read(file: &web_sys::Blob, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let slice = file
         .slice_with_f64_and_f64(start as f64, end as f64)
         .map_err(|error| message(&error))?;

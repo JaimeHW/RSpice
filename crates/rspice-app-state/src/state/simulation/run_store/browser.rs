@@ -261,15 +261,8 @@ pub async fn preload(bytes: &[u8]) {
     else {
         return;
     };
-    let current = with(|client| {
-        client.preloaded = None;
-        client.preloading = true;
-        client.store.clone()
-    });
-    // Segments still being written finish first: the worker holds one store at a time.
-    while with(|client| client.writing) {
-        sleep(20).await;
-    }
+    with(|client| client.preloaded = None);
+    let current = take_worker().await;
     let (standing, mut kept) = open_now(Some(&store)).await;
     let mut held = Vec::new();
     if standing == Standing::Held {
@@ -292,7 +285,32 @@ pub async fn preload(bytes: &[u8]) {
             }
         }
     }
-    if current != Some(store.clone()) {
+    with(|client| client.preloaded = Some((store.clone(), held)));
+    give_worker_back(current, &store, standing, kept).await;
+}
+
+/// Have the worker for another store than the open project's: segments still being written finish
+/// first, as the worker holds one store at a time. Says which store it goes back to.
+async fn take_worker() -> Option<String> {
+    let current = with(|client| {
+        client.preloading = true;
+        client.store.clone()
+    });
+    while with(|client| client.writing) {
+        sleep(20).await;
+    }
+    current
+}
+
+/// The worker goes back to the store `current` of the open project. It held `store`, which keeps
+/// `kept`.
+async fn give_worker_back(
+    current: Option<String>,
+    store: &str,
+    standing: Standing,
+    kept: HashMap<[u8; 32], u64>,
+) {
+    if current.as_deref() != Some(store) {
         let (standing, kept) = open_now(current.as_deref()).await;
         with(|client| {
             if client.store == current && current.is_some() {
@@ -307,12 +325,90 @@ pub async fn preload(bytes: &[u8]) {
             client.kept.extend(kept);
         });
     }
-    with(|client| {
-        client.preloaded = Some((store, held));
-        client.preloading = false;
-    });
+    with(|client| client.preloading = false);
     write_queued();
     repaint();
+}
+
+/// Whether the open project's store keeps the segment that a project folder has as the file
+/// `name`.
+pub fn keeps_file(name: &str) -> bool {
+    digest_in(name).is_some_and(|digest| {
+        with(|client| client.standing == Standing::Held && client.kept.contains_key(&digest.0))
+    })
+}
+
+fn digest_in(name: &str) -> Option<SegmentDigest> {
+    rspice_results::store_reader::parse_digest(name.strip_suffix(".rsr")?).ok()
+}
+
+/// Keep `files` in the results store of `project`, which does not have to be open: each is a
+/// segment under the name a project folder has it as, with what is in it. A segment without that
+/// is one that a store of this browser keeps already. A sentence says why they are not all kept.
+pub async fn put(project: &str, files: &[(String, Option<web_sys::Blob>)]) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    while with(|client| client.preloading) {
+        sleep(20).await;
+    }
+    let current = take_worker().await;
+    let (standing, mut kept) = open_now(Some(project)).await;
+    let put = match &standing {
+        Standing::Held => put_in_open(files, &mut kept).await,
+        Standing::HeldElsewhere => {
+            Err("Another tab of this browser has the project open.".to_owned())
+        }
+        Standing::Unavailable(reason) => {
+            Err(format!("This browser cannot keep the results: {reason}."))
+        }
+        Standing::Unasked | Standing::Opening => {
+            Err("This browser did not open its store of results.".to_owned())
+        }
+    };
+    give_worker_back(current, project, standing, kept).await;
+    put
+}
+
+/// Put `files` in the store that the worker holds, which keeps `kept`.
+async fn put_in_open(
+    files: &[(String, Option<web_sys::Blob>)],
+    kept: &mut HashMap<[u8; 32], u64>,
+) -> Result<(), String> {
+    let mut others = Vec::new();
+    for (name, file) in files {
+        let digest = digest_in(name).ok_or("The cloud has results that RSpice does not know.")?;
+        if kept.contains_key(&digest.0) {
+            continue;
+        }
+        let Some(file) = file else {
+            others.push(digest.0);
+            continue;
+        };
+        let request = ResultsStoreRequest::Put {
+            digest: digest.to_string(),
+        };
+        match call(&request, Array::of1(file)).await?.0 {
+            ResultsStoreResponse::Finished { record, .. } => {
+                kept.insert(digest.0, record.bytes);
+            }
+            ResultsStoreResponse::Full => {
+                return Err(format!("There is no more room in {STORE_FOLDER}."));
+            }
+            other => {
+                return Err(format!(
+                    "The results could not be kept: {}.",
+                    refusal(other)
+                ));
+            }
+        }
+    }
+    kept.extend(adopt_now(&others).await);
+    if others.iter().all(|digest| kept.contains_key(digest)) {
+        Ok(())
+    } else {
+        Err("Results were removed from this browser in the meantime.".to_owned())
+    }
 }
 
 /// Copy into the store this tab holds the segments `digests` that another project's store

@@ -143,6 +143,9 @@ pub enum ResultsStoreRequest {
     /// Copy into the held store the segments `digests` that another project's store keeps, as a
     /// project copied under a new identity reads them: each copy is checked against its name.
     Adopt { digests: Vec<String> },
+    /// Keep the segment `digest` in the held store as buffer 0, a `Blob`, has it: the file of a
+    /// segment that another computer wrote. It is checked against its name.
+    Put { digest: String },
     /// Delete every project's store but the `live` projects', the one this tab holds and any
     /// another tab holds: what a project never saved, or since deleted, left behind.
     Sweep { live: Vec<String> },

@@ -193,6 +193,13 @@ async fn answer(
         }
         ResultsStoreRequest::Keep { digests } => keep(held(store)?, &digests).await?,
         ResultsStoreRequest::Adopt { digests } => adopt(held(store)?, &digests).await?,
+        ResultsStoreRequest::Put { digest } => {
+            let file = buffers
+                .get(0)
+                .dyn_into::<web_sys::Blob>()
+                .map_err(|_| "a kept segment came without its file".to_owned())?;
+            put(held(store)?, &digest, &file).await?
+        }
         ResultsStoreRequest::Sweep { live } => sweep(store.as_ref(), &live).await?,
         ResultsStoreRequest::Series {
             digest,
@@ -260,6 +267,15 @@ async fn records(store: &Store) -> Vec<KeptSegmentRecord> {
         });
     }
     records
+}
+
+/// The index of the next segment of `store`.
+fn next_index(store: &Store) -> u32 {
+    (store.manifest.members().iter())
+        .map(|member| member.index)
+        .chain(store.writes.iter().map(|(_, write)| write.index))
+        .max()
+        .map_or(0, |index| index + 1)
 }
 
 /// A store's name is a project's id: letters, digits and dashes, and never a path.
@@ -357,14 +373,7 @@ async fn begin(
             full: false,
         });
     }
-    let index = store
-        .manifest
-        .members()
-        .iter()
-        .map(|member| member.index)
-        .chain(store.writes.iter().map(|(_, write)| write.index))
-        .max()
-        .map_or(0, |index| index + 1);
+    let index = next_index(store);
     let (schema, meta) = schema.store();
     // A store with no room for the segment's start, or for what it keeps to close it, keeps none
     // of it, and says so rather than failing: the page states the run is not kept.
@@ -936,14 +945,7 @@ async fn copy_member(
         .segment(member.index, false)
         .await
         .map_err(|error| format!("it could not be opened: {error}"))?;
-    let index = store
-        .manifest
-        .members()
-        .iter()
-        .map(|member| member.index)
-        .chain(store.writes.iter().map(|(_, write)| write.index))
-        .max()
-        .map_or(0, |index| index + 1);
+    let index = next_index(store);
     let before = store.manifest.clone();
     let copied = async {
         let mut to = store
@@ -995,6 +997,94 @@ async fn copy_member(
         let _ = store.dir.remove_segment(index).await;
     }
     copied
+}
+
+/// Keep `file`, which another computer wrote as the segment `digest`, in `store`, checked against
+/// its name before the manifest names it.
+async fn put(
+    store: &mut Store,
+    digest: &str,
+    file: &web_sys::Blob,
+) -> Result<ResultsStoreResponse, String> {
+    let digest = digest_of(digest)?;
+    if member_of(store, &digest).is_err() {
+        let index = next_index(store);
+        let before = store.manifest.clone();
+        if let Err(refused) = put_as(store, index, &digest, file).await {
+            store.open.remove(&digest.0);
+            store.checked.remove(&digest.0);
+            store.manifest = before;
+            let _ = store.dir.remove_segment(index).await;
+            return refused.map_or(Ok(ResultsStoreResponse::Full), Err);
+        }
+    }
+    let (key, segment) = opened_segment(store, &digest).await?;
+    Ok(ResultsStoreResponse::Finished {
+        record: KeptSegmentRecord {
+            digest: hex(&digest),
+            bytes: with_file(*key, SegmentIo::size).map_err(|error| error.to_string())?,
+            rows: segment.reader().rows(),
+        },
+        full: false,
+    })
+}
+
+/// Write `file` as the segment `index` of `store` and name it in the manifest. No reason means
+/// that the store is full.
+async fn put_as(
+    store: &mut Store,
+    index: u32,
+    digest: &Digest,
+    file: &web_sys::Blob,
+) -> Result<(), Option<String>> {
+    let refused = |error: std::io::Error| {
+        let is_full = matches!(
+            error.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        );
+        (!is_full).then(|| format!("a segment could not be written: {error}"))
+    };
+    let mut to = store.dir.segment(index, true).await.map_err(refused)?;
+    let len = file.size() as u64;
+    let mut offset = 0;
+    while offset < len {
+        let end = len.min(offset + COPY_PIECE);
+        let piece = crate::import::read(file, offset, end).await?;
+        to.write_at(offset, &piece).map_err(refused)?;
+        offset = end;
+    }
+    to.flush().map_err(refused)?;
+    drop(to);
+    let member = Member {
+        index,
+        segment: OpfsStoreDir::segment_name(index),
+        status: Some(RunStatus::Completed),
+        digest: Some(*digest),
+        ..Member::default()
+    };
+    store.manifest.upsert(member.clone());
+    let (_, segment) = opened_segment(store, digest).await?;
+    let (status, analysis) = (segment.reader())
+        .with_reader(|reader| {
+            let status = match reader.state() {
+                SegmentState::Complete { status, .. } => status.clone(),
+                SegmentState::Recovered => RunStatus::Completed,
+            };
+            Ok((status, reader.run_meta().analysis.clone()))
+        })
+        .map_err(|error| error.to_string())?;
+    store.manifest.upsert(Member {
+        status: Some(status),
+        analysis,
+        ..member
+    });
+    match store.dir.save_manifest(&store.manifest).await {
+        Ok(()) => Ok(()),
+        Err(StoreError::DiskFull) => Err(None),
+        Err(error) => Err(Some(format!(
+            "the results store's manifest could not be saved: {error}"
+        ))),
+    }
 }
 
 /// Delete every project's store but the `live` projects' and the one this worker holds. A store

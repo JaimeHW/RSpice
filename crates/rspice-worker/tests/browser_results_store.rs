@@ -6,7 +6,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use js_sys::{Array, Float64Array, Reflect};
+use js_sys::{Array, Float64Array, Reflect, Uint8Array};
 use rspice_results_store::{
     Axis, Digest, RunMeta, RunStatus, Schema, SegmentWriter, Signal, SignalKind,
 };
@@ -404,6 +404,82 @@ async fn round_trip(store: &str, seed: u64, signals: usize, count: u64) -> (f64,
         .unwrap()
         .byte_length() as usize;
     (elapsed, memory)
+}
+
+/// The whole file of the kept segment `digest` of the store held now.
+async fn file_of(digest: &str) -> Vec<u8> {
+    let digest = digest.to_owned();
+    let check = ResultsStoreRequest::Check {
+        digest: digest.clone(),
+    };
+    let ResultsStoreResponse::Checked { len } = ask(&check, Array::new()).await.0 else {
+        panic!("the kept segment was not checked");
+    };
+    let read = ResultsStoreRequest::Read {
+        digest,
+        offset: 0,
+        len,
+    };
+    let (_, buffers) = ask(&read, Array::new()).await;
+    (buffers.get(0).dyn_into::<Uint8Array>().unwrap()).to_vec()
+}
+
+/// What the store held now answers when it is given `file` as the segment `digest`.
+async fn put(digest: &str, file: &[u8]) -> ResultsStoreResponse {
+    let parts = Array::of1(&Uint8Array::from(file));
+    let file = web_sys::Blob::new_with_u8_array_sequence(&parts).unwrap();
+    let digest = digest.to_owned();
+    (ask(&ResultsStoreRequest::Put { digest }, Array::of1(&file)).await).0
+}
+
+/// A segment that another computer wrote is kept from its file, and reads like one of this
+/// browser's own. A file that holds something else is refused, and the store keeps nothing of it.
+#[wasm_bindgen_test]
+async fn a_segment_is_kept_from_the_file_of_another_computer() {
+    let (theirs, ours) = ("put-test-theirs", "put-test-ours");
+    let count = 5_000;
+    let digest = keep_run(theirs, 7, 2, count).await;
+    let open = |store: &str| ResultsStoreRequest::Open {
+        store: store.to_owned(),
+    };
+    ask(&open(theirs), Array::new()).await;
+    let file = file_of(&digest).await;
+    remove_store(theirs).await;
+
+    ask(&open(ours), Array::new()).await;
+    let mut damaged = file.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    for wrong in [&damaged[..], &file[..middle]] {
+        let refused = put(&digest, wrong).await;
+        assert!(
+            matches!(refused, ResultsStoreResponse::Failed { .. }),
+            "{refused:?}"
+        );
+    }
+    // The second time it is there already.
+    for _ in 0..2 {
+        match put(&digest, &file).await {
+            ResultsStoreResponse::Finished { record, full } => {
+                assert!(!full);
+                assert_eq!((record.digest, record.rows), (digest.clone(), count));
+                assert_eq!(record.bytes, file.len() as u64);
+            }
+            other => panic!("the segment was not kept: {other:?}"),
+        }
+    }
+    ask(&ResultsStoreRequest::Close, Array::new()).await;
+    match ask(&open(ours), Array::new()).await.0 {
+        ResultsStoreResponse::Opened { segments, .. } => {
+            assert_eq!(segments.len(), 1, "{segments:?}");
+            assert_eq!(segments[0].digest, digest);
+        }
+        other => panic!("the store did not open again: {other:?}"),
+    }
+    assert!(file_of(&digest).await == file, "the file is the same");
+    let (times, _) = rows(7, 2, 0, count as usize);
+    assert_eq!(range(&digest, count, 0, 0, count).await, times);
+    remove_store(ours).await;
 }
 
 /// Let go of the store and delete its folder, so a run leaves the profile as it found it.
