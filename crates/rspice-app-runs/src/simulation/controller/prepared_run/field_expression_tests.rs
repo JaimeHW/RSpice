@@ -243,9 +243,7 @@ fn a_field_without_a_number_stops_the_run_naming_what_to_change() {
     sweep(&mut state, "tstop", &["10u", "0"]);
     let refused = prepared(&mut state).expect_err("a stop time of zero");
     assert!(
-        refused
-            .message()
-            .starts_with("The row tstop cannot run 0: "),
+        refused.message().starts_with("tstop = 0 cannot run: "),
         "{refused}"
     );
 }

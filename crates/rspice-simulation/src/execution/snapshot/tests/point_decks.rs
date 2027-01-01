@@ -382,5 +382,9 @@ fn a_value_that_breaks_the_deck_is_refused_on_its_row() {
             dimension_id: Some(row.id.clone()),
         })
     );
-    assert!(error.message().contains(&row.name), "{}", error.message());
+    assert!(
+        error.message().starts_with("MODE = 1 cannot run: "),
+        "{}",
+        error.message()
+    );
 }

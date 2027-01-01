@@ -203,6 +203,29 @@ impl<'a> PointValues<'a> {
         rows.next().filter(|_| rows.next().is_none())
     }
 
+    /// What `point` gives the fields of the analyses, in words: `n = 0` for a
+    /// variable, `125 °C` for its temperature.
+    #[must_use]
+    pub fn words(&self, point: &RunSetPoint<'_>) -> String {
+        let given = point
+            .coordinates
+            .iter()
+            .filter(|(row, _)| self.moves_a_field(row))
+            .map(|(row, value)| match (row.target.variable(), row.unit()) {
+                (Some(name), _) => format!("{name} = {}", value.lexical),
+                (None, Some(unit)) if !value.lexical.ends_with(unit) => {
+                    format!("{} {unit}", value.lexical)
+                }
+                (None, _) => value.lexical.clone(),
+            })
+            .collect::<Vec<_>>();
+        if given.is_empty() {
+            point.label()
+        } else {
+            given.join(", ")
+        }
+    }
+
     /// The test's plan with its analyses' fields worked out for `given`.
     #[must_use]
     pub fn plan_at(&self, given: &Given) -> crate::test_values::WorkedOutPlan {

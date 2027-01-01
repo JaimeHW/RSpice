@@ -12,9 +12,9 @@ fn refusals_of(deck: &str, tasks: Vec<PreparedTask>) -> Vec<EngineRefusal> {
         .engine_refusals(&rspice_core::NoAbort)
 }
 
-/// A value of a row that leaves a part without one is refused on the row,
-/// with the value: the design builds without it. What the design itself
-/// cannot build is not.
+/// A value of a row that leaves a part without one is refused on the row, by
+/// the value the row sets and the part: the design builds without it. What
+/// the design itself cannot build is not.
 #[test]
 fn a_part_value_a_row_makes_impossible_is_refused_on_the_row() {
     let of = |own: &str| {
@@ -48,11 +48,9 @@ fn a_part_value_a_row_makes_impossible_is_refused_on_the_row() {
         panic!("{refusals:?}");
     };
     assert_eq!(dimension_id.as_deref(), Some(row.id.as_str()));
-    assert!(
-        message.starts_with(&format!("The row {} cannot run ", row.name))
-            && message.contains("N = 1: Resistor 'R2'")
-            && message.contains("Division by zero"),
-        "{message}"
+    assert_eq!(
+        message,
+        "N = 1 cannot run: the value of R2 divides by zero."
     );
 
     let (refusals, _) = of("1");

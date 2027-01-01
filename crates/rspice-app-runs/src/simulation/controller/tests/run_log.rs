@@ -261,7 +261,7 @@ fn a_run_with_a_failed_point_ends_by_counting_and_naming_it() {
             .starts_with(&format!("Run {run_sequence} completed in "))
             && ended.message.contains(": 0 errors, 1 warning. ")
             && ended.message.contains(named)
-            && ended.message.contains("Division by zero"),
+            && ended.message.contains("The value of R2 divides by zero"),
         "{}",
         ended.message
     );

@@ -67,18 +67,15 @@ impl PointSettings {
                         .map_err(|errors| plan.explained(errors).join("; "))
                         .and_then(|own| in_place_of(tasks, &places, &analyses, own))
                         .map_err(|error| {
-                            let row = values.only_row(run_set);
-                            let message = match row {
-                                Some(row) => format!(
-                                    "The row {} cannot run {}: {error}",
-                                    row.name,
-                                    point.label()
-                                ),
-                                None => format!("The point {} cannot run: {error}", point.label()),
-                            };
-                            PreparationError::new(PreparationStage::AnalysisPlan, message).about(
+                            PreparationError::new(
+                                PreparationStage::AnalysisPlan,
+                                super::cannot_run(&values.words(point), &error),
+                            )
+                            .about(
                                 crate::preparation::PreparationSubject::RunSet {
-                                    dimension_id: row.map(|row| row.id.clone()),
+                                    dimension_id: values
+                                        .only_row(run_set)
+                                        .map(|row| row.id.clone()),
                                 },
                             )
                         })?;

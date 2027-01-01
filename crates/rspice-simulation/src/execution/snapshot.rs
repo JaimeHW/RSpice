@@ -1245,15 +1245,10 @@ pub(crate) struct PreparedRunSet {
     own: rspice_simulation_contract::run_set::OwnValues,
 }
 
-/// The rows of a run set that set values in the decks of its points.
+/// The rows of a run set that set values in the decks of its points, each by
+/// its identity.
 #[derive(Debug, Clone, Default)]
-struct ValueRows(Vec<ValueRow>);
-
-#[derive(Debug, Clone)]
-struct ValueRow {
-    id: String,
-    name: String,
-}
+struct ValueRows(Vec<String>);
 
 impl ValueRows {
     fn of(state: &RunSetState) -> Self {
@@ -1266,31 +1261,43 @@ impl ValueRows {
                         | RunSetDimensionKind::InstanceParameter
                 )
         });
-        Self(
-            rows.map(|row| ValueRow {
-                id: row.id.clone(),
-                name: row.name.clone(),
-            })
-            .collect(),
-        )
+        Self(rows.map(|row| row.id.clone()).collect())
     }
 
     /// What is said of a deck that `error` refuses with `point`'s values in
-    /// it, and the row it is about: the only one that sets a value, or none,
-    /// with the point's values named, where several do.
+    /// it, `n = 1 cannot run: the value of R2 divides by zero.`, and the row
+    /// it is about: the only one that sets a value, or none where several do.
+    /// The values the rows set come first and alone: the temperature and the
+    /// sections are the point's too, and the run's own deck takes those.
     fn refusal(
         &self,
         point: &rspice_results::provenance::AnalysisResultPvtPoint,
         error: &dyn std::fmt::Display,
     ) -> (String, Option<String>) {
-        let values = point.words();
-        match self.0.as_slice() {
-            [row] => (
-                format!("The row {} cannot run {values}: {error}", row.name),
-                Some(row.id.clone()),
-            ),
-            _ => (format!("The point {values} cannot run: {error}"), None),
-        }
+        let set = point
+            .swept_values()
+            .iter()
+            .map(|swept| format!("{} = {}", swept.name, swept.value))
+            .collect::<Vec<_>>();
+        let values = if set.is_empty() {
+            point.words()
+        } else {
+            set.join(", ")
+        };
+        let row = match self.0.as_slice() {
+            [row] => Some(row.clone()),
+            _ => None,
+        };
+        (cannot_run(&values, &error.to_string()), row)
+    }
+}
+
+/// That a point of `values` cannot run, for `reason`, which goes on with the
+/// sentence the values open.
+fn cannot_run(values: &str, reason: &str) -> String {
+    match reason.strip_prefix("The ") {
+        Some(rest) => format!("{values} cannot run: the {rest}"),
+        None => format!("{values} cannot run: {reason}"),
     }
 }
 

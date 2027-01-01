@@ -186,7 +186,7 @@ fn a_value_that_stops_a_point_is_refused_by_its_row() {
     let refused = settings.expect_err("no points to sweep");
     assert_eq!(
         refused.message(),
-        "The row n cannot run 0: AC: 0 is not a number of points"
+        "n = 0 cannot run: AC: 0 is not a number of points"
     );
     assert_eq!(
         refused.subject(),
