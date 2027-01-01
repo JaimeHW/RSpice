@@ -622,7 +622,13 @@ pub(super) fn commit_analysis(
     if same_draft(working, &committed) {
         return Ok(());
     }
-    if let Some(problem) = new_problem(cx.model, working, &committed, field) {
+    if let Some(problem) = new_problem(
+        cx.model,
+        &mut cx.state.periodic_sources,
+        working,
+        &committed,
+        field,
+    ) {
         return Err(problem);
     }
     super::commit_draft(cx, instance, working.clone(), Some(field));
@@ -655,21 +661,24 @@ pub(super) fn same_draft(left: &AnalysisDraft, right: &AnalysisDraft) -> bool {
 /// an analysis is filled in one field at a time, and until its last one it
 /// is unfinished, which its form and its row say. A problem of the settings
 /// together, which names no field, is the edit's where there was none before.
+/// What the circuit's sources refuse is asked of the design as it stands,
+/// waited for where `sources` is still reading it.
 pub(super) fn new_problem(
     model: &Model,
+    sources: &mut super::PeriodicSources,
     working: &AnalysisDraft,
     committed: &AnalysisDraft,
     field: &str,
 ) -> Option<String> {
     let reads_sources =
         |draft: &AnalysisDraft| matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_));
-    let sources = (reads_sources(working) || reads_sources(committed))
-        .then(|| super::build_envelope_source_catalog(model));
+    let sources =
+        (reads_sources(working) || reads_sources(committed)).then(|| sources.settled(model));
     let problems = |draft: &AnalysisDraft| {
         super::analysis_refusals(
             model,
             draft,
-            sources.as_ref().filter(|_| reads_sources(draft)),
+            sources.as_deref().filter(|_| reads_sources(draft)),
         )
     };
     let before = problems(committed);
@@ -850,7 +859,7 @@ mod tests {
             assert!(!super::same_draft(&filled, &empty));
 
             assert_eq!(
-                new_problem(&model, &filled, &empty, field),
+                new_problem(&model, &mut Default::default(), &filled, &empty, field),
                 None,
                 "{kind:?}: {field}"
             );
@@ -897,11 +906,24 @@ mod tests {
         };
         let committed = sweep("1k", "1meg");
         assert_eq!(
-            new_problem(&model, &sweep("1k", "10"), &committed, "Stop").as_deref(),
+            new_problem(
+                &model,
+                &mut Default::default(),
+                &sweep("1k", "10"),
+                &committed,
+                "Stop"
+            )
+            .as_deref(),
             Some("noise stop frequency must be at least the start frequency")
         );
         assert_eq!(
-            new_problem(&model, &sweep("10meg", "1meg"), &committed, "Start"),
+            new_problem(
+                &model,
+                &mut Default::default(),
+                &sweep("10meg", "1meg"),
+                &committed,
+                "Start"
+            ),
             None
         );
     }

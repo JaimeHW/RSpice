@@ -26,6 +26,9 @@ pub(super) fn analysis_catalog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
     if !cx.model.sim_setup.session.palette_open {
         return;
     }
+    // An analysis that reads a periodic steady state is added with one that
+    // names the circuit's sources: they are read while the kind is chosen.
+    cx.state.periodic_sources.prepare(ctx, cx.model);
     let Some(kind) = analysis_catalog_window(ctx, &mut cx.model.sim_setup) else {
         return;
     };

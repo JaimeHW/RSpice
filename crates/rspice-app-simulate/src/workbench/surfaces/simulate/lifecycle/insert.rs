@@ -27,7 +27,15 @@ pub(crate) fn try_insert_analysis_instance(
     cx: &mut Cx<'_, SimulateFeature>,
     kind: AnalysisKind,
 ) -> Result<AnalysisInstanceId, String> {
-    let repair_context = build_envelope_source_catalog(cx.model).dependency_repair_context();
+    // Only a periodic steady state is made from the circuit's sources.
+    let repair_context = if kind.prerequisites().contains(&AnalysisKind::Pss) {
+        cx.state
+            .periodic_sources
+            .settled(cx.model)
+            .dependency_repair_context()
+    } else {
+        AnalysisDependencyRepairContext::default()
+    };
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => {

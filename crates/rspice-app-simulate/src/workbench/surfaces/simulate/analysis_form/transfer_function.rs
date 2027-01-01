@@ -64,10 +64,10 @@ pub(super) fn xf_inference_action(
     setup: &mut crate::simulation::dialog::XfDialogState,
     inference: Option<&Result<TfRunConfig, String>>,
 ) {
-    // `None` is "not measured", which only a caller that painted this form
-    // without resolving a design can produce. There is nothing honest to say
-    // about a deck nobody read.
+    // The offer's place is kept while the design is read.
     let Some(inference) = inference else {
+        action_line_enabled(ui, XF_INFER_LABEL, false);
+        field_note(ui, "The design is being read.");
         return;
     };
     match inference {

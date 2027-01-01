@@ -22,6 +22,7 @@ pub(crate) mod page_solver;
 pub(crate) mod page_variables;
 pub mod pages;
 pub mod participation;
+mod periodic_sources;
 mod plan_configuration;
 mod plan_issue_wording;
 mod run_points;
@@ -41,6 +42,7 @@ use analysis_list::*;
 use catalog::*;
 use contract_card::*;
 use lifecycle::*;
+use periodic_sources::*;
 use plan_issue_wording::*;
 use title_row::*;
 use workflows::*;
@@ -53,6 +55,7 @@ pub(crate) use analysis_list::{ListRow, duplicate_analyses, kept_plan_rows, set_
 pub use contract_card::{engineering_statement, plan_statement_for};
 pub(crate) use lifecycle::delete_analyses;
 pub use pages::reads_foreign_answers;
+pub use periodic_sources::PeriodicSources;
 pub use tests_list::TestsListState;
 
 use std::collections::HashSet;

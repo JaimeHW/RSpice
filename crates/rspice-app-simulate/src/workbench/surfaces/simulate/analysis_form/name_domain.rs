@@ -364,27 +364,41 @@ fn unplaced_ports(value: &str, placed: &[String]) -> Option<String> {
         .map(|(_, token)| format!("Port {token} is listed twice"))
 }
 
+/// The design's periodic sources as its circuit lists them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::workbench::surfaces::simulate) struct CircuitSources<'a> {
+    /// The list last read.
+    pub names: &'a [String],
+    /// The design moved on since, or nothing has listed it yet, and it is
+    /// being read.
+    pub reading: bool,
+}
+
 /// The row that names the periodic sources a form modulates or tones on: a
 /// list of names from the design's periodic sources.
 pub(super) fn named_periodic_source_row(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
-    circuit_sources: &[String],
+    sources: CircuitSources<'_>,
     stale: Option<String>,
 ) -> Response {
     offered_name_row(
         ui,
         label,
-        None,
+        sources.reading.then_some("reading the design\u{2026}"),
         value,
         NameRow {
-            offered: circuit_sources,
+            offered: sources.names,
             list: true,
             stale,
             pick: Some(PickKind::Source),
             repeat: true,
-            empty: "The design has no periodic sources".to_owned(),
+            empty: if sources.reading {
+                "The design is being read".to_owned()
+            } else {
+                "The design has no periodic sources".to_owned()
+            },
             notes: &[],
         },
         true,

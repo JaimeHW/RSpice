@@ -4,6 +4,9 @@
 //! This module retains circuit-derived prerequisite repair and integration
 //! checks against the application.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
 #[cfg(test)]
 use rspice_simulation_contract::config::{
     AcSweepType, NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType,
@@ -45,15 +48,21 @@ pub use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 
 /// Circuit-derived inputs required to synthesize or reuse prerequisites whose
 /// configuration depends on elaborated source identity.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct AnalysisDependencyRepairContext {
-    periodic_sources: Result<ExactPeriodicSourceContract, String>,
+    periodic_sources: Result<Arc<ExactPeriodicSourceContract>, String>,
+    /// The circuit is still being read, so nothing is known against a PSS.
+    being_read: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The circuit's periodic sources, with the circuit they were read from.
+#[derive(Debug)]
 struct ExactPeriodicSourceContract {
     names: Vec<String>,
-    netlist_source: String,
+    circuit: rspice_core::Netlist,
+    /// What the engine answered about each setting of a PSS it was asked of:
+    /// an answer builds the circuit, and a form asks for one on every frame.
+    answers: Mutex<HashMap<String, Result<(), String>>>,
 }
 
 impl AnalysisDependencyRepairContext {
@@ -68,6 +77,17 @@ impl AnalysisDependencyRepairContext {
             } else {
                 detail.to_owned()
             }),
+            being_read: false,
+        }
+    }
+
+    /// Context for a form that shows before the circuit is read: no source
+    /// is known, and no PSS is refused for the ones it names.
+    #[must_use]
+    pub fn periodic_sources_being_read() -> Self {
+        Self {
+            periodic_sources: Err("the design is still being read".to_owned()),
+            being_read: true,
         }
     }
 
@@ -81,23 +101,30 @@ impl AnalysisDependencyRepairContext {
     /// distinct from an unavailable catalog, because only the latter prevents
     /// safe reuse of an existing oscillator prerequisite.
     pub fn exact_periodic_sources(netlist_source: impl Into<String>) -> Result<Self, String> {
-        let netlist_source = netlist_source.into();
-        let netlist = rspice_core::Netlist::parse(&netlist_source)
+        let circuit = rspice_core::Netlist::parse(&netlist_source.into())
             .map_err(|error| format!("the periodic-source circuit could not be parsed: {error}"))?;
+        Self::of_circuit(circuit)
+    }
+
+    /// [`Self::exact_periodic_sources`] of a circuit already parsed.
+    pub fn of_circuit(circuit: rspice_core::Netlist) -> Result<Self, String> {
         let names = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-            .transient_source_names(&netlist)
+            .transient_source_names(&circuit)
             .map_err(|error| {
                 format!("the periodic-source circuit could not be elaborated: {error}")
             })?;
         Ok(Self {
-            periodic_sources: Ok(ExactPeriodicSourceContract {
+            periodic_sources: Ok(Arc::new(ExactPeriodicSourceContract {
                 names,
-                netlist_source,
-            }),
+                circuit,
+                answers: Mutex::default(),
+            })),
+            being_read: false,
         })
     }
 
-    fn periodic_sources(&self) -> Result<&[String], String> {
+    /// The circuit's periodic sources by name, or why they are not listed.
+    pub fn periodic_sources(&self) -> Result<&[String], String> {
         self.periodic_sources
             .as_ref()
             .map(|contract| contract.names.as_slice())
@@ -128,7 +155,7 @@ impl AnalysisDependencyRepairContext {
         let config = draft
             .to_config()
             .map_err(|detail| format!("PSS configuration is invalid: {detail}"))?;
-        if config.osc_mode {
+        if config.osc_mode || self.being_read {
             return Ok(());
         }
         self.validate_periodic_source_selection(&config.tone_sources)?;
@@ -136,19 +163,33 @@ impl AnalysisDependencyRepairContext {
             .periodic_sources
             .as_ref()
             .map_err(|detail| detail.clone())?;
-        let netlist = rspice_core::Netlist::parse(&contract.netlist_source).map_err(|error| {
-            format!("the circuit that lists the periodic sources no longer parses: {error}")
-        })?;
-        rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-            .validate_pss_source_contract_with_abort(
-                &netlist,
+        let asked = format!(
+            "{:?}",
+            (
                 &config.tone_sources,
-                &rspice_core::analysis::PssConfig::new(config.fund_freq)
-                    .with_points_per_period(config.points_per_period)
-                    .with_harmonics(config.num_harmonics.max(1)),
-                &rspice_core::abort_signal::NoAbort,
+                config.fund_freq,
+                config.points_per_period,
+                config.num_harmonics,
             )
-            .map_err(|error| format!("PSS periodic-source contract is invalid: {error}"))
+        );
+        contract
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(asked)
+            .or_insert_with(|| {
+                rspice_core::Engine::new(rspice_core::SimulationConfig::default())
+                    .validate_pss_source_contract_with_abort(
+                        &contract.circuit,
+                        &config.tone_sources,
+                        &rspice_core::analysis::PssConfig::new(config.fund_freq)
+                            .with_points_per_period(config.points_per_period)
+                            .with_harmonics(config.num_harmonics.max(1)),
+                        &rspice_core::abort_signal::NoAbort,
+                    )
+                    .map_err(|error| format!("PSS periodic-source contract is invalid: {error}"))
+            })
+            .clone()
     }
 
     fn validate_periodic_source_selection(&self, selected: &[String]) -> Result<(), String> {

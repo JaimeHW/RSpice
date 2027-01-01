@@ -93,6 +93,8 @@ fn envelope_source_catalog_rejects_unknown_and_dc_only_selections() {
         names: vec!["Xdrv.VMOD".to_owned(), "VPULSE".to_owned()],
         netlist_source: None,
         diagnostic: None,
+        context: Default::default(),
+        tf_inference: Err(String::new()),
     };
     assert_eq!(catalog.selection_error(&["xDRV.vmod".to_owned()]), None);
     assert_eq!(
@@ -115,7 +117,7 @@ fn dependency_source_catalog_uses_the_configured_design_not_the_open_netlist_doc
         .netlist_content
         .set("stale document\nVSTALE stale 0 PULSE(0 1 0 1n 1n 1u 2u)\n.end\n".to_owned());
 
-    let catalog = build_envelope_source_catalog(&harness.model);
+    let catalog = PeriodicSources::default().settled(&harness.model);
 
     assert_eq!(catalog.diagnostic, None);
     assert!(catalog.names.iter().any(|name| name == "VIN"));
@@ -125,32 +127,47 @@ fn dependency_source_catalog_uses_the_configured_design_not_the_open_netlist_doc
 #[test]
 fn dependency_source_cache_ignores_document_switches_and_tracks_design_commits() {
     let mut harness = SimulateTestHost::harness();
-    let original = envelope_source_catalog_input_digest(&harness.model);
+    let original = design_key(&harness.model);
     harness
         .model
         .simulation
         .source
         .netlist_content
         .set("unrelated editor document".to_owned());
-    assert_eq!(
-        envelope_source_catalog_input_digest(&harness.model),
-        original
-    );
+    assert_eq!(design_key(&harness.model), original);
 
     harness.model.design_execution_epoch = harness.model.design_execution_epoch.wrapping_add(1);
-    assert_ne!(
-        envelope_source_catalog_input_digest(&harness.model),
-        original
-    );
+    assert_ne!(design_key(&harness.model), original);
 
     let mut harness = SimulateTestHost::harness();
-    let original = envelope_source_catalog_input_digest(&harness.model);
+    let original = design_key(&harness.model);
     harness.model.sim_setup.options.reltol *= 0.5;
     assert_ne!(
-        envelope_source_catalog_input_digest(&harness.model),
+        design_key(&harness.model),
         original,
         "prepared-source option changes invalidate the catalog"
     );
+
+    let plan = fixtures::plan_id(&harness.model);
+    let original = design_key(&harness.model);
+    insert_analysis_instance(&mut harness.cx(), AnalysisKind::Ac).expect("an AC is added");
+    assert_eq!(design_key(&harness.model), original, "no analysis is in it");
+    let variable = crate::state::DesignVariable::new(
+        "freq",
+        "1k",
+        crate::state::DesignVariableQuantity::Dimensionless,
+        "",
+        None,
+        false,
+    )
+    .expect("a plain variable");
+    harness
+        .model
+        .workspace
+        .content
+        .add_design_variable(plan, variable)
+        .expect("the test takes the variable");
+    assert_ne!(design_key(&harness.model), original, "its variables are");
 }
 
 #[test]
@@ -160,6 +177,8 @@ fn pss_source_catalog_requires_the_complete_exact_tone_set() {
         names: vec!["VCLK".to_owned(), "Xdrv.VLO".to_owned()],
         netlist_source: None,
         diagnostic: None,
+        context: Default::default(),
+        tf_inference: Err(String::new()),
     };
     assert_eq!(
         catalog.exact_periodic_selection_error(&["xDRV.vlo".to_owned(), "vclk".to_owned()]),
@@ -373,7 +392,7 @@ fn a_dependent_with_no_carrier_says_what_it_needs_by_name() {
     let mut harness = SimulateTestHost::harness();
     harness.model.sim_setup.analysis_plan = Some(plan);
     harness.state.active_analysis_instance = Some(pac);
-    let sources = build_envelope_source_catalog(&harness.model);
+    let sources = PeriodicSources::default().settled(&harness.model);
 
     let selected = selected_analysis(&harness.model, &harness.state, &sources)
         .expect("selection resolves")
@@ -653,6 +672,8 @@ fn selected_analysis_exposes_every_compatible_earlier_prerequisite() {
         names: vec!["VIN_DIFF".to_owned()],
         netlist_source: None,
         diagnostic: None,
+        context: Default::default(),
+        tf_inference: Err(String::new()),
     };
     let selected = selected_analysis(&harness.model, &harness.state, &dependency_sources)
         .expect("selection resolves")
@@ -697,6 +718,8 @@ fn selected_pac(
             "periodic fixture\nVSRC in 0 SIN(0 1 1k)\nR1 in 0 1k\n.end\n".to_owned(),
         ),
         diagnostic: None,
+        context: Default::default(),
+        tf_inference: Err(String::new()),
     };
     selected_analysis(&harness.model, &harness.state, &sources)
         .expect("selection resolves")
@@ -805,6 +828,8 @@ fn selected_dependent_reports_contextual_pss_mismatch_and_only_offers_executable
                     .to_owned(),
             ),
             diagnostic: None,
+            context: Default::default(),
+            tf_inference: Err(String::new()),
         };
     let selected = selected_analysis(&harness.model, &harness.state, &exact_sources)
         .expect("selection resolves")
@@ -825,6 +850,8 @@ fn selected_dependent_reports_contextual_pss_mismatch_and_only_offers_executable
         names: Vec::new(),
         netlist_source: None,
         diagnostic: Some("netlist elaboration failed".to_owned()),
+        context: Default::default(),
+        tf_inference: Err(String::new()),
     };
     let selected = selected_analysis(&harness.model, &harness.state, &unavailable_sources)
         .expect("selection resolves fail-closed")
@@ -844,7 +871,7 @@ fn disabled_dependents_can_prepare_required_prerequisites_in_one_action() {
     let mut harness = SimulateTestHost::harness();
     harness.model.sim_setup.analysis_plan = Some(plan);
     harness.state.active_analysis_instance = Some(fft);
-    let sources = build_envelope_source_catalog(&harness.model);
+    let sources = PeriodicSources::default().settled(&harness.model);
 
     let selected = selected_analysis(&harness.model, &harness.state, &sources)
         .expect("selection resolves")
@@ -880,7 +907,7 @@ fn phase_noise_guides_autonomous_pss_authoring_when_it_cannot_be_inferred() {
     let mut harness = SimulateTestHost::harness();
     harness.model.sim_setup.analysis_plan = Some(plan);
     harness.state.active_analysis_instance = Some(pnoise);
-    let sources = build_envelope_source_catalog(&harness.model);
+    let sources = PeriodicSources::default().settled(&harness.model);
 
     let selected = selected_analysis(&harness.model, &harness.state, &sources)
         .expect("selection resolves")

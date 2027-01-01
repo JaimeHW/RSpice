@@ -32,9 +32,10 @@ use crate::quantity::StatedUnit;
 use crate::simulation::dialog::{IntegrationMethod, PssDialogState};
 
 use super::{
-    FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_row, design_name_row_enabled,
-    enabled_choice_row, hinted_input_row, hinted_input_row_enabled, hinted_quantity_input_row,
-    hinted_switch_row, input_row, named_periodic_source_row, quantity_input_row,
+    CircuitSources, FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_row,
+    design_name_row_enabled, enabled_choice_row, hinted_input_row, hinted_input_row_enabled,
+    hinted_quantity_input_row, hinted_switch_row, input_row, named_periodic_source_row,
+    quantity_input_row,
 };
 
 pub(super) const PSS_FIELD_LABELS: [&str; 15] = [
@@ -79,7 +80,7 @@ pub(super) const PSS_ENGINE_DEFAULT_METHOD: &str = "Engine default";
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut PssDialogState,
-    circuit_sources: &[String],
+    sources: CircuitSources<'_>,
     names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
@@ -103,7 +104,7 @@ pub(super) fn fields(
         ui,
         PSS_FIELD_LABELS[2],
         &mut setup.tone_sources,
-        circuit_sources,
+        sources,
         stale,
     )
     .on_hover_text(tone_hint(setup.osc_mode));

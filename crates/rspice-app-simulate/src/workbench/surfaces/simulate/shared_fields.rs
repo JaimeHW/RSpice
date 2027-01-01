@@ -247,7 +247,13 @@ pub(super) fn write_shared_field(
         if drafts::same_draft(&edited, &committed) {
             continue;
         }
-        if let Some(problem) = drafts::new_problem(cx.model, &edited, &committed, label) {
+        if let Some(problem) = drafts::new_problem(
+            cx.model,
+            &mut cx.state.periodic_sources,
+            &edited,
+            &committed,
+            label,
+        ) {
             return Err(drafts::field_reason(label, &problem));
         }
         edits.push((*id, edited));

@@ -31,198 +31,18 @@ pub(super) struct SelectedAnalysis {
     pub(super) enabled: bool,
 }
 
-#[derive(Clone)]
-pub(super) struct EnvelopeSourceCatalog {
-    pub(super) source_digest: ContentDigest,
-    pub(super) names: Vec<String>,
-    pub(super) netlist_source: Option<String>,
-    pub(super) diagnostic: Option<String>,
-}
-
-impl EnvelopeSourceCatalog {
-    pub(super) fn dependency_repair_context(&self) -> AnalysisDependencyRepairContext {
-        if let Some(diagnostic) = &self.diagnostic {
-            return AnalysisDependencyRepairContext::periodic_sources_unavailable(format!(
-                "the netlist's periodic sources could not be listed: {diagnostic}"
-            ));
-        }
-        let Some(source) = &self.netlist_source else {
-            return AnalysisDependencyRepairContext::periodic_sources_unavailable(
-                "the netlist is not available, so its periodic sources cannot be listed",
-            );
-        };
-        AnalysisDependencyRepairContext::exact_periodic_sources(source.clone())
-            .unwrap_or_else(AnalysisDependencyRepairContext::periodic_sources_unavailable)
-    }
-
-    pub(super) fn selection_error(&self, requested: &[String]) -> Option<String> {
-        if requested.is_empty() {
-            return None;
-        }
-        if let Some(diagnostic) = &self.diagnostic {
-            return Some(format!(
-                "The circuit modulation-source catalog is unavailable: {diagnostic}"
-            ));
-        }
-        let missing = requested
-            .iter()
-            .filter(|requested| {
-                !self
-                    .names
-                    .iter()
-                    .any(|available| available.eq_ignore_ascii_case(requested))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        (!missing.is_empty()).then(|| {
-            format!(
-                "Unknown or DC-only circuit modulation source{}: {}",
-                if missing.len() == 1 { "" } else { "s" },
-                missing.join(", ")
-            )
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn exact_periodic_selection_error(&self, requested: &[String]) -> Option<String> {
-        if let Some(error) = self.selection_error(requested) {
-            return Some(error.replace("modulation source", "periodic tone source"));
-        }
-        if let Some(diagnostic) = &self.diagnostic {
-            return Some(format!(
-                "The circuit periodic-source catalog is unavailable: {diagnostic}"
-            ));
-        }
-        let omitted = self
-            .names
-            .iter()
-            .filter(|available| {
-                !requested
-                    .iter()
-                    .any(|requested| available.eq_ignore_ascii_case(requested))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        (!omitted.is_empty()).then(|| {
-            format!(
-                "PSS Tones must include every elaborated periodic source; omitted: {}",
-                omitted.join(", ")
-            )
-        })
-    }
-}
-
-/// Shared rather than copied out each frame: the catalog holds the design's
-/// whole deck.
-fn envelope_source_catalog(ui: &Ui, model: &Model) -> std::sync::Arc<EnvelopeSourceCatalog> {
-    let source_digest = envelope_source_catalog_input_digest(model);
-    let cache_id = egui::Id::new("simulation-envelope-source-catalog");
-    if let Some(cached) = ui
-        .ctx()
-        .data(|data| data.get_temp::<std::sync::Arc<EnvelopeSourceCatalog>>(cache_id))
-        && cached.source_digest == source_digest
-    {
-        return cached;
-    }
-
-    let catalog = std::sync::Arc::new(build_envelope_source_catalog_with_digest(
-        model,
-        source_digest,
-    ));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, std::sync::Arc::clone(&catalog)));
-    catalog
-}
-
-pub(super) fn build_envelope_source_catalog(model: &Model) -> EnvelopeSourceCatalog {
-    build_envelope_source_catalog_with_digest(model, envelope_source_catalog_input_digest(model))
-}
-
-pub(super) fn envelope_source_catalog_input_digest(model: &Model) -> ContentDigest {
-    crate::simulation::controller::prepared_run::design_inspection_input_digest(model)
-}
-
-fn build_envelope_source_catalog_with_digest(
-    model: &Model,
-    source_digest: ContentDigest,
-) -> EnvelopeSourceCatalog {
-    let catalog = (|| -> Result<(Vec<String>, String), String> {
-        let source =
-            crate::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
-                model,
-            )
-            .map_err(|error| error.to_string())?;
-        let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
-        let names = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-            .transient_source_names(&netlist)
-            .map_err(|error| error.to_string())?;
-        Ok((names, source))
-    })();
-    let (names, netlist_source, diagnostic) = match catalog {
-        Ok((names, source)) => (names, Some(source), None),
-        Err(error) => (Vec::new(), None, Some(error)),
-    };
-    EnvelopeSourceCatalog {
-        source_digest,
-        names,
-        netlist_source,
-        diagnostic,
-    }
-}
-
-/// What the transfer-function form's "Infer from deck" action would fill, or
-/// why the design offers it nothing.
-///
-/// Measured from the same design deck the run would execute. A design that
-/// cannot be elaborated at all is a refusal like any other: the form paints
-/// the reason where the offer would have been.
-#[derive(Clone)]
-struct TfInferenceCatalog {
-    source_digest: ContentDigest,
-    inference: Result<TfRunConfig, String>,
-}
-
-/// Reading a design costs a netlist build and a parse, so this is keyed by the
-/// same cheap digest the noise and periodic-source catalogs use and rebuilt
-/// only when the design behind it changes.
-fn tf_inference_catalog(ui: &Ui, model: &Model) -> TfInferenceCatalog {
-    let source_digest = envelope_source_catalog_input_digest(model);
-    let cache_id = egui::Id::new("simulation-tf-inference-catalog");
-    if let Some(cached) = ui
-        .ctx()
-        .data(|data| data.get_temp::<TfInferenceCatalog>(cache_id))
-        && cached.source_digest == source_digest
-    {
-        return cached;
-    }
-
-    let inference = (|| -> Result<TfRunConfig, String> {
-        let source =
-            crate::simulation::controller::SimulationController::prepare_design_netlist_for_inspection(
-                model,
-            )
-            .map_err(|error| error.to_string())?;
-        let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
-        infer_tf_run_config(&netlist)
-    })();
-    let catalog = TfInferenceCatalog {
-        source_digest,
-        inference,
-    };
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(cache_id, catalog.clone()));
-    catalog
-}
-
 /// The selected analysis as the plan states it, kept between frames with
 /// what it was worked out from: its findings, what it uses, and a trial of
 /// the repair it offers on a copy of the plan are worked out again when the
-/// plan, the selection or the design behind them changes, not on every frame.
+/// plan, the selection or the circuit's sources behind them change, not on
+/// every frame.
 #[derive(Clone)]
 struct KeptSelection {
     plan: crate::product::SimulationPlanId,
     revision: crate::product::ObjectRevision,
-    sources: ContentDigest,
+    /// What the circuit's sources were read from, for an analysis that reads
+    /// them.
+    sources: Option<ContentDigest>,
     selected: std::sync::Arc<SelectedAnalysis>,
 }
 
@@ -230,12 +50,13 @@ fn kept_selection(
     ui: &Ui,
     model: &Model,
     state: &SimulateState,
-    sources: &EnvelopeSourceCatalog,
+    sources: Option<&EnvelopeSourceCatalog>,
 ) -> Result<Option<std::sync::Arc<SelectedAnalysis>>, String> {
     let Some(id) = state.active_analysis_instance else {
         return Ok(None);
     };
     let plan = model.sim_setup.stable_analysis_plan()?;
+    let read_from = sources.map(|sources| sources.source_digest);
     let slot = egui::Id::new("simulation-selected-analysis");
     if let Some(kept) = ui
         .ctx()
@@ -244,11 +65,19 @@ fn kept_selection(
             kept.selected.id == id
                 && kept.plan == plan.id()
                 && kept.revision == plan.revision()
-                && kept.sources == sources.source_digest
+                && kept.sources == read_from
         })
     {
         return Ok(Some(kept.selected));
     }
+    let unread;
+    let sources = match sources {
+        Some(sources) => sources,
+        None => {
+            unread = EnvelopeSourceCatalog::unread();
+            &unread
+        }
+    };
     let Some(selected) = selected_analysis(model, state, sources)? else {
         return Ok(None);
     };
@@ -256,7 +85,7 @@ fn kept_selection(
     let kept = KeptSelection {
         plan: plan.id(),
         revision: plan.revision(),
-        sources: sources.source_digest,
+        sources: read_from,
         selected: std::sync::Arc::clone(&selected),
     };
     ui.ctx().data_mut(|data| data.insert_temp(slot, kept));
@@ -293,8 +122,20 @@ pub(super) fn analysis_editor(
         shared_fields::shared_editor(ui, cx, &chosen, resolved_participation);
         return;
     }
-    let dependency_sources = envelope_source_catalog(ui, cx.model);
-    let selected = match kept_selection(ui, cx.model, cx.state, &dependency_sources) {
+    // Only the analyses that read the circuit's sources have them listed: the
+    // design is netlisted and its circuit built for the list.
+    let reads_sources = cx
+        .state
+        .active_analysis_instance
+        .zip(cx.model.sim_setup.stable_analysis_plan().ok())
+        .is_some_and(|(id, plan)| periodic_sources::reads_sources(plan, id));
+    let shown_sources = reads_sources.then(|| cx.state.periodic_sources.shown(ui.ctx(), cx.model));
+    let selected = match kept_selection(
+        ui,
+        cx.model,
+        cx.state,
+        shown_sources.as_ref().map(|shown| &*shown.sources),
+    ) {
         Ok(Some(selected)) => selected,
         Ok(None) => {
             cx.state.simulation_surface_editor_anchor_y = None;
@@ -369,8 +210,11 @@ pub(super) fn analysis_editor(
         .as_ref()
         .filter(|(analysis, _, _)| *analysis == selected.id)
         .map(|(_, text, _)| text.clone());
-    let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
-        .then_some(&*dependency_sources);
+    // A list still being read for the first time refuses nothing.
+    let listed_sources = shown_sources
+        .as_ref()
+        .map(|shown| &*shown.sources)
+        .filter(|sources| sources.is_read());
     // Each refusal about one field is stated under that field, the plan's
     // findings about what the analysis builds on under Uses; the open
     // field's own is keyed to it already. One no field of this form can fix
@@ -385,7 +229,7 @@ pub(super) fn analysis_editor(
     let mut refused_fields = Vec::new();
     for refusal in plan_refusals(cx.model, &selected)
         .into_iter()
-        .chain(analysis_refusals(cx.model, &draft, envelope_sources))
+        .chain(analysis_refusals(cx.model, &draft, listed_sources))
     {
         refused_fields.extend(refusal.field);
         match refusal.field {
@@ -462,7 +306,7 @@ pub(super) fn analysis_editor(
                 cx.model,
                 cx.wb,
                 &mut draft,
-                envelope_sources,
+                shown_sources.as_ref(),
                 selected.id,
                 held_option
                     .as_ref()
@@ -655,7 +499,13 @@ fn settle_fields(
                 DraftEdit::Analysis { .. } if drafts::same_draft(&working, committed) => Ok(()),
                 DraftEdit::Analysis { .. } => {
                     let problem = drafts::unread_field(ui, held.field.id).or_else(|| {
-                        drafts::new_problem(cx.model, &working, committed, &held.field.label)
+                        drafts::new_problem(
+                            cx.model,
+                            &mut cx.state.periodic_sources,
+                            &working,
+                            committed,
+                            &held.field.label,
+                        )
                     });
                     match problem {
                         None => {
@@ -956,12 +806,11 @@ struct FormContext {
     design_names: std::sync::Arc<crate::workbench::app_state::design_names::DesignNames>,
     design_variables: Vec<String>,
     placed_rf_ports: Vec<crate::simulation::placed_sources::PlacedRfPort>,
-    tf_inference: Option<TfInferenceCatalog>,
     facts: analysis_form::TestFacts,
 }
 
 impl FormContext {
-    fn of(ui: &Ui, model: &Model, draft: &AnalysisDraft, selected: AnalysisInstanceId) -> Self {
+    fn of(model: &Model, draft: &AnalysisDraft, selected: AnalysisInstanceId) -> Self {
         let project_revision = model.workspace.content.project.revision();
         let previous_state = model
             .simulation
@@ -1009,17 +858,11 @@ impl FormContext {
                     crate::simulation::placed_sources::placed_rf_ports(model.testbench(), None)
                 })
                 .unwrap_or_default();
-        // Only the transfer-function form offers to fill itself from the deck, and
-        // reading one costs a netlist build. Every other analysis leaves it
-        // unmeasured.
-        let tf_inference = matches!(draft, AnalysisDraft::TransferFunction(_))
-            .then(|| tf_inference_catalog(ui, model));
         Self {
             op_context,
             design_names,
             design_variables,
             placed_rf_ports,
-            tf_inference,
             facts: test_facts(model, draft, selected),
         }
     }
@@ -1031,20 +874,25 @@ impl FormContext {
         model: &Model,
         wb: &WorkbenchSession,
         draft: &mut AnalysisDraft,
-        envelope_sources: Option<&EnvelopeSourceCatalog>,
+        sources: Option<&ShownSources>,
     ) {
         analysis_form::form(
             ui,
             draft,
             model.preferences.quantity_presentation_policy(),
             wb.number_locale,
-            envelope_sources.map_or(&[], |catalog| catalog.names.as_slice()),
+            sources.map_or_else(Default::default, |shown| analysis_form::CircuitSources {
+                names: &shown.sources.names,
+                reading: shown.reading,
+            }),
             &self.placed_rf_ports,
             analysis_form::FormNames {
                 names: &self.design_names,
                 variables: &self.design_variables,
             },
-            self.tf_inference.as_ref().map(|catalog| &catalog.inference),
+            sources
+                .filter(|shown| !shown.reading)
+                .map(|shown| &shown.sources.tf_inference),
             self.op_context,
             &self.facts,
         );
@@ -1056,7 +904,7 @@ fn analysis_form_body(
     model: &Model,
     wb: &WorkbenchSession,
     draft: &mut AnalysisDraft,
-    envelope_sources: Option<&EnvelopeSourceCatalog>,
+    sources: Option<&ShownSources>,
     // The analysis's advanced options are fields of this form, and an edit to
     // one is not part of the draft: it lands on the instance's own override
     // record, through the plan transaction, after this frame has closed.
@@ -1068,7 +916,7 @@ fn analysis_form_body(
     checkpoint_action: &mut Option<transient_checkpoint_exchange::Action>,
     port_refusal: &mut Option<String>,
 ) -> f32 {
-    let context = FormContext::of(ui, model, draft, selected);
+    let context = FormContext::of(model, draft, selected);
     let top = ui.cursor().top();
     // Each analysis's form gets its own widget identities. A field's identity
     // is otherwise where it sits in the form, so the Nth control of one
@@ -1082,7 +930,7 @@ fn analysis_form_body(
     ui.scope_builder(
         egui::UiBuilder::new().id(egui::Id::new(("analysis-form", selected))),
         |ui| {
-            context.form(ui, model, wb, draft, envelope_sources);
+            context.form(ui, model, wb, draft, sources);
             if let AnalysisDraft::SParameter(setup) = draft {
                 *port_refusal = crate::simulation::dialog::sp::port_roster_error(
                     setup,
@@ -1203,9 +1051,13 @@ pub(crate) fn inline_form(
         .map(|answer| (answer.field, answer.name))
         .collect();
     name_field::begin_form(ui, None, picked);
-    let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
-        .then(|| envelope_source_catalog(ui, cx.model));
-    let context = FormContext::of(ui, cx.model, &draft, id);
+    let sources = cx
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .is_ok_and(|plan| periodic_sources::reads_sources(plan, id))
+        .then(|| cx.state.periodic_sources.shown(ui.ctx(), cx.model));
+    let context = FormContext::of(cx.model, &draft, id);
     let mut all_options = false;
     ui.scope_builder(
         egui::UiBuilder::new().id(egui::Id::new(("setup-analysis-form", id))),
@@ -1220,7 +1072,7 @@ pub(crate) fn inline_form(
                     cx.model.preferences.quantity_presentation_policy(),
                     cx.wb.number_locale,
                 ),
-                draft => context.form(ui, cx.model, cx.wb, draft, envelope_sources.as_deref()),
+                draft => context.form(ui, cx.model, cx.wb, draft, sources.as_ref()),
             });
             ui.add_space(tokens::FORM_ROW_GAP);
             all_options = Button::new(&all_options_label(kind))

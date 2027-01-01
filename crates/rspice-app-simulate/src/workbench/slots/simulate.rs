@@ -64,6 +64,9 @@ pub struct SimulateState {
     /// What the WAV files' table of each transient holds typed, opened or
     /// refused.
     pub wave_files: crate::workbench::surfaces::simulate::WaveFileTables,
+    /// The circuit's periodic sources, which some analyses name: the list
+    /// last read for the open test, and the reading of the next one.
+    pub periodic_sources: crate::workbench::surfaces::simulate::PeriodicSources,
     /// The page the reader asked for in Simulate's or Verify's navigator,
     /// until the field being typed in has let go.
     pub asked_page: Option<crate::workbench::surfaces::simulate::AskedPage>,
@@ -126,6 +129,7 @@ impl SimulateState {
         self.focus_field = None;
         self.refused_name = None;
         self.wave_files = Default::default();
+        self.periodic_sources.forget();
         self.tests_list = Default::default();
         self.connect_rules = Default::default();
         *self.run_set = Default::default();
@@ -163,6 +167,7 @@ impl Default for SimulateState {
             open_option_sections: Default::default(),
             form_committed: false,
             wave_files: Default::default(),
+            periodic_sources: Default::default(),
             asked_page: None,
             connect_rules: Default::default(),
             selected_specification: None,

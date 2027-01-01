@@ -15,8 +15,9 @@ use crate::simulation::dialog::EnvelopeDialogState;
 use crate::workbench::surfaces::simulate::drafts;
 
 use super::{
-    FormNames, QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row, mono_input,
-    mono_input_with_suffix, name_input_row, named_periodic_source_row, select_mono_with_response,
+    CircuitSources, FormNames, QuantityPresentationPolicy, UiNumberLocale, field_cell, input_row,
+    mono_input, mono_input_with_suffix, name_input_row, named_periodic_source_row,
+    select_mono_with_response,
 };
 
 pub(super) const ENVELOPE_FIELD_LABELS: [&str; 7] = [
@@ -101,18 +102,18 @@ pub(super) fn envelope_choice_row(
 pub(super) fn envelope_modulation_source_row(
     ui: &mut Ui,
     value: &mut String,
-    circuit_sources: &[String],
+    sources: CircuitSources<'_>,
     names: FormNames<'_>,
 ) {
     let stale = names.stale(DesignNameKind::Source, true, value);
-    named_periodic_source_row(ui, ENVELOPE_FIELD_LABELS[4], value, circuit_sources, stale);
+    named_periodic_source_row(ui, ENVELOPE_FIELD_LABELS[4], value, sources, stale);
 }
 
 /// Render the envelope-following fields.
 pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut EnvelopeDialogState,
-    envelope_modulation_sources: &[String],
+    sources: CircuitSources<'_>,
     names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
@@ -136,12 +137,7 @@ pub(super) fn fields(
     envelope_harmonic_order_row(ui, &mut setup.harmonic_order).on_hover_text(if setup.multirate_enabled {
         "Harmonic order applies to each independent carrier unless overridden below."
     } else { "Periodic initialization uses the carriers' common period. Harmonic order sets the upper frequency to the first carrier × order." });
-    envelope_modulation_source_row(
-        ui,
-        &mut setup.modulation_sources,
-        envelope_modulation_sources,
-        names,
-    );
+    envelope_modulation_source_row(ui, &mut setup.modulation_sources, sources, names);
     if !setup.multirate_enabled {
         envelope_choice_row(
             ui,

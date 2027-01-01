@@ -269,8 +269,11 @@ pub fn apply_analysis_action(
             }
         }
         AnalysisAction::RepairDependencies => {
-            let repair_context =
-                build_envelope_source_catalog(cx.model).dependency_repair_context();
+            let repair_context = cx
+                .state
+                .periodic_sources
+                .settled(cx.model)
+                .dependency_repair_context();
             let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan
@@ -324,8 +327,11 @@ pub fn apply_analysis_action(
                 tone_sources: String::new(),
                 ..Default::default()
             };
-            let repair_context =
-                build_envelope_source_catalog(cx.model).dependency_repair_context();
+            let repair_context = cx
+                .state
+                .periodic_sources
+                .settled(cx.model)
+                .dependency_repair_context();
             let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
             let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
                 Ok(plan) => plan

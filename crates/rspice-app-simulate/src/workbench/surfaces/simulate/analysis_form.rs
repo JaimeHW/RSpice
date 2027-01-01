@@ -116,7 +116,7 @@ pub(super) fn form(
     draft: &mut AnalysisDraft,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
-    envelope_modulation_sources: &[String],
+    sources: CircuitSources<'_>,
     // The RF ports the design places, resolved once by the caller. The
     // S-parameter form reads these rather than keeping a copy, so the ports are
     // declared in one place.
@@ -126,7 +126,7 @@ pub(super) fn form(
     names: FormNames<'_>,
     // What the design deck offers the transfer-function form's two ports, or
     // why it offers nothing. Resolved once per design by the caller, and
-    // `None` for every analysis that is not a transfer function.
+    // `None` while the design is being read.
     tf_inference: Option<&Result<TfRunConfig, String>>,
     op_context: OpContextAvailability,
     facts: &TestFacts,
@@ -162,14 +162,7 @@ pub(super) fn form(
             );
             small_signal_at::rows(ui, &mut setup.at, &facts.transients, refusal);
         }
-        AnalysisDraft::Pss(setup) => pss::fields(
-            ui,
-            setup,
-            envelope_modulation_sources,
-            names,
-            policy,
-            locale,
-        ),
+        AnalysisDraft::Pss(setup) => pss::fields(ui, setup, sources, names, policy, locale),
         AnalysisDraft::Stb(setup) => stb::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Hbstb(setup) | AnalysisDraft::Pstb(setup) => {
             stb::periodic_fields(ui, setup, names, policy, locale)
@@ -194,14 +187,9 @@ pub(super) fn form(
         AnalysisDraft::TransferFunction(setup) => {
             transfer_function::fields(ui, setup, names, tf_inference, policy, locale)
         }
-        AnalysisDraft::Envelope(setup) => envelope::fields(
-            ui,
-            setup,
-            envelope_modulation_sources,
-            names,
-            policy,
-            locale,
-        ),
+        AnalysisDraft::Envelope(setup) => {
+            envelope::fields(ui, setup, sources, names, policy, locale)
+        }
         AnalysisDraft::Fourier(setup) => fourier::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Disto(setup) => disto::fields(ui, setup, policy, locale),
         AnalysisDraft::Qpss(setup) => quasi_periodic::shooting_fields(ui, setup, names),
