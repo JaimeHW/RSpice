@@ -59,6 +59,8 @@ fn a_generated_node_is_named_by_a_segment_the_engine_prefixes() {
         "V(m1.__body.internal)",
         "x1:__dint",
         "V(__int1)",
+        "|V(D1.__aint)|",
+        "phase(V(D1.__aint) 2f1/F1)",
     ] {
         assert!(is_generated_node(generated), "{generated}");
     }
@@ -71,6 +73,7 @@ fn a_generated_node_is_named_by_a_segment_the_engine_prefixes() {
         "V(__a,b)",
         "@m1[__id]",
         "xsar.bits[7:0]",
+        "|V(out__a)|",
     ] {
         assert!(!is_generated_node(design), "{design}");
     }

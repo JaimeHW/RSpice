@@ -32,6 +32,13 @@ fn complex_part(name: &str) -> (&str, bool) {
     }
 }
 
+/// The signal a stored curve is of: `V(out)` for its magnitude, its phase
+/// and its distortion. Any other name is the signal's own.
+fn signal_of(name: &str) -> &str {
+    let signal = complex_part(name).0;
+    rspice_results::harmonic_spectrum::distortion::quantity_of(signal).unwrap_or(signal)
+}
+
 /// What the browser's query asks for.
 ///
 /// A query that uses glob syntax (`*`, `?`, `[...]`) is a pattern over a
@@ -332,9 +339,10 @@ pub(super) fn split_hierarchy(name: &str) -> HierarchicalName {
 /// Verilog-A module's own unknowns that the compiler named begin `__` too
 /// (`is_compiler_owned_name` in the engine's builder). A design's own net can
 /// not take that form without its author choosing it, so any segment of the
-/// hierarchical path that begins `__` marks the whole quantity generated.
+/// hierarchical path that begins `__` marks the whole quantity generated,
+/// and with it the magnitude, the phase and the distortion kept of it.
 pub(super) fn is_generated_node(name: &str) -> bool {
-    let path = hierarchical_path(name);
+    let path = hierarchical_path(signal_of(name));
     if path.starts_with('@') {
         return false;
     }
@@ -439,10 +447,7 @@ impl SignalKind {
     /// distortion, stands with the voltage or the current it is of. A name
     /// that is more than one signal, `V(out)*I(R1)`, lists by its own kind.
     pub(super) fn listed_with(name: &str, kind_label: &str) -> Self {
-        let signal = complex_part(name).0;
-        let signal =
-            rspice_results::harmonic_spectrum::distortion::quantity_of(signal).unwrap_or(signal);
-        match access_function(signal) {
+        match access_function(signal_of(name)) {
             Some(("V" | "v", operand)) if closes_last(operand) => Self::Voltage,
             Some(("I" | "i", operand)) if closes_last(operand) => Self::Current,
             _ => Self::of_waveform(name, kind_label),
