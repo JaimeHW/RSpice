@@ -51,6 +51,7 @@ use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::Workspace;
 use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
 use rspice_simulation_contract::output_policy::{SavedCurrents, SimulationSavePolicy};
+use rspice_ui_kit::input::paste;
 
 use super::name_field;
 
@@ -137,8 +138,6 @@ pub struct OutputsPage {
     /// The outputs whose Analyses tick list is up, and the cell it hangs
     /// under.
     analyses: Option<(Vec<SavedOutputId>, egui::Rect)>,
-    /// The frame the row menu's Paste asked for the clipboard on.
-    paste_asked: Option<u64>,
     /// The row menu's Copy, answered by the table the next frame.
     copy_asked: bool,
     /// Scroll the selected row into view on the next frame.
@@ -528,7 +527,6 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         adding,
         reveal,
         view,
-        paste_asked,
         copy_asked,
         ..
     } = &mut cx.state.outputs;
@@ -632,28 +630,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     }
     // A paste goes to an open cell's own field; else to the table when it has
     // the keyboard, or when the row menu's Paste asked for the clipboard.
-    let frame = ui.ctx().cumulative_frame_nr();
-    let asked = paste_asked.is_some_and(|asked| frame <= asked + 2);
-    if !asked {
-        *paste_asked = None;
-    }
-    if open.is_none() && (response.focused || asked) {
-        let pasted = ui.input_mut(|input| {
-            let text = input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) => Some(text.clone()),
-                _ => None,
-            });
-            if text.is_some() {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
-            }
-            text
-        });
-        if let Some(text) = pasted {
-            *paste_asked = None;
-            acts.push(Act::Paste(text));
-        }
+    if open.is_none()
+        && let Some(text) = paste::take(ui.ctx(), table.paste_owner(TABLE_ID), response.focused)
+    {
+        acts.push(Act::Paste(text));
     }
     // The Analyses cell opens its tick list under itself, the list's left
     // edge on the cell's; a row the table did not draw this frame (a key
@@ -941,9 +921,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
             cx.state.outputs.copy_asked = true;
         }
         Some(Choice::Paste) => {
-            cx.state.outputs.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            paste::request(ui.ctx(), cx.state.outputs.table.paste_owner(TABLE_ID));
         }
         Some(Choice::Duplicate) => edit::duplicate(cx, plan_id, id),
         Some(Choice::Delete) => edit::delete(cx, plan_id, &reached),

@@ -2,6 +2,7 @@
 
 use egui::{Context, Event, Id, InputState, Key, KeyboardShortcut, Modifiers};
 
+pub mod paste;
 pub mod pinch;
 
 /// Input on either side of an activating command, excluding its key strokes.

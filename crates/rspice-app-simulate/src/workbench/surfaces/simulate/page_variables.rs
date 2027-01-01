@@ -52,6 +52,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
+use rspice_ui_kit::input::paste;
 
 use super::workflows::{commit_plan_change, unique_copy_name};
 
@@ -145,8 +146,6 @@ pub struct VariablesPage {
     menu: Option<(Row, egui::Pos2)>,
     /// The frame the row menu's Paste asked for the clipboard on: the text
     /// arrives as a paste a frame or two later, which the table takes then
-    /// whether or not it has the keyboard.
-    paste_asked: Option<u64>,
     /// The row menu's Copy, answered by the table the next frame: it copies
     /// its selected rows under their heads, as Ctrl+C does.
     copy_asked: bool,
@@ -1170,7 +1169,6 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         adding,
         reveal,
         view,
-        paste_asked,
         copy_asked,
         ..
     } = &mut cx.state.variables;
@@ -1281,28 +1279,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
     }
     // A paste goes to an open cell's own field; else to the table when it has
     // the keyboard, or when the row menu's Paste asked for the clipboard.
-    let frame = ui.ctx().cumulative_frame_nr();
-    let asked = paste_asked.is_some_and(|asked| frame <= asked + 2);
-    if !asked {
-        *paste_asked = None;
-    }
-    if open.is_none() && (response.focused || asked) {
-        let pasted = ui.input_mut(|input| {
-            let text = input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) => Some(text.clone()),
-                _ => None,
-            });
-            if text.is_some() {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
-            }
-            text
-        });
-        if let Some(text) = pasted {
-            *paste_asked = None;
-            acts.push(Act::Paste(text));
-        }
+    if open.is_none()
+        && let Some(text) = paste::take(ui.ctx(), table.paste_owner(TABLE_ID), response.focused)
+    {
+        acts.push(Act::Paste(text));
     }
 
     for act in acts {
@@ -2507,9 +2487,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         (Some(Choice::Find), _) => find_in_design(cx, &name),
         (Some(Choice::Copy), _) => copy_rows(cx, row, &name),
         (Some(Choice::Paste), _) => {
-            cx.state.variables.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            paste::request(ui.ctx(), cx.state.variables.table.paste_owner(TABLE_ID));
         }
         (Some(Choice::Duplicate), Some(id)) => duplicate(cx, plan_id, id),
         (Some(Choice::Share), Some(id)) => {

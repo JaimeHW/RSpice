@@ -26,6 +26,7 @@ use rspice_app_workbench::workbench::app_state::session::shortcuts::{
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::system_clipboard;
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::paste_refused_text;
 use rspice_ui_kit::input::{CommandKeys, command_keys_claimed, paste_was_requested};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
@@ -258,6 +259,13 @@ impl RSpiceApp {
     /// Carry out a Paste that waited for the platform's clipboard, once it
     /// has answered.
     fn answer_waiting_paste(&mut self, ctx: &Context) {
+        // A table's own Paste takes its answer itself; what the platform
+        // refused it is said here, for every table.
+        if rspice_ui_kit::input::paste::take_refusal(ctx) {
+            let workbench = &mut self.state.workbench;
+            let refusal = paste_refused_text(ctx, workbench.messages());
+            workbench.prompt_warning(refusal);
+        }
         let Some(answer) = system_clipboard::answer(ctx) else {
             return;
         };

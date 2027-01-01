@@ -113,6 +113,18 @@ impl TableState {
         self.selected().map(|selection| selection.row).collect()
     }
 
+    /// Whom [`crate::input::paste`] knows the table `table` as: what is
+    /// pasted goes by the selection, so another one takes no answer that
+    /// this one asked for.
+    pub fn paste_owner(&self, table: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+        let lead = self.selection.as_ref();
+        egui::Id::new((
+            table,
+            "paste",
+            lead.map(|lead| (lead.row, lead.column, &lead.key)),
+        ))
+    }
+
     /// Every selected row's key, the lead first, when the page keys its rows.
     pub fn selected_keys(&self) -> Vec<&RowKey> {
         self.selected()

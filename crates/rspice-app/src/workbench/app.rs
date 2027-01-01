@@ -332,6 +332,10 @@ impl RSpiceApp {
             rspice_app_services::workbench::browser::qualification::ControlObserver::default(),
         );
         #[cfg(target_arch = "wasm32")]
+        rspice_ui_kit::input::paste::read_with(&cc.egui_ctx, |answer| {
+            rspice_app_services::workbench::browser::clipboard::read_text(answer);
+        });
+        #[cfg(target_arch = "wasm32")]
         {
             cc.egui_ctx.add_plugin(
                 rspice_app_workbench::workbench::browser::accessible_mirror::AccessibleMirror::default(),

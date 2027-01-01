@@ -21,6 +21,7 @@ use egui::{Key, Modifiers, Response, Ui, Vec2};
 use rspice_design::properties::pwl_table::{
     self, Affine, CellRefusal, Move, PointCell, PointProblem, PwlTable, Severity,
 };
+use rspice_ui_kit::input::paste;
 use rspice_ui_kit::panels::{WorkbenchIcon, icon_button, labeled_icon_button_sized};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
@@ -144,8 +145,6 @@ pub struct PointsView {
     /// The table held the keyboard last frame: Ctrl+C, Alt+Up and Alt+Down
     /// are read before the table takes the arrows and the copy.
     focused: bool,
-    /// The frame the row menu's Paste asked for the clipboard in.
-    paste_asked: Option<u64>,
     /// The row menu, while it is raised: the row it was raised on, and where.
     menu: Option<(usize, egui::Pos2)>,
     /// Scroll the selected row into view on the next frame.
@@ -608,28 +607,12 @@ impl PointsTable<'_> {
         // A paste goes to an open cell's own field; else to the table when
         // it has the keyboard, or when the row menu's Paste asked for the
         // clipboard.
-        let frame = ui.ctx().cumulative_frame_nr();
-        let asked = view.paste_asked.is_some_and(|asked| frame <= asked + 2);
-        if !asked {
-            view.paste_asked = None;
-        }
-        if !read_only && open_slot.is_none() && (response.focused || asked) {
-            let pasted = ui.input_mut(|input| {
-                let text = input.events.iter().find_map(|event| match event {
-                    egui::Event::Paste(text) => Some(text.clone()),
-                    _ => None,
-                });
-                if text.is_some() {
-                    input
-                        .events
-                        .retain(|event| !matches!(event, egui::Event::Paste(_)));
-                }
-                text
-            });
-            if let Some(text) = pasted {
-                view.paste_asked = None;
-                ops.push(PointsOp::Paste(text));
-            }
+        if !read_only
+            && open_slot.is_none()
+            && let Some(text) =
+                paste::take(ui.ctx(), view.table.paste_owner(self.id), response.focused)
+        {
+            ops.push(PointsOp::Paste(text));
         }
         response
     }
@@ -835,8 +818,7 @@ impl PointsTable<'_> {
                 events.push(PointsEvent::Copy(table.copied(&points)));
             }
             PointsOp::AskPaste => {
-                view.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-                rspice_ui_kit::input::request_paste(ui.ctx());
+                paste::request(ui.ctx(), view.table.paste_owner(self.id));
             }
             PointsOp::Paste(text) => match pwl_table::pasted_points(&text) {
                 Ok(points) => {

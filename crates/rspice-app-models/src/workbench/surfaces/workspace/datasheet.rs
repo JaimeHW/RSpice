@@ -23,6 +23,7 @@ use rspice_model_library::DatasheetCurve;
 use rspice_simulation::model_curves::{
     BiasValue, CurveDevice, DatasheetPoints, Fixture, curve_at, fit_error_percent, relative_error,
 };
+use rspice_ui_kit::input::paste;
 use rspice_ui_kit::plot::TraceMarkerShape;
 
 use crate::ui::widgets::menu_popup_at;
@@ -79,8 +80,6 @@ pub struct DatasheetView {
     /// The table held the keyboard last frame.
     focused: bool,
     menu: Option<(Menu, Pos2)>,
-    /// The frame the menu's Paste asked for the clipboard in.
-    paste_asked: Option<u64>,
     /// A file was asked for, and its answer is this model's.
     picking: bool,
     /// Add curve was pressed: the curve is added on the next frame, where no
@@ -846,8 +845,7 @@ impl DatasheetView {
                 self.table.others.clear();
             }
             RowAction::Paste => {
-                self.paste_asked = Some(ctx.cumulative_frame_nr());
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                paste::request(ctx, self.table.paste_owner(TABLE_ID));
             }
         }
     }
@@ -931,15 +929,14 @@ impl DatasheetView {
     /// What was pasted into the tab, taken from whatever else would have it:
     /// one value alone is the open cell's.
     fn pasted(&mut self, ui: &Ui) -> Option<String> {
-        let frame = ui.ctx().cumulative_frame_nr();
-        let asked = self.paste_asked.is_some_and(|asked| frame <= asked + 2);
-        if !asked {
-            self.paste_asked = None;
+        let asked = paste::take(ui.ctx(), self.table.paste_owner(TABLE_ID), false);
+        if asked.is_some() {
+            return asked;
         }
         let typing = self.open.is_some() || self.typing.is_some();
         let elsewhere = ui.ctx().text_edit_focused() && !typing;
         let covered = ui.memory(|memory| memory.top_modal_layer().is_some());
-        if !asked && (elsewhere || covered || self.choosing.is_some()) {
+        if elsewhere || covered || self.choosing.is_some() {
             return None;
         }
         let several = |text: &str| {
@@ -948,19 +945,15 @@ impl DatasheetView {
                 blocks.any(|block| block.headings.len() > 1 || block.rows.len() > 1)
             })
         };
-        let text = ui.input_mut(|input| {
-            let at = input.events.iter().position(|event| {
-                matches!(event, egui::Event::Paste(text) if asked || !typing || several(text))
-            })?;
+        ui.input_mut(|input| {
+            let at = input.events.iter().position(
+                |event| matches!(event, egui::Event::Paste(text) if !typing || several(text)),
+            )?;
             match input.events.remove(at) {
                 egui::Event::Paste(text) => Some(text),
                 _ => None,
             }
-        });
-        if text.is_some() {
-            self.paste_asked = None;
-        }
-        text
+        })
     }
 
     /// Take a table of points: straight in where its headings, or its being

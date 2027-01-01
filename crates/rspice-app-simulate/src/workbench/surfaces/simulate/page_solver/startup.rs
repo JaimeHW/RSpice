@@ -33,6 +33,7 @@ use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::options::{
     NodeVoltage, SimulationOptions, StartupKind, net_name_problem, parse_si_value,
 };
+use rspice_ui_kit::input::paste;
 use rspice_ui_kit::panels::{panel_body, section_header};
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 
@@ -71,8 +72,6 @@ pub(super) struct Grid {
     menu: Option<(usize, usize, egui::Pos2)>,
     /// The row menu's Copy, for the table to carry out the next frame.
     copy_asked: bool,
-    /// The frame the row menu's Paste asked for the clipboard in.
-    paste_asked: Option<u64>,
     /// The open Node cell's list of the design's nets.
     list: NameList,
     /// What the open Node cell held when its list was last lit: typing again
@@ -573,28 +572,14 @@ fn table(
     // A paste goes to an open cell's own field; else to the grid when it
     // has the keyboard, or when the row menu's Paste asked for the
     // clipboard.
-    let frame = ui.ctx().cumulative_frame_nr();
-    let asked = grid.paste_asked.is_some_and(|asked| frame <= asked + 2);
-    if !asked {
-        grid.paste_asked = None;
-    }
-    if grid.open.is_none() && (response.focused || asked) {
-        let pasted = ui.input_mut(|input| {
-            let text = input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) => Some(text.clone()),
-                _ => None,
-            });
-            if text.is_some() {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
-            }
-            text
-        });
-        if let Some(text) = pasted {
-            grid.paste_asked = None;
-            acts.push(Act::Paste(text));
-        }
+    if grid.open.is_none()
+        && let Some(text) = paste::take(
+            ui.ctx(),
+            grid.table.paste_owner(table_id(kind)),
+            response.focused,
+        )
+    {
+        acts.push(Act::Paste(text));
     }
 
     for act in acts {
@@ -1165,9 +1150,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
         }
         Some(Choice::Copy) => grid.copy_asked = true,
         Some(Choice::Paste) => {
-            grid.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            paste::request(ui.ctx(), grid.table.paste_owner(table_id(kind)));
         }
         Some(Choice::Delete) => {
             let shown = shown_rows(rows_of(kind, &cx.model.sim_setup.options), &grid.filter);

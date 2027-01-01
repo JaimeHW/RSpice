@@ -29,6 +29,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::surfaces::axis_values::{self, Reading, Supply, ValuesDraft};
+use rspice_ui_kit::input::paste;
 
 use super::super::participation::PlanParticipation;
 use super::super::workflows::unique_copy_name;
@@ -77,8 +78,6 @@ pub(super) struct AxesTable {
     pub(super) refused: Option<RefusedCell>,
     /// The menu that is up, and where.
     menu: Option<Menu>,
-    /// The frame a menu's Paste asked for the clipboard on.
-    paste_asked: Option<u64>,
     /// Scroll the selected row into view on the next frame.
     reveal: bool,
 }
@@ -900,28 +899,12 @@ pub(super) fn show(
     }
     // A paste goes to an open cell's own field; else to the selected cell
     // when the table has the keyboard or the menu's Paste asked for it.
-    let frame = ui.ctx().cumulative_frame_nr();
-    let asked = page.paste_asked.is_some_and(|asked| frame <= asked + 2);
-    if !asked {
-        page.paste_asked = None;
-    }
-    if page.open.is_none() && page.values.is_none() && (response.focused || asked) {
-        let pasted = ui.input_mut(|input| {
-            let text = input.events.iter().find_map(|event| match event {
-                egui::Event::Paste(text) => Some(text.clone()),
-                _ => None,
-            });
-            if text.is_some() {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
-            }
-            text
-        });
-        if let Some(text) = pasted {
-            page.paste_asked = None;
-            acts.push(Act::Paste(text));
-        }
+    if page.open.is_none()
+        && page.values.is_none()
+        && let Some(text) =
+            paste::take(ui.ctx(), page.table.paste_owner(TABLE_ID), response.focused)
+    {
+        acts.push(Act::Paste(text));
     }
     // The values editor hangs from the cell that opened it; a row the table
     // did not draw this frame (a key opened it out of view) hangs it from
@@ -2099,9 +2082,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
             Choice::Up => move_axis(cx, &axis, false),
             Choice::Down => move_axis(cx, &axis, true),
             Choice::Paste => {
-                cx.state.run_set.axes.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                paste::request(ui.ctx(), cx.state.run_set.axes.table.paste_owner(TABLE_ID));
             }
             Choice::Delete => {
                 let state = &cx.model.sim_setup.run_set;
