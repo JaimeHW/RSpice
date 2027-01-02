@@ -321,14 +321,14 @@ fn pole_zero_worker_result_accepts_numeric_and_missing_gain_with_explicit_eviden
 
 #[test]
 fn behavioral_reference_error_round_trips_through_worker_contract() {
-    let expected = SimulationError::BehavioralReference {
+    let expected = SimulationError::BehavioralReference(Box::new(crate::error::UnboundReference {
         owner_name: "b2".to_string(),
         canonical_owner_name: "B2".to_string(),
         dependency_name: "b1".to_string(),
         canonical_dependency_name: "B1".to_string(),
         reason: "lead_current_not_solution_variable".to_string(),
         location: Some("line 4".to_string()),
-    };
+    }));
 
     let worker = WorkerSimulationError::from(expected.clone());
     let encoded = serde_json::to_string(&worker).expect("worker error serializes");

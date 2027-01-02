@@ -214,25 +214,14 @@ impl SimulationError {
             }
             Self::ParseError(message) => Self::ParseError(card_message(&message, lines)),
             Self::CircuitError(message) => Self::CircuitError(card_message(&message, lines)),
-            Self::BehavioralReference {
-                owner_name,
-                canonical_owner_name,
-                dependency_name,
-                canonical_dependency_name,
-                reason,
-                location: Some(location),
-            } => Self::BehavioralReference {
-                owner_name,
-                canonical_owner_name,
-                dependency_name,
-                canonical_dependency_name,
-                reason,
-                location: Some(
+            Self::BehavioralReference(mut unbound) => {
+                unbound.location = unbound.location.map(|location| {
                     expanded_line(&location)
                         .and_then(|line| lines.locate(line))
-                        .map_or(location, |card| card.to_string()),
-                ),
-            },
+                        .map_or(location, |card| card.to_string())
+                });
+                Self::BehavioralReference(unbound)
+            }
             Self::UnsupportedCapability {
                 capability,
                 analysis_kind,

@@ -239,7 +239,7 @@ fn at_its_card(error: SimulationError, part: &str, netlist: &Netlist) -> Simulat
         SimulationError::BehavioralReference(mut error) => {
             error.card = netlist
                 .place_of_part(&error.owner_name)
-                .map(|place| place.card);
+                .map(|place| Box::new(place.card));
             SimulationError::BehavioralReference(error)
         }
         error => error,

@@ -132,7 +132,7 @@ impl std::fmt::Display for BehavioralReferenceReason {
 )]
 pub struct BehavioralReferenceError {
     /// The file and line of the source's card, where a build knows it.
-    pub card: Option<rspice_core_base::source_location::NetlistSourceLocation>,
+    pub card: Option<Box<rspice_core_base::source_location::NetlistSourceLocation>>,
     pub owner_name: String,
     pub canonical_owner_name: String,
     pub dependency_name: String,

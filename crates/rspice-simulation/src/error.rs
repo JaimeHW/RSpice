@@ -11,6 +11,20 @@ pub use rspice_simulation_contract::resource_failure::ResourceFailure;
 pub use rspice_simulation_contract::result_storage::ResultStorageFailure;
 use rspice_simulation_contract::worker_error::WorkerSimulationError;
 
+/// A node or device that a behavioral expression names and the circuit does
+/// not bind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnboundReference {
+    pub owner_name: String,
+    pub canonical_owner_name: String,
+    pub dependency_name: String,
+    pub canonical_dependency_name: String,
+    pub reason: String,
+    /// The file and line of the source's card, as
+    /// [`SimulationError::Elaboration`] gives an instance's.
+    pub location: Option<String>,
+}
+
 /// Errors that can occur during simulation
 #[derive(Debug, Clone, PartialEq)]
 pub enum SimulationError {
@@ -20,16 +34,7 @@ pub enum SimulationError {
     ParseError(String),
 
     /// A node or device referenced by a behavioral expression could not be bound.
-    BehavioralReference {
-        owner_name: String,
-        canonical_owner_name: String,
-        dependency_name: String,
-        canonical_dependency_name: String,
-        reason: String,
-        /// The file and line of the source's card, as
-        /// [`Self::Elaboration`] gives an instance's.
-        location: Option<String>,
-    },
+    BehavioralReference(Box<UnboundReference>),
 
     /// Circuit building error
     CircuitError(String),
@@ -176,13 +181,14 @@ impl std::fmt::Display for SimulationError {
             | SimulationError::CircuitError(msg)
             | SimulationError::SolverError(msg)
             | SimulationError::InvalidConfig(msg) => f.write_str(msg),
-            SimulationError::BehavioralReference {
-                canonical_owner_name,
-                canonical_dependency_name,
-                reason,
-                location,
-                ..
-            } => {
+            SimulationError::BehavioralReference(unbound) => {
+                let UnboundReference {
+                    canonical_owner_name,
+                    canonical_dependency_name,
+                    reason,
+                    location,
+                    ..
+                } = &**unbound;
                 if let Some(location) = location {
                     write!(f, "{location}: ")?;
                 }
@@ -305,15 +311,13 @@ impl SimulationError {
                 message,
                 ..
             } => refusal_in_sentences(capability, message).unwrap_or(message),
-            Self::BehavioralReference {
-                owner_name,
-                dependency_name,
-                reason,
-                location,
-                ..
-            } => {
-                let said = unbound_reference(owner_name, dependency_name, reason);
-                return match location {
+            Self::BehavioralReference(unbound) => {
+                let said = unbound_reference(
+                    &unbound.owner_name,
+                    &unbound.dependency_name,
+                    &unbound.reason,
+                );
+                return match &unbound.location {
                     Some(location) => as_sentence(&format!("{location}: {said}")),
                     None => said,
                 };
@@ -406,14 +410,14 @@ impl From<rspice_core::SimulationError> for SimulationError {
                 SimulationError::InvalidConfig(error.to_string())
             }
             rspice_core::SimulationError::BehavioralReference(error) => {
-                SimulationError::BehavioralReference {
+                SimulationError::BehavioralReference(Box::new(UnboundReference {
                     owner_name: error.owner_name,
                     canonical_owner_name: error.canonical_owner_name,
                     dependency_name: error.dependency_name,
                     canonical_dependency_name: error.canonical_dependency_name,
                     reason: error.reason.as_str().to_string(),
                     location: error.card.map(|card| card.to_string()),
-                }
+                }))
             }
             rspice_core::SimulationError::Circuit(msg) => SimulationError::CircuitError(msg),
             // The one place the Verilog-A and mixed elaboration seam is
@@ -524,21 +528,24 @@ impl From<SimulationError> for WorkerSimulationError {
         match value {
             SimulationError::ResourceFailure(error) => Self::ResourceFailure(error),
             SimulationError::ParseError(message) => Self::ParseError(message),
-            SimulationError::BehavioralReference {
-                owner_name,
-                canonical_owner_name,
-                dependency_name,
-                canonical_dependency_name,
-                reason,
-                location,
-            } => Self::BehavioralReference {
-                owner_name,
-                canonical_owner_name,
-                dependency_name,
-                canonical_dependency_name,
-                reason,
-                location,
-            },
+            SimulationError::BehavioralReference(unbound) => {
+                let UnboundReference {
+                    owner_name,
+                    canonical_owner_name,
+                    dependency_name,
+                    canonical_dependency_name,
+                    reason,
+                    location,
+                } = *unbound;
+                Self::BehavioralReference {
+                    owner_name,
+                    canonical_owner_name,
+                    dependency_name,
+                    canonical_dependency_name,
+                    reason,
+                    location,
+                }
+            }
             SimulationError::CircuitError(message) => Self::CircuitError(message),
             SimulationError::Elaboration {
                 instance,
@@ -624,14 +631,14 @@ impl From<WorkerSimulationError> for SimulationError {
                 canonical_dependency_name,
                 reason,
                 location,
-            } => Self::BehavioralReference {
+            } => Self::BehavioralReference(Box::new(UnboundReference {
                 owner_name,
                 canonical_owner_name,
                 dependency_name,
                 canonical_dependency_name,
                 reason,
                 location,
-            },
+            })),
             WorkerSimulationError::CircuitError(message) => Self::CircuitError(message),
             WorkerSimulationError::Elaboration {
                 instance,
@@ -1240,7 +1247,9 @@ mod tests {
     fn behavioral_reference_error_preserves_typed_fields() {
         let core_error = rspice_core::SimulationError::BehavioralReference(Box::new(
             rspice_core::device::BehavioralReferenceError {
-                card: Some(rspice_core::netlist::NetlistSourceLocation::in_memory(4)),
+                card: Some(Box::new(
+                    rspice_core::netlist::NetlistSourceLocation::in_memory(4),
+                )),
                 owner_name: "b2".to_string(),
                 canonical_owner_name: "B2".to_string(),
                 dependency_name: "b1".to_string(),
@@ -1253,14 +1262,14 @@ mod tests {
 
         assert_eq!(
             translated,
-            SimulationError::BehavioralReference {
+            SimulationError::BehavioralReference(Box::new(UnboundReference {
                 owner_name: "b2".to_string(),
                 canonical_owner_name: "B2".to_string(),
                 dependency_name: "b1".to_string(),
                 canonical_dependency_name: "B1".to_string(),
                 reason: "lead_current_not_solution_variable".to_string(),
                 location: Some("line 4".to_string()),
-            }
+            }))
         );
         assert_eq!(
             translated.to_string(),
@@ -1283,14 +1292,14 @@ mod tests {
                 "B1 reads the voltage of V1, but there is no net V1.",
             ),
         ] {
-            let error = SimulationError::BehavioralReference {
+            let error = SimulationError::BehavioralReference(Box::new(UnboundReference {
                 owner_name: "B1".to_owned(),
                 canonical_owner_name: "B1".to_owned(),
                 dependency_name: "V1".to_owned(),
                 canonical_dependency_name: "V1".to_owned(),
                 reason: reason.to_owned(),
                 location: None,
-            };
+            }));
             assert_eq!(error.sentence(), sentence);
         }
     }

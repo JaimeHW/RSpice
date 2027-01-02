@@ -19,7 +19,7 @@ pub(super) fn execution(error: SimulationError, task: &str, timeout: Option<f64>
         return super::super::run::cancellation_cli_error(timeout);
     }
     let (code, category) = match &error {
-        E::ParseError(_) | E::BehavioralReference { .. } => ("netlist_error", Category::Netlist),
+        E::ParseError(_) | E::BehavioralReference(_) => ("netlist_error", Category::Netlist),
         E::CircuitError(_) => ("circuit_error", Category::Simulation),
         E::Elaboration { kind, .. } => match kind.as_str() {
             "cache_corrupt" | "internal" => ("circuit_error", Category::Simulation),
@@ -75,15 +75,10 @@ pub(super) fn execution(error: SimulationError, task: &str, timeout: Option<f64>
             details.requested = Some(*requested);
             details.limit = Some(*limit);
         }
-        E::BehavioralReference {
-            owner_name,
-            canonical_owner_name,
-            canonical_dependency_name,
-            ..
-        } => {
-            details.instance_name = Some(owner_name.clone());
-            details.canonical_instance_name = Some(canonical_owner_name.clone());
-            details.missing_dependency = Some(canonical_dependency_name.clone());
+        E::BehavioralReference(unbound) => {
+            details.instance_name = Some(unbound.owner_name.clone());
+            details.canonical_instance_name = Some(unbound.canonical_owner_name.clone());
+            details.missing_dependency = Some(unbound.canonical_dependency_name.clone());
         }
         E::Elaboration { instance, .. } => details.instance_name = instance.clone(),
         // The token stays in the message: this schema carries it as a
