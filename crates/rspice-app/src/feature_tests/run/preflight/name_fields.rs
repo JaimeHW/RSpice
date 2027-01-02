@@ -838,11 +838,9 @@ fn a_part_replaced_by_another_kind_takes_its_readers_along() {
             .with_name_value("B1", "V=1k*I(R1)"),
     );
     app.state.sync_active_schematic_to_workspace();
-    let resistor = app.state.model.schematic.document().components.iter();
-    let resistor = resistor
-        .filter(|part| part.name == "R1")
-        .map(|part| part.id);
-    let resistor = resistor.last().expect("the resistor");
+    let parts = &app.state.model.schematic.document().components;
+    let resistor = parts.iter().rfind(|part| part.name == "R1");
+    let resistor = resistor.expect("the resistor").id;
     let names = |app: &RSpiceApp| {
         let parts = &app.state.model.schematic.document().components;
         let part = |found: &dyn Fn(&Component) -> bool| parts.iter().find(|part| found(part));

@@ -122,7 +122,7 @@ impl LostNames<'_> {
                 let names = if field.list {
                     listed_names(field.value)
                 } else {
-                    vec![0..field.value.len()]
+                    std::iter::once(0..field.value.len()).collect()
                 };
                 let why = (names.into_iter())
                     .find_map(|name| self.misfit(field.kind, field.value[name].trim()));

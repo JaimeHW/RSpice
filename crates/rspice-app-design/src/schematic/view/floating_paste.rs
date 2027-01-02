@@ -227,7 +227,7 @@ mod tests {
     fn a_copy_slow_to_join_follows_the_pointer_and_is_joined_where_it_rests() {
         let mut host = DesignTestHost::default();
         let part = |id, at| {
-            Component::new(id, ComponentType::Resistor, at).with_name_value(&format!("R{id}"), "1k")
+            Component::new(id, ComponentType::Resistor, at).with_name_value(format!("R{id}"), "1k")
         };
         let drawn = part(1, Point::new(100, 300));
         let copied = part(1, Point::origin());

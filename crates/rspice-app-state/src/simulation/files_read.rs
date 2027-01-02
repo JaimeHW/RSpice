@@ -61,10 +61,10 @@ pub fn files_beside(project: &ProjectFile, project_file: &Path, folders: &OwnFol
         held.netlists |= named.iter().any(|(file, _)| is_elsewhere(file));
         files.extend(named.into_iter().map(|(file, _)| file));
         match names {
-            Names::ModelFile { library, files, .. } => {
-                if files.iter().any(|file| is_elsewhere(file)) {
-                    held.model_files.push(library);
-                }
+            Names::ModelFile { library, files, .. }
+                if files.iter().any(|file| is_elsewhere(file)) =>
+            {
+                held.model_files.push(library);
             }
             Names::Source(source) => {
                 let of_it = (source.disk_files().map(|(path, _)| path)).filter(|path| {
@@ -75,10 +75,10 @@ pub fn files_beside(project: &ProjectFile, project_file: &Path, folders: &OwnFol
                 held.sources
                     .extend(of_it.map(|path| (source.id(), path.to_owned())));
             }
-            Names::Stimulus { id, file } => {
-                if (reads.beside(&file)).is_some_and(|file| is_elsewhere(&file)) {
-                    held.stimuli.push(id);
-                }
+            Names::Stimulus { id, file }
+                if (reads.beside(&file)).is_some_and(|file| is_elsewhere(&file)) =>
+            {
+                held.stimuli.push(id);
             }
             _ => {}
         }

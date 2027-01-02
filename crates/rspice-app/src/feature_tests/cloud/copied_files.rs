@@ -83,7 +83,7 @@ fn name_files_elsewhere(computer: &mut Computer) {
     let project = root.join("project");
     let state = &mut computer.app().state;
     (state.model.model_library_manager)
-        .load_library_file(&away.join("models/two.lib"), None)
+        .load_library_file(away.join("models/two.lib"), None)
         .expect("the model file reads");
 
     // The divider does not run without the card that is included.
