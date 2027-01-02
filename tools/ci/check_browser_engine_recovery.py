@@ -62,6 +62,13 @@ def has_control(browser, label):
     return any(control["label"] == label for control in controls(browser.snapshot()))
 
 
+def texts(snapshot):
+    """What the screen says: each control's label, and the words of plain text,
+    which has them as its value."""
+    return {control["value"] if control["role"] == "label" else control["label"]
+            for control in controls(snapshot)}
+
+
 def stop_label(browser):
     """The Stop control's name while a run is active: the verb and its key."""
     labels = [control["label"] for control in controls(browser.snapshot())
@@ -116,13 +123,13 @@ def run(browser, fault, cancel_startup=False):
              "the real workbench", 120)
     if not fault.requested.is_set():
         raise AssertionError("The real worker did not request its WASM module")
-    if not has_control(browser, "Engine starting"):
+    if "Engine starting" not in texts(browser.snapshot()):
         raise AssertionError("An uninitialized worker was not reported as Engine starting")
     browser.capture("starting")
     author_deck(browser)
     browser.click(run_deck_label(browser), "button")
     wait_for(lambda: stop_label(browser), "the queued manual deck")
-    if not has_control(browser, "Engine starting"):
+    if "Engine starting" not in texts(browser.snapshot()):
         raise AssertionError("A queued request advertised progress before worker initialization")
     browser.capture("queued-before-failure")
     if cancel_startup:
@@ -137,8 +144,7 @@ def run(browser, fault, cancel_startup=False):
     # A ready engine has no status cell: the retry and starting cells leave, and
     # the worker publishes its own readiness.
     def ready():
-        labels = {control["label"] for control in controls(browser.snapshot())}
-        return (not labels & {retry_label, "Engine starting"}
+        return (not texts(browser.snapshot()) & {retry_label, "Engine starting"}
                 and browser.script("return window.__RSPICE_SIM_WORKER_READY === true"))
 
     wait_for(ready, "explicit engine retry", 120)
