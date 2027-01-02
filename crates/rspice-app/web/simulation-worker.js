@@ -832,6 +832,13 @@ self.addEventListener("message", (event) => {
   void (async () => {
     try {
       await ensureReady();
+    } catch (error) {
+      // An engine that did not load is no crash of this run. Request 0 says so,
+      // and the page then offers to start the engine again.
+      postMessage({ type: "error", id: 0, error: asErrorMessage(error) });
+      return;
+    }
+    try {
       const request = message.request;
       if (
         !request ||

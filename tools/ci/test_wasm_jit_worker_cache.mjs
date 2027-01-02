@@ -95,3 +95,38 @@ assert.equal(bridge.dispatchWasmJitEntry(a.cacheKey, value, 0), layouts[0][1]);
   assert.deepEqual(deltas, [-8368, 8368]);
   await assert.rejects(qualifyAbi(wasm), /scratch allocation/);
 }
+
+// An engine that does not load reports request 0, also for a run that waits for
+// it, so that the page never takes it for a crash in that run. An error in a run
+// of a loaded engine keeps the number of the run.
+{
+  const assets = "function executableAsset(name) {";
+  assert.equal(worker.split(assets).length, 2);
+  const needed = [...worker.matchAll(/typeof module\.(\w+) !== "function"/g)].map(([, name]) => name);
+  const engine = [...needed.map((name) => `export const ${name} = () => {};`),
+    "export default async () => ({});"].join("\n");
+  const start = async (loader) => {
+    const posted = [];
+    let onMessage;
+    globalThis.self = { addEventListener(type, listener) { onMessage = listener; } };
+    globalThis.postMessage = (message) => posted.push(message);
+    const files = { "wasm-loader.js": loader, "rspice-ui-worker.js": engine };
+    const script = worker.replace("import.meta.url", '"https://rspice.test/simulation-worker.js"')
+      .replace(assets, () => `${assets}
+        const file = ${JSON.stringify(files)}[name];
+        if (file) return new URL("data:text/javascript," + encodeURIComponent(file));`)
+      .replace("new URL(path, import.meta.url)", "new URL(path, workerUrl)");
+    await import("data:text/javascript;base64," + Buffer.from(script).toString("base64"));
+    onMessage({ data: { type: "run", id: 7, request: {} } });
+    for (let wait = 0; wait < 400 && posted.length < 2; wait += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return posted.filter(({ type }) => type === "error").map(({ id, error }) => `${id}: ${error}`);
+  };
+  const failed = await start('export const loadWasm = async () => { throw new Error("503"); };');
+  assert.equal(failed.length, 2);
+  for (const error of failed) assert.match(error, /^0: .*503/);
+  const refused = await start("export const loadWasm = async () => null;");
+  assert.equal(refused.length, 1);
+  assert.match(refused[0], /^7: .*request transport/);
+}
