@@ -801,7 +801,7 @@ mod tests {
         #[cfg(unix)]
         let lock = {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0))
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000))
         };
         lock.as_ref().unwrap();
         let refused = copy_files(&project, &file, &OwnFolders::default(), &|_| true);

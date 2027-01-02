@@ -548,7 +548,7 @@ impl Held {
     #[cfg(unix)]
     fn new(path: &Path) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).expect("it is held");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).expect("it is held");
         Self {
             path: path.to_path_buf(),
         }
