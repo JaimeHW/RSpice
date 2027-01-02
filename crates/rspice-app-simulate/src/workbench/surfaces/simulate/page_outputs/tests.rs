@@ -440,7 +440,8 @@ fn duplicate_copies_under_a_free_name_and_paste_adds_copied_rows() {
     assert_eq!(names.len(), 2);
     assert_ne!(names[0], names[1]);
 
-    let pasted = "\tName\tExpression\tAnalyses\tPlot\tSave\n\tidd\tavg(I(VDD))\tAll\t\t\u{2713}\n";
+    let pasted =
+        "\tName\tExpression\tAnalyses\tPlot\tSave\n\tidd\tavg(I(VDD))\tAll\tno\t\u{2713}\n";
     edit::paste_rows(&mut harness.cx(), plan, pasted);
     let idd = outputs(&harness)
         .into_iter()
