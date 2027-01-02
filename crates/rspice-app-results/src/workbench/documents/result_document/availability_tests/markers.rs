@@ -94,14 +94,12 @@ fn an_invalid_placement_puts_nothing_on_the_view() {
     for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(place(&mut state, analysis, x), None);
     }
-    let foreign = AnalysisPresentationKey::new(
-        crate::product::DatasetId::new(),
-        &state.model.simulation.retained.runs[0].analyses[0],
-    );
+    let other = crate::state::AnalysisResult::new(2, AnalysisType::Ac, "AC");
+    let other = AnalysisPresentationKey::new(analysis.dataset_id(), &other);
     assert_eq!(
-        place(&mut state, foreign, 0.75),
+        place(&mut state, other, 0.75),
         None,
-        "one marker cannot name two datasets"
+        "a marker of one analysis stands on no curve of another"
     );
     assert_eq!(view_markers(&state), 0);
     assert!(state.results.results.session.document_markers.is_empty());
