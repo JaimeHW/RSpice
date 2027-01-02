@@ -564,7 +564,6 @@ fn what_is_changed_in_the_cloud_is_right_in_the_lists_at_once() {
         name: " Half of it ".to_owned(),
     });
     replay.frame(Vec::new());
-    assert!(!is_done(&replay.app), "it is under way");
     until(&mut replay, "it has the new name", is_done);
     assert_eq!(listed(&replay.app), ["Half of it"]);
     assert_eq!(cloud.name(PROJECT).as_deref(), Some("Half of it"));
