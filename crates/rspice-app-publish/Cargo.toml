@@ -31,7 +31,7 @@ rspice-ui-kit.workspace = true
 rspice-hardcopy-contract.workspace = true
 rspice-hardcopy.workspace = true
 rspice-publication.workspace = true
-egui = { version = "0.36.2", default-features = false }
+egui = { version = "0.37.0", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
