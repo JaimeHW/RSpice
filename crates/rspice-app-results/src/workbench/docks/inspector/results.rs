@@ -197,7 +197,7 @@ fn selected_result_artifact(
     property_row(ui, "Name", selected.canonical_name());
     property_row(ui, "Analysis", &analysis_label);
     if let Some(error) = corrupted {
-        property_row_problem(ui, "Data", &error.to_string(), Some(Problem::Failure));
+        property_row_problem(ui, "Data", &error, Some(Problem::Failure));
     }
 }
 

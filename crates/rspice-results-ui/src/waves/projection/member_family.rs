@@ -160,6 +160,14 @@ const fn draws_as_family(kind: AnalysisType) -> bool {
         )
 }
 
+/// The analyses of one kind under one name that name a member, each with the
+/// member it names.
+type NamedFamily<'a> = (
+    AnalysisType,
+    &'a str,
+    Vec<(usize, &'a AnalysisResultFamilyMember)>,
+);
+
 /// The member families among `analyses`, by analysis index.
 ///
 /// A family is every retained analysis of one kind and one name that names a
@@ -171,11 +179,7 @@ const fn draws_as_family(kind: AnalysisType) -> bool {
 pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
     analyses: &[A],
 ) -> HashMap<usize, FamilyRole> {
-    let mut families: Vec<(
-        AnalysisType,
-        &str,
-        Vec<(usize, &AnalysisResultFamilyMember)>,
-    )> = Vec::new();
+    let mut families: Vec<NamedFamily<'_>> = Vec::new();
     let mut corners: Vec<(AnalysisType, u64, Vec<usize>)> = Vec::new();
     for (index, analysis) in analyses.iter().map(AsRef::as_ref).enumerate() {
         if !draws_as_family(analysis.analysis_type) || analysis.waveforms.is_empty() {

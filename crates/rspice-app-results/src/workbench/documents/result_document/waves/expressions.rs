@@ -174,6 +174,10 @@ impl ExpressionVersion {
     }
 }
 
+/// A run an expression names with `@`: its name there, the numbers of its
+/// samples, and how far along X it is moved when it is the baseline.
+type NamedRunSamples = (String, Option<Vec<u64>>, Option<u64>);
+
 /// What the expressions of one strip are evaluated with beside their samples:
 /// the family members shown, the strip's lanes, its cursors and markers, and
 /// the pinned baseline.
@@ -242,7 +246,7 @@ impl StripReading {
         &self,
         state: &mut ResultsParts<'_>,
         text: &str,
-    ) -> (Option<u64>, Vec<(String, Option<Vec<u64>>, Option<u64>)>) {
+    ) -> (Option<u64>, Vec<NamedRunSamples>) {
         use rspice_results::calculator::datasets::{BASELINE, named_runs};
         let simulation = &state.model.simulation;
         let Some(run) = simulation.active_run() else {

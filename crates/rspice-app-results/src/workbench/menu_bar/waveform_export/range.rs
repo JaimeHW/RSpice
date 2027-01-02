@@ -1,6 +1,7 @@
 //! The part of its coordinate an export writes of an analysis.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use super::ExportedSignals;
 use crate::state::{AnalysisResult, AnalysisResultPayload, RetainedTrace};
@@ -83,13 +84,14 @@ pub(super) fn keep_within(
     let mut written = 0;
     let traces = analysis.waveforms.iter_mut().chain(calculated);
     for waveform in traces.map(AsMut::<RetainedWaveform>::as_mut) {
-        let key = waveform.x.sharing_key();
-        if !cut.contains_key(&key) {
-            let rows = RowsWithin::of(&waveform.x, range)?;
-            let within = rows.cut(&waveform.x)?;
-            cut.insert(key, (waveform.x.clone(), rows, within));
-        }
-        let (_, rows, within) = &cut[&key];
+        let (_, rows, within) = match cut.entry(waveform.x.sharing_key()) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(place) => {
+                let rows = RowsWithin::of(&waveform.x, range)?;
+                let within = rows.cut(&waveform.x)?;
+                place.insert((waveform.x.clone(), rows, within))
+            }
+        };
         waveform.keep_rows(rows, within.clone())?;
         written = written.max(rows.len());
     }

@@ -514,6 +514,10 @@ pub(crate) fn nearest_on_axes<'a>(
     .map(|(trace, _)| trace)
 }
 
+/// One axis a marker can be read on: the traces and the expressions drawn on
+/// it, its range and its scale.
+type MarkedAxis<'a> = (&'a [usize], &'a [ResolvedExpr], (f64, f64), XScale);
+
 /// The curve nearest the pointer of everything a pane draws, which is what a
 /// marker can stand on: the traces of the run shown and of the others, and
 /// the expressions, each on the axis it is read on. `rows` are the strip's
@@ -521,7 +525,7 @@ pub(crate) fn nearest_on_axes<'a>(
 fn nearest_marked<'a>(
     model: &'a StripModel,
     rows: &'a [StripTrace],
-    axes: &[(&[usize], &[ResolvedExpr], (f64, f64), XScale)],
+    axes: &[MarkedAxis<'_>],
     (x, pointer_y): (f64, Option<f32>),
     plot_rect: egui::Rect,
     interpolation: SampleInterpolation,
