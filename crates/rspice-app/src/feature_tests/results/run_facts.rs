@@ -220,8 +220,12 @@ fn pvt_run() -> SimulationRun {
 }
 
 /// The divider's plan run across two supplies and two temperatures, with
-/// the named corner `hot` fixing 1.62 V and 85 °C.
-fn named_corner_run() -> SimulationRun {
+/// the named corner `hot` fixing 1.62 V and 85 °C, beside the setup of the
+/// test it is a run of: Verify reads no other test's run.
+fn named_corner_run() -> (
+    SimulationRun,
+    rspice_app_state::workbench::app_state::sim_setup::SimSetupState,
+) {
     let mut state = pvt::run_set_divider(
         AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
         &["-40", "125"],
@@ -246,7 +250,11 @@ fn named_corner_run() -> SimulationRun {
         );
         assert!(set.was_adopted(), "{:?}", set.refusal);
     }
-    run_generated_batch(state, SimulationRunLifecycle::Completed)
+    let setup = state.model.sim_setup.clone();
+    (
+        run_generated_batch(state, SimulationRunLifecycle::Completed),
+        setup,
+    )
 }
 
 /// The divider's plan run with its design variable `rload` stepped across
@@ -444,7 +452,7 @@ fn a_pvt_run_states_its_supplies_and_names_each_row_by_its_point() {
 fn a_named_corner_names_its_task_its_result_row_and_its_verify_point() {
     use rspice_results::verification::PointAxis;
 
-    let run = named_corner_run();
+    let (run, setup) = named_corner_run();
     assert_eq!(
         run.analyses.len(),
         5,
@@ -479,6 +487,7 @@ fn a_named_corner_names_its_task_its_result_row_and_its_verify_point() {
     app.state.model.simulation.retained.runs = vec![run].into();
     app.state.model.simulation.place_shown_run(Some(0));
     let model = &mut app.state.model;
+    model.sim_setup = setup;
     model
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
