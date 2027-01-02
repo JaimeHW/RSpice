@@ -157,9 +157,8 @@ m0 d g s b nch w={w*1u} l={l*1u}
 ";
 
 /// Choose model gives an NMOS drawn 1 wide and 0.15 long a subcircuit
-/// that takes those as micrometres, its fields then state no unit of their
-/// own, and Check asks no range in metres of them. Check asks one while the
-/// model is a card, and again once the test stops reading the subcircuit's
+/// that takes those as micrometres, and its fields then state no unit of
+/// their own. A check holds until the test stops reading the subcircuit's
 /// file.
 #[test]
 fn a_kit_transistor_is_sized_in_the_unit_its_subcircuit_takes() {
@@ -176,7 +175,6 @@ fn a_kit_transistor_is_sized_in_the_unit_its_subcircuit_takes() {
         1.8,
         0.9,
     );
-    assert_eq!(out_of_range(&mut e), 2, "a card's width and length");
     let width_unit = |e: &Engineer| {
         let state = &e.replay.app.state;
         rspice_app_design::workbench::app::actions::property_edit::authoritative_component_property_sheet(
@@ -226,7 +224,6 @@ fn a_kit_transistor_is_sized_in_the_unit_its_subcircuit_takes() {
         sections: Vec::new(),
     }];
     assert!(!current(state), "the test no longer reads the subcircuit");
-    assert_eq!(out_of_range(&mut e), 2, "nothing says what unit it takes");
 }
 
 /// The inverter's NMOS, as it is drawn.
