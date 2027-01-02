@@ -20,11 +20,17 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # egui chooses the renderer and the shaper; RSpice links the same ones, so
-      # these move when egui does.
+      # egui chooses the renderer, the font reader and the shaper; RSpice links
+      # the same ones, so these move when egui does.
       - dependency-name: "wgpu"
         update-types: ["version-update:semver-major"]
       - dependency-name: "harfrust"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "skrifa"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The renderer and the accessibility layer link this one too; another
+      # version would be a second copy for one notification.
+      - dependency-name: "windows"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # The 3.x crate has only the v3 allocator, which is a little slower here;
       # crates/rspice-cli/Cargo.toml has the numbers.
