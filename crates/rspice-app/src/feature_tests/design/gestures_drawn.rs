@@ -1296,7 +1296,7 @@ pub(crate) struct Fixture {
     pub(crate) app: RSpiceApp,
     pub(crate) origin: egui::Pos2,
     /// The keys held while the frames are drawn.
-    modifiers: egui::Modifiers,
+    pub(crate) modifiers: egui::Modifiers,
     time: f64,
 }
 

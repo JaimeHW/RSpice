@@ -82,14 +82,8 @@ fn shift_drag_previews_a_net_name_then_moves_only_the_text_in_one_step() {
         pressed,
         modifiers: Modifiers::SHIFT,
     };
-    fixture.frame(
-        vec![
-            Event::ModifiersChanged(Modifiers::SHIFT),
-            Event::PointerMoved(from),
-            shifted(from, true),
-        ],
-        true,
-    );
+    fixture.modifiers = Modifiers::SHIFT;
+    fixture.frame(vec![Event::PointerMoved(from), shifted(from, true)], true);
     fixture.frame(vec![Event::PointerMoved(from + vec2(10.0, 0.0))], true);
     let preview = fixture.frame_output(vec![Event::PointerMoved(to)], true);
     assert_eq!(
