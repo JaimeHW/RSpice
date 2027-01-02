@@ -197,6 +197,46 @@ struct VerilogAModelBinding {
     model: Option<veriloga_cache::CachedVerilogAModel>,
 }
 
+/// Where the deck asks for `name`, a quantity or a node as an error spells it:
+/// the first `.PRINT`, `.PLOT` or measurement that reads it. A `.SAVE` card
+/// keeps its place without the names it lists, so none is found for it.
+fn place_of_request<'a>(
+    netlist: &'a Netlist,
+    name: &str,
+) -> Option<&'a crate::netlist::NetlistSourceLocation> {
+    use crate::netlist::{expression_device_values, measure_texts};
+    let spelled = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(':', ".")
+            .to_ascii_lowercase()
+    };
+    let name = spelled(name);
+    let reads = |text: &str| {
+        spelled(text) == name
+            || expression_device_values(text)
+                .any(|(device, value)| spelled(&format!("@{device}[{value}]")) == name)
+    };
+    netlist
+        .output_requests
+        .iter()
+        .find(|request| {
+            let measured = netlist.measurements.iter().filter(|measurement| {
+                request
+                    .name
+                    .as_ref()
+                    .is_some_and(|written| written.eq_ignore_ascii_case(&measurement.name))
+            });
+            request.operands.iter().any(|operand| reads(operand))
+                || measured.flat_map(measure_texts).any(reads)
+                || request.dependencies.iter().any(|read| {
+                    spelled(&read.symbol) == name
+                        || spelled(&format!("{}({})", read.operator, read.symbol)) == name
+                })
+        })
+        .map(|request| &request.origin)
+}
+
 /// `error` of a build of `netlist`, leading with the file and line of the card
 /// it is about. `part` is the part that was being built, or empty between
 /// parts, when the error's words name the one they are about.
@@ -207,6 +247,15 @@ fn at_its_card(error: SimulationError, part: &str, netlist: &Netlist) -> Simulat
     let placed = |text: String| {
         if crate::netlist::NetlistSourceLocation::leading(&text).is_some() {
             return text;
+        }
+        // Words that lead with a name in backquotes refuse one the run was
+        // asked for. It is at the card that asks for it, and never at the card
+        // of the part it looks inside.
+        if let Some((asked, _)) = text.strip_prefix('`').and_then(|rest| rest.split_once('`')) {
+            return match place_of_request(netlist, asked) {
+                Some(card) => format!("{card}: {text}"),
+                None => text,
+            };
         }
         let quoted = || text.split('\'').skip(1).step_by(2);
         let (part, place) = if part.is_empty() {

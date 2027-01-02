@@ -1032,21 +1032,27 @@ fn a_name_that_names_nothing_inside_is_refused_before_the_solve() {
     let nothing = run("va_names_nothing", VAVIS, &deck("X1:nope")).refused();
     assert!(
         nothing.contains(
-            "`X1:nope` names nothing inside the Verilog-A instance 'X1' of 'vavis'. It has the \
+            ":7: `X1:nope` names nothing inside the Verilog-A instance 'X1' of 'vavis'. It has the \
              port currents X1:d, X1:g and X1:s, the internal node X1.di, the branch current \
              X1:br_rd and the variables X1:ids and X1:gm. Any other variable of the module is \
              read by its own name."
         ),
         "{nothing}"
     );
+    let measured = deck("v(d)\n.meas tran peak max @X1[nope]");
+    let measured = run("va_measures_nothing", VAVIS, &measured).refused();
+    assert!(
+        measured.contains(":8: `@X1[NOPE]` names nothing inside"),
+        "{measured}"
+    );
     let port = run("va_names_port_node", VAVIS, &deck("v(X1.d)")).refused();
     assert!(
-        port.contains("names the port 'd' of the Verilog-A instance 'X1' of 'vavis'"),
+        port.contains(":7: `V(X1.d)` names the port 'd' of the Verilog-A instance 'X1' of 'vavis'"),
         "{port}"
     );
     let parameter = run("va_names_parameter", VAVIS, &deck("@X1[kp]")).refused();
     assert!(
-        parameter.contains("names the parameter 'kp' of 'vavis'"),
+        parameter.contains(":7: `@X1[kp]` names the parameter 'kp' of 'vavis'"),
         "{parameter}"
     );
     let contributed = run("va_names_contributed", VAVIS, &deck("X1:br_ch")).refused();
