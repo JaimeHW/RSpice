@@ -9,4 +9,3 @@
 # or when the deck never compares a transient point by point, so a row cannot
 # outlive its cause. Each row says why the gold file is not the answer.
 Netlists/DIGITAL_DFF/DFF_Verify_Xyce.cir	QBAR: CLRB settles at 0.29 V, above the card's -0.5 V falling threshold, and Xyce clears only at its default steps !diverges=v(X_DFF:N285734)
-Netlists/JUNCAP200/DiodeClipper.cir	V(4): the gold file has Xyce's own error at its default steps, -19.26 mV at 1.47995 ms where Xyce at RELTOL=1e-6 gives -22.29 mV !diverges=V(4)
