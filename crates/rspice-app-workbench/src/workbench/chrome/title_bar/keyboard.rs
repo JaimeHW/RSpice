@@ -136,7 +136,8 @@ fn request_focus(ctx: &Context, id: Id) {
 
 /// Remember what holds the keyboard while it is outside the menus and no
 /// press on the bar is under way, for the menus to give it back to. While it
-/// is still to be given back, what holds it is no news.
+/// is still to be given back, or a menu is open anywhere and its rows may
+/// hold it, what holds it is no news.
 fn note_keyboard_owner(ctx: &Context, triggers: &[MenuTriggerResponse], in_bar: bool) {
     let pressed = ctx.input(|input| input.pointer.press_origin());
     let on_bar = |at| {
@@ -145,7 +146,8 @@ fn note_keyboard_owner(ctx: &Context, triggers: &[MenuTriggerResponse], in_bar: 
             .any(|trigger| trigger.response.rect.contains(at))
     };
     let due = ctx.data(|data| data.get_temp::<u64>(Id::new(MENU_RETURN_DUE_ID)));
-    if !in_bar && due.is_none() && !pressed.is_some_and(on_bar) {
+    let menu_open = crate::ui::widgets::menu_was_open(ctx);
+    if !in_bar && !menu_open && due.is_none() && !pressed.is_some_and(on_bar) {
         let focused = ctx.memory(|memory| memory.focused());
         ctx.data_mut(|data| data.insert_temp(Id::new(MENU_RETURN_FOCUS_ID), focused));
     }

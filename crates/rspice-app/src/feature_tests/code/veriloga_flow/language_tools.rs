@@ -397,6 +397,30 @@ fn the_open_right_click_menu_takes_its_keys_and_the_list_takes_them_once_it_has_
     );
 }
 
+/// A row chosen with Enter in the right-click menu acts on the text and
+/// leaves the keyboard there: the next key types over what Select all chose.
+#[test]
+fn a_row_chosen_with_enter_in_the_right_click_menu_leaves_the_keyboard_in_the_text() {
+    let mut user = op_amp();
+    on_a_new_line(&mut user);
+    user.key(Key::F10, Modifiers::SHIFT);
+    user.settle();
+    for _ in 0..20 {
+        if user.focused.as_deref() == Some("Select all") {
+            break;
+        }
+        user.key(Key::ArrowDown, NONE);
+        user.settle();
+    }
+    assert_eq!(user.focused.as_deref(), Some("Select all"));
+    user.key(Key::Enter, NONE);
+    user.settle();
+    assert!(!menu_shown(&user), "the choice closes the menu");
+    assert_eq!(user.focused.as_deref(), Some(EDITOR));
+    type_text(&mut user, "x");
+    assert_eq!(user.caret(), (1, 2), "the whole text was typed over");
+}
+
 /// Raising the right-click menu closes the list and the parameter card, so
 /// no two popups overlap, and the list stays closed once the menu has gone,
 /// until the next edit.

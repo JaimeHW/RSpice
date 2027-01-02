@@ -196,7 +196,13 @@ fn show_context_menu(
         }
         choice.or(typed)
     });
-    shown.and_then(|shown| shown.inner)
+    let choice = shown.and_then(|shown| shown.inner);
+    if choice.is_some() {
+        // Given back before the command runs, so one that puts the keyboard
+        // somewhere itself has the last word.
+        super::keyboard::return_keyboard_after_click(&response.ctx);
+    }
+    choice
 }
 
 pub(super) fn menu_popup_max_height(ui: &Ui) -> f32 {
