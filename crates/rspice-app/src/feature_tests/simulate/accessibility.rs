@@ -68,6 +68,7 @@ fn studio_fixture() -> RSpiceApp {
             }
         }
     }
+    fix_analysis_identities(&mut app);
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
         dimension.enabled = matches!(
             dimension.kind(),
@@ -110,6 +111,33 @@ fn studio_fixture() -> RSpiceApp {
         }
     }
     app
+}
+
+/// Name each analysis of the open test by its kind and its place in the list,
+/// where a plan gives every new one an identity of its own. A form's controls
+/// are known by the analysis they belong to, so the same surface built twice
+/// publishes the same controls only when its analyses are the same ones.
+fn fix_analysis_identities(app: &mut RSpiceApp) {
+    use rspice_app_state::product::AnalysisInstanceId;
+
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("the test instance holds a stable plan");
+    let mut stored = serde_json::to_string(plan).expect("the plan is stored");
+    let selected = &mut app.state.simulate.active_analysis_instance;
+    for (place, instance) in plan.instances().iter().enumerate() {
+        let name = format!("{:?} {place}", instance.kind());
+        let fixed = AnalysisInstanceId::from_namespace(uuid::Uuid::NAMESPACE_OID, name.as_bytes());
+        stored = stored.replace(&instance.id().to_string(), &fixed.to_string());
+        if *selected == Some(instance.id()) {
+            *selected = Some(fixed);
+        }
+    }
+    *plan = serde_json::from_str(&stored).expect("the plan is read back");
 }
 
 /// Open every advanced-option section the analysis editor folds: each
@@ -171,6 +199,7 @@ fn studio_form(kind: rspice_app_state::simulation::plan::AnalysisKind) -> Option
         }
     };
     app.state.simulate.active_analysis_instance = Some(selected);
+    fix_analysis_identities(&mut app);
     Some(app)
 }
 
@@ -517,6 +546,7 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
         .expect("the fixture holds a stable plan")
         .id();
     let second = app.state.model.add_test("ota_tran").expect("a second test");
+    fix_analysis_identities(&mut app);
     app.state.simulate.simulation_workflow = Some(SimulationWorkflowDialog::CompareTests(
         rspice_app_simulate::workbench::state::CompareTestsDraft { first, second },
     ));

@@ -1180,6 +1180,8 @@ surface_press_cases! {
     (28, "setup of this run", every_control_on_the_setup_of_this_run_answers_its_press),
     (29, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
+    (30, "variable on the drawings",
+        every_control_on_the_variable_rename_dialog_answers_its_press),
 }
 
 /// The sweep is divided into cases and nothing falls between them.
