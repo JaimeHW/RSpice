@@ -6018,27 +6018,27 @@ impl XyceTestRunner {
             }
         }
 
-        if let Some(best_mismatches) = best_mismatches {
-            self.failure_result(
-                deck,
-                start,
-                contract,
-                format!(
-                    "{} Xyce transient reference mismatch(es)",
-                    best_mismatches.len()
-                ),
-                best_mismatches,
-            )
-        } else {
-            let mut message = simulation_error.unwrap_or_else(|| {
-                "transient simulation produced no comparable result".to_string()
-            });
-            if !fallback_errors.is_empty() {
-                message.push_str("; ");
-                message.push_str(&fallback_errors.join("; "));
+        // A later candidate can fail on an error while this one differs, as
+        // when only the locked grid shows a known-divergence row to be stale.
+        let mut message = match &best_mismatches {
+            Some(mismatches) => {
+                format!("{} Xyce transient reference mismatch(es)", mismatches.len())
             }
-            self.failure_result(deck, start, contract, message, Vec::new())
+            None => simulation_error.unwrap_or_else(|| {
+                "transient simulation produced no comparable result".to_string()
+            }),
+        };
+        if !fallback_errors.is_empty() {
+            message.push_str("; ");
+            message.push_str(&fallback_errors.join("; "));
         }
+        self.failure_result(
+            deck,
+            start,
+            contract,
+            message,
+            best_mismatches.unwrap_or_default(),
+        )
     }
 
     pub(super) fn run_static_authored_fail_value_tran_measurement_plan(
