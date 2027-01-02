@@ -432,7 +432,7 @@ jobs:
         run: >-
           python3 tools/ci/checked_tests.py
           --require rspice_app=a_built_in_veriloga_model_is_found_placed_and_runs
-          --require rspice_app_services=unresolved_generated_veriloga_bindings_survive_project_save_and_reload
+          --require rspice_app_services=a_project_opens_with_the_compact_models_of_this_version
           --require rspice_app_services=a_project_from_before_the_current_binding_schema_does_not_load
           --require rspice_design=every_compiled_model_materializes_and_round_trips_exactly
           --require rspice_design=frozen_contract_rejects_identity_interface_and_parameter_tampering --
@@ -440,6 +440,7 @@ jobs:
           --features generated-veriloga-catalog
           --lib --no-fail-fast -- generated_veriloga
           a_built_in_veriloga_model_is_found_placed_and_runs
+          a_project_opens_with_the_compact_models_of_this_version
           a_project_from_before_the_current_binding_schema_does_not_load
 
   generated-veriloga:
