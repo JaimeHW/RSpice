@@ -29,7 +29,6 @@
     )
 )]
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 use rspice_app_services::io;
 use rspice_app_state::{diagnostics, product, quantity, state};
 use rspice_app_workbench::ui;
@@ -214,8 +213,6 @@ pub mod workbench {
     pub(crate) mod browser {
         #[cfg(target_arch = "wasm32")]
         pub(crate) use rspice_app_services::workbench::browser::accessibility;
-        #[cfg(target_arch = "wasm32")]
-        pub(crate) use rspice_app_services::workbench::browser::file_import;
     }
 
     pub mod chrome {
