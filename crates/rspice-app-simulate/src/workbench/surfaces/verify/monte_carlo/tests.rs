@@ -1089,8 +1089,9 @@ fn a_limit_typed_into_its_cell_is_the_plans_on_enter() {
     }
 }
 
-/// With no Monte Carlo analysis the page is one line and its action; with
-/// no specification to judge, one line that opens Specifications.
+/// With no run the page is one line, and with a run that has no Monte Carlo
+/// analysis one line and its action; with no specification to judge, one
+/// line that opens Specifications.
 #[test]
 fn no_monte_carlo_analysis_is_one_line_and_its_action() {
     let ctx = context();
@@ -1100,6 +1101,10 @@ fn no_monte_carlo_analysis_is_one_line_and_its_action() {
     let toolbar = geometry.one("toolbar").expect("toolbar");
     let empty = geometry.one("empty").expect("one line");
     assert_eq!(empty.top(), toolbar.bottom());
+    assert!(geometry.one("table.head").is_none());
+    assert!(says(&output, "No run yet. Run the test to see its trials."));
+
+    let (output, geometry) = settled(&ctx, &mut seeded(Vec::new(), Vec::new()));
     assert!(geometry.one("table.head").is_none());
     assert!(says(&output, "This run has no Monte Carlo trials."));
     assert!(says(&output, "Set up Monte Carlo"));
