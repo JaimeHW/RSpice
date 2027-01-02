@@ -138,6 +138,14 @@ fn problems_tab_until(
     said
 }
 
+/// Two wires that touch nothing, each a warning by default. The open legs of
+/// a part are no problem while one draws, so they would count nothing here.
+fn draw_two_loose_wires(user: &mut crate::workbench::app::veriloga_flow_tests::User) {
+    let at = rspice_app_state::state::Point::new;
+    user.wire(&[at(500, 500), at(600, 500)]);
+    user.wire(&[at(500, 600), at(600, 600)]);
+}
+
 /// A rule promoted in Design rule setup shows at its new severity as soon as
 /// the deck is applied, and again at its old one after Undo: the drawing in
 /// front is checked again under the deck, as KiCad recolours its markers
@@ -156,11 +164,7 @@ fn an_applied_deck_restates_the_drawing_in_front() {
     );
     app.state.sync_active_schematic_to_workspace();
     let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
-    // A loose resistor: two open legs, each a warning by default.
-    user.place(
-        rspice_app_state::state::ComponentType::Resistor,
-        rspice_app_state::state::Point::new(600, 600),
-    );
+    draw_two_loose_wires(&mut user);
     let warned = "Problems, 0 errors \u{b7} 2 warnings";
     assert_eq!(
         problems_tab_until(&mut user, warned).as_deref(),
@@ -176,8 +180,8 @@ fn an_applied_deck_restates_the_drawing_in_front() {
         .design
         .rule_setup
         .draft
-        .set_severity(DrcViolationType::UnconnectedPin, DrcSeverity::Error)
-        .expect("an open pin may be promoted");
+        .set_severity(DrcViolationType::DanglingWire, DrcSeverity::Error)
+        .expect("a loose wire may be promoted");
     user.settle();
     user.click(PRIMARY);
     assert!(
@@ -215,11 +219,7 @@ fn a_rule_switched_off_reports_nothing() {
     );
     app.state.sync_active_schematic_to_workspace();
     let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
-    // A loose resistor: two open legs, each a warning by default.
-    user.place(
-        rspice_app_state::state::ComponentType::Resistor,
-        rspice_app_state::state::Point::new(600, 600),
-    );
+    draw_two_loose_wires(&mut user);
     let warned = "Problems, 0 errors \u{b7} 2 warnings";
     assert_eq!(
         problems_tab_until(&mut user, warned).as_deref(),
@@ -230,7 +230,7 @@ fn a_rule_switched_off_reports_nothing() {
         rspice_app_design::workbench::design::commands::DesignCommand::RuleSetup.key(),
     );
     user.settle();
-    let select = "Project severity for Unconnected pin";
+    let select = "Project severity for Dangling wire";
     let at = user.expect(select);
     user.click(select);
     // The list drops under the select it belongs to; the Lowest allowed
@@ -257,7 +257,7 @@ fn a_rule_switched_off_reports_nothing() {
             .workspace
             .content
             .design_rules
-            .severity(DrcViolationType::UnconnectedPin),
+            .severity(DrcViolationType::DanglingWire),
         Some(DrcSeverity::Off)
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -271,6 +271,10 @@ fn a_rule_switched_off_reports_nothing() {
         user.frame(Vec::new());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(counted(&user), None, "the open legs are no longer counted");
+    assert_eq!(
+        counted(&user),
+        None,
+        "the loose wires are no longer counted"
+    );
     assert!(user.find("Problems").is_some(), "the Problems tab is drawn");
 }
