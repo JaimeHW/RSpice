@@ -806,7 +806,9 @@ mod tests {
         apply_placement_transform(&mut schematic, PlacementTransform::RotateClockwise);
         apply_placement_transform(&mut schematic, PlacementTransform::ToggleHorizontalMirror);
 
-        assert_eq!(schematic.session.editor.preview_rotation, Rotation::R90);
+        // A part flips as it stands, so one turned a quarter to the right is
+        // mirrored into one turned a quarter to the left.
+        assert_eq!(schematic.session.editor.preview_rotation, Rotation::R270);
         assert!(schematic.session.editor.preview_mirror_h);
         assert!(schematic.document().components.is_empty());
         assert!(!schematic.session.is_dirty);

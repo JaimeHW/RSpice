@@ -880,7 +880,8 @@ fn the_strip_turns_the_part_being_placed() {
     finger.frame(Vec::new());
     finger.press("Rotate clockwise");
     finger.press("Mirror about vertical axis");
-    let quarter = rspice_design::schematic::rotation::Rotation::default().rotate_cw();
+    // It flips as it stands: a quarter to the right becomes one to the left.
+    let quarter = rspice_design::schematic::rotation::Rotation::default().rotate_ccw();
     assert_eq!(
         finger
             .app
