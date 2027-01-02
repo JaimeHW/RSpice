@@ -12,6 +12,7 @@ use rspice_app_state::state::BusDeclaration;
 use rspice_app_state::state::DesignNote;
 use rspice_app_state::state::DesignNoteKind;
 use rspice_app_state::state::Point;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_schematic_editor::object_properties::ObjectPropertiesDraft;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
@@ -281,7 +282,9 @@ fn rendered_primary_revalidates_and_commits_one_undoable_bus_transaction() {
         app.state.model.schematic.document().buses[0].declaration,
         Some(BusDeclaration::parse("ADDR<0:15>").unwrap())
     );
-    assert!(app.state.model.schematic.undo());
+    // A net's name can stand in the project's tests and notes too, so its
+    // change is one step of the project.
+    app.execute_command_key(ids::UNDO);
     assert_eq!(app.state.model.schematic.document().buses[0], bus);
     open_bus_dialog(&mut app, &bus);
     assert!(object_property_session_error(&app.state).is_none());
