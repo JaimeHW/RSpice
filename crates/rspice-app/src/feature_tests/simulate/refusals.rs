@@ -203,8 +203,7 @@ fn a_refused_name_stays_in_its_field_with_the_reason() {
         plan.instances()[row].display_name().to_owned()
     };
     let taken = name(&app, 0);
-    let reason =
-        format!("Error: Another analysis is already called \"{taken}\"; choose another name.");
+    let reason = format!("Another analysis is already called \"{taken}\"; choose another name.");
     let mut replay = simulate(app, SimulationPage::Analyses);
 
     let row = replay
@@ -223,18 +222,23 @@ fn a_refused_name_stays_in_its_field_with_the_reason() {
         "Second row",
         "the refused name is not taken"
     );
-    assert!(says(&refused, &reason), "the row says why beside the field");
-    assert!(
-        refused
-            .iter()
-            .any(|control| control.label == "Analysis" && control.value == taken),
-        "the field keeps the refused name"
-    );
+    let field = refused
+        .iter()
+        .find(|control| control.label == "Analysis" && control.value == taken)
+        .expect("the field keeps the refused name")
+        .rect;
+    // The Console keeps the reason; the line under the row goes with it.
+    let under_the_row = |controls: &[Control]| {
+        controls.iter().any(|control| {
+            control.label == reason && (control.rect.top() - field.bottom()).abs() < field.height()
+        })
+    };
+    assert!(under_the_row(&refused), "the line under the row says why");
 
     // The field kept the keyboard: what is typed now follows the name.
     replay.key(Key::End, Modifiers::NONE);
     replay.type_text(" 2");
     let held = replay.key(Key::Enter, Modifiers::NONE);
     assert_eq!(name(&replay.app, 1), format!("{taken} 2"));
-    assert!(!says(&held, &reason), "a name that holds says nothing");
+    assert!(!under_the_row(&held), "a name that holds says nothing");
 }
