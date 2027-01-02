@@ -449,7 +449,7 @@ fn a_parts_settings_belong_to_its_findings_site() {
         );
     }));
     assert!(!moved(|part| {
-        part.name_label_pos = part.value_label_pos.clone();
+        part.name_label_pos = part.value_label_pos;
         part.value_pieces.clear();
     }));
 }

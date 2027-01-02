@@ -246,7 +246,7 @@ mod tests {
                 0 => NetLabel::new(300 + index, at, &name),
                 1 => NetLabel::supply(300 + index, at, &name, SupplyGlyph::Bar),
                 2 => NetLabel::off_sheet(300 + index, at, &name, CrossSheetPortDirection::Output),
-                _ => NetLabel::new(300 + index, at, &"\u{7535}\u{538b}".repeat(4)),
+                _ => NetLabel::new(300 + index, at, "\u{7535}\u{538b}".repeat(4)),
             };
             if index % 8 == 6 {
                 label.side = NetLabelSide::Above;

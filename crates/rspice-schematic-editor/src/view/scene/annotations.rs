@@ -2100,6 +2100,10 @@ pub fn sheet_values(
         .collect()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "where it paints and how that maps to the sheet, the drawing and its symbols, the pointer, what lies over the scene and the still scene it may reuse"
+)]
 pub(super) fn draw_operating_point_annotations(
     painter: &Painter,
     available: Rect,
