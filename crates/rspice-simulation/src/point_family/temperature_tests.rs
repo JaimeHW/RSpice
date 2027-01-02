@@ -105,10 +105,10 @@ fn the_axis_is_the_declared_temperatures() {
 /// temperature. If these three read alike the deck was solved three times at
 /// one temperature, which is what an unexpanded declaration would produce.
 #[test]
-fn an_operating_point_step_contributes_a_node_voltage_per_temperature() {
+fn an_operating_point_step_contributes_its_voltages_and_currents_per_temperature() {
     let (_, traces) = family(CornerBaseMode::Op);
 
-    assert_eq!(trace_names(&traces), vec!["V(OUT)", "V(VDD)"]);
+    assert_eq!(trace_names(&traces), vec!["I(VDD)", "V(OUT)", "V(VDD)"]);
     let out = trace(&traces, "V(OUT)");
     assert_eq!(out.len(), DECLARED.len());
     assert!(
@@ -118,6 +118,10 @@ fn an_operating_point_step_contributes_a_node_voltage_per_temperature() {
     // The supply is untouched by the axis, so it is the control.
     for value in trace(&traces, "V(VDD)") {
         assert!((value - 1.8).abs() < 1.0e-9, "supply moved: {value}");
+    }
+    // The supply carries what R2, 1 kΩ at every temperature, takes at V(out).
+    for (current, out) in trace(&traces, "I(VDD)").iter().zip(out) {
+        assert!((current + out / 1.0e3).abs() < 1.0e-9, "{current} at {out}");
     }
 }
 
