@@ -490,18 +490,16 @@ fn frame(
     );
 }
 
-/// Work counted across [`IDLE_FRAMES`] frames that follow a first frame.
-fn steady_state_work(
+/// Draw the first frames of a surface: the one that builds the memos the rest
+/// read, and those that take what it handed away. That is a long axis
+/// classified, or a large analysis validated, off the frame, and what taking
+/// one hands away in turn. They end after a few frames in a row with nothing
+/// under way before or after them.
+fn first_frames(
+    ctx: &egui::Context,
     state: &mut ResultsTestHost,
-    mut surface: impl FnMut(&mut egui::Ui, &mut ResultsTestHost),
-) -> WorkCounts {
-    let ctx = egui::Context::default();
-    crate::ui::Theme::default().apply(&ctx);
-    // The first frame is allowed to build the memos the rest read, and so
-    // are the frames that take what it handed away: a long axis classified,
-    // or a large analysis validated, off the frame, and what taking one hands
-    // away in turn. The idle frames start after a few frames in a row with
-    // nothing under way before or after them.
+    surface: &mut dyn FnMut(&mut egui::Ui, &mut ResultsTestHost),
+) {
     let busy = |state: &ResultsTestHost| {
         rspice_results_ui::derived::classifying_off_frame()
             || state.results.results.validating_off_frame()
@@ -509,7 +507,7 @@ fn steady_state_work(
     let mut quiet = 0;
     for _ in 0..3_000 {
         let before = busy(state);
-        frame(&ctx, state, &mut surface);
+        frame(ctx, state, surface);
         quiet = if before || busy(state) { 0 } else { quiet + 1 };
         if quiet == 3 {
             break;
@@ -518,6 +516,16 @@ fn steady_state_work(
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+}
+
+/// Work counted across [`IDLE_FRAMES`] frames that follow the first ones.
+fn steady_state_work(
+    state: &mut ResultsTestHost,
+    mut surface: impl FnMut(&mut egui::Ui, &mut ResultsTestHost),
+) -> WorkCounts {
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    first_frames(&ctx, state, &mut surface);
     let baseline = WorkCounts::reset();
     for _ in 0..IDLE_FRAMES {
         frame(&ctx, state, &mut surface);
@@ -819,21 +827,21 @@ fn no_steady_frame_reads_a_retained_sample() {
 }
 
 /// The sample counter is only worth having if it can see the work. The first
-/// frame proves it: with no memo to read, it must count the reads the steady
+/// frames prove it: with no memo to read, they must count the reads the steady
 /// frames then refuse to repeat at that scale.
 #[test]
-fn the_first_frame_counts_the_samples_the_steady_frames_must_not_reread() {
+fn the_first_frames_count_the_samples_the_steady_frames_must_not_reread() {
     let mut state = state_for(ResultViewer::Waves);
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let baseline = WorkCounts::reset();
-    frame(&ctx, &mut state, &mut |ui, state| {
+    first_frames(&ctx, &mut state, &mut |ui, state| {
         show_surface(ResultViewer::Waves, ui, state);
     });
     let first = baseline.since();
     assert!(
         first.samples(FrameSampleRead::TraceExtremes) >= TRANSIENT_SAMPLES as u64,
-        "the first Waves frame read {} samples for trace extremes, fewer than the \
+        "the first Waves frames read {} samples for trace extremes, fewer than the \
          {TRANSIENT_SAMPLES} one retained waveform holds, so the sample gate is vacuous",
         first.samples(FrameSampleRead::TraceExtremes)
     );
