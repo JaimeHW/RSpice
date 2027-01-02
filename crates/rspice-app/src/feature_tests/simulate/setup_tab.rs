@@ -505,6 +505,18 @@ fn variables(app: &RSpiceApp) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Press the row `label` of the menu a head opened: it lies below the head,
+/// whose own button that adds goes by the same name.
+fn press_menu_row(replay: &mut Replay, label: &str) {
+    let controls = replay.frames(Vec::new());
+    let row = controls
+        .iter()
+        .filter(|control| control.label == label && control.role == Role::Button)
+        .max_by(|left, right| left.center.y.total_cmp(&right.center.y))
+        .expect("the menu's row");
+    replay.press_at(row.center);
+}
+
 /// A press on the Variables head of the Setup tab opens its menu, whose
 /// Add variable opens the Variables page with a new row begun: a name and
 /// a value typed there make the variable.
@@ -514,7 +526,7 @@ fn the_variables_head_adds_a_variable_on_its_page() {
     replay.click("Setup", Role::Tab);
 
     replay.click("Variables, column menu", Role::Button);
-    replay.click("Add variable\u{2026}", Role::Button);
+    press_menu_row(&mut replay, "Add variable\u{2026}");
     replay.type_text("RL");
     replay.key(Key::Enter, Modifiers::NONE);
     replay.type_text("10k");
@@ -540,7 +552,7 @@ fn the_outputs_head_adds_an_output_on_its_page() {
     replay.click("Setup", Role::Tab);
 
     replay.click("Outputs, column menu", Role::Button);
-    replay.click("Add output\u{2026}", Role::Button);
+    press_menu_row(&mut replay, "Add output\u{2026}");
     replay.type_text("vout");
     replay.key(Key::Enter, Modifiers::NONE);
     replay.type_text("V(out)");
@@ -558,7 +570,7 @@ fn the_analyses_head_opens_the_list_of_analyses_over_the_drawing() {
     replay.click("Setup", Role::Tab);
 
     replay.click("Analyses, column menu", Role::Button);
-    replay.click("Add analysis\u{2026}", Role::Button);
+    press_menu_row(&mut replay, "Add analysis\u{2026}");
 
     assert!(replay.app.state.model.sim_setup.session.palette_open);
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
