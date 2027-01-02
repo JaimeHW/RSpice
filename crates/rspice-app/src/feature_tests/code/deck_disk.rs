@@ -259,7 +259,8 @@ fn comparing_an_include_with_its_file_names_the_include_on_the_tab() {
         &mut state.code.netlist,
         ".model dmod d is=3e-14\n".to_owned()
     ));
-    std::fs::write(&include, ".model dmod d is=5e-14\n").expect("another writer");
+    // Another length too: the clock of the disk may not have moved on.
+    std::fs::write(&include, ".model dmod d is=5.0e-14\n").expect("another writer");
     let _ = deck_files::check_disk(
         &mut state.model,
         &mut state.code.netlist,
