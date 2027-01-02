@@ -231,6 +231,17 @@ fn configure_fine_transient(plan: &mut SimulationPlan, id: AnalysisInstanceId) {
     .expect("Transient draft edits");
 }
 
+/// A transient that ends before the window a Fourier analysis reads does.
+fn configure_short_transient(plan: &mut SimulationPlan, id: AnalysisInstanceId) {
+    plan.edit(id, |draft| {
+        let AnalysisDraft::Transient(draft) = draft else {
+            panic!("expected Transient draft");
+        };
+        draft.stop = "50n".to_owned();
+    })
+    .expect("Transient draft edits");
+}
+
 #[test]
 fn envelope_initializer_remains_internal_and_dependency_free() {
     let mut plan = SimulationPlan::empty();
@@ -277,9 +288,10 @@ fn restore_prunes_the_retired_external_envelope_initializer_role() {
 }
 
 #[test]
-fn fourier_repair_skips_a_coarse_transient_and_inserts_a_compatible_one() {
+fn fourier_repair_skips_a_short_transient_and_inserts_one_that_covers_the_window() {
     let mut plan = SimulationPlan::new();
     let original = plan.instances()[0].id();
+    configure_short_transient(&mut plan, original);
     let original_draft = plan.instance(original).unwrap().draft().clone();
     let (fourier, _) = plan.insert(AnalysisKind::Fourier).expect("Fourier inserts");
     configure_high_frequency_fourier(&mut plan, fourier);
@@ -294,7 +306,7 @@ fn fourier_repair_skips_a_coarse_transient_and_inserts_a_compatible_one() {
     assert_eq!(
         serde_json::to_string(plan.instance(original).unwrap().draft()).unwrap(),
         serde_json::to_string(&original_draft).unwrap(),
-        "repair must not mutate an unrelated coarse transient"
+        "repair must not mutate an unrelated short transient"
     );
     assert!(plan.validation_issues().is_empty());
 }
@@ -430,14 +442,7 @@ fn incompatible_fourier_binding_is_editable_but_cannot_freeze_or_auto_bind() {
     plan.bind_dependency(fourier, AnalysisKind::Transient, transient)
         .expect("compatible dependency binds");
 
-    plan.edit(transient, |draft| {
-        let AnalysisDraft::Transient(draft) = draft else {
-            panic!("expected Transient draft");
-        };
-        draft.step = "10n".to_owned();
-        draft.max_step = "10n".to_owned();
-    })
-    .expect("draft remains editable while temporarily incompatible");
+    configure_short_transient(&mut plan, transient);
     assert!(plan.validation_issues().iter().any(|issue| matches!(
         issue,
         AnalysisPlanIssue::IncompatibleDependencyConfiguration {
@@ -454,14 +459,15 @@ fn incompatible_fourier_binding_is_editable_but_cannot_freeze_or_auto_bind() {
     ));
 
     let mut auto = SimulationPlan::new();
-    let coarse = auto.instances()[0].id();
+    let short = auto.instances()[0].id();
+    configure_short_transient(&mut auto, short);
     let (fourier, _) = auto.insert(AnalysisKind::Fourier).expect("Fourier inserts");
     configure_high_frequency_fourier(&mut auto, fourier);
     auto.auto_bind_dependencies(fourier)
         .expect("auto-bind completes without a bad edge");
     assert!(auto.instance(fourier).unwrap().dependencies().is_empty());
     assert!(matches!(
-        auto.bind_dependency(fourier, AnalysisKind::Transient, coarse),
+        auto.bind_dependency(fourier, AnalysisKind::Transient, short),
         Err(AnalysisPlanError::DependencyConfigurationInvalid { .. })
     ));
 }
