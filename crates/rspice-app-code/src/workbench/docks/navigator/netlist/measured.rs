@@ -88,12 +88,8 @@ impl LastMeasured {
                 MessageId::NetlistNavigatorMeasuredBefore,
                 &[("value", &value)],
             ),
-            (None, false) => messages
-                .text(MessageId::NetlistNavigatorMeasureFailed)
-                .into(),
-            (None, true) => messages
-                .text(MessageId::NetlistNavigatorMeasureHadFailed)
-                .into(),
+            (None, false) => messages.text(MessageId::NetlistNavigatorMeasureFailed),
+            (None, true) => messages.text(MessageId::NetlistNavigatorMeasureHadFailed),
         };
         let mut hover = messages.format(
             MessageId::NetlistNavigatorMeasuredByRun,

@@ -120,7 +120,7 @@ pub fn at_the_nominal_point(run: &SimulationRun, index: usize) -> usize {
 pub(super) fn first_at_the_nominal_point(run: &SimulationRun) -> Option<usize> {
     run.analyses
         .iter()
-        .position(|analysis| is_at_the_nominal_point(analysis))
+        .position(is_at_the_nominal_point)
         .or_else(|| (!run.analyses.is_empty()).then_some(0))
 }
 

@@ -64,7 +64,7 @@ pub(super) fn begin(
     (line, column): (usize, usize),
     beside: bool,
 ) -> SelectingPress {
-    let clicks = ui.ctx().options(|options| options.input_options.clone());
+    let clicks = ui.ctx().options(|options| options.input_options);
     let (modifiers, since_click, now) = ui.input(|input| {
         (
             input.modifiers,

@@ -1713,12 +1713,15 @@ impl AcrossFiles<'_> {
     /// file, or reads one that is.
     fn settle_names(&mut self, expression: &str) -> bool {
         let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#');
-        expression
+        let names = expression
             .split(|c: char| !part(c))
-            .filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'))
-            .fold(false, |moved, name| {
-                self.settle(&name.to_ascii_uppercase()) || moved
-            })
+            .filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'));
+        // Every name is settled, also after one that moved.
+        let mut moved = false;
+        for name in names {
+            moved |= self.settle(&name.to_ascii_uppercase());
+        }
+        moved
     }
 
     fn settle(&mut self, name: &str) -> bool {

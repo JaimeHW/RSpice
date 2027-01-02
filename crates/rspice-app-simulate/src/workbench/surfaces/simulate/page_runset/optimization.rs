@@ -42,6 +42,9 @@ mod tests;
 const VARIABLES_ID: &str = "workbench.simulate.run_set.tunable";
 const GOALS_ID: &str = "workbench.simulate.run_set.goals";
 
+/// What a number's field holds while it is typed in, and why it was refused.
+type TypedText = (String, Option<String>);
+
 /// What the page keeps between frames: the tables' selection and scroll,
 /// the cell open for entry, and the picker that is up.
 #[derive(Debug, Clone, Default)]
@@ -51,9 +54,9 @@ pub(crate) struct OptimizationPage {
     open: Option<OpenCell>,
     picker: Option<Picker>,
     /// What Steps holds while it is typed in, and why it was refused.
-    steps: Option<(String, Option<String>)>,
+    steps: Option<TypedText>,
     /// The same for Seed.
-    seed: Option<(String, Option<String>)>,
+    seed: Option<TypedText>,
     /// Add goal takes the keyboard when the bar is next drawn: where a
     /// press on "no goals set" lands.
     pub(super) focus_add_goal: bool,
@@ -340,7 +343,7 @@ fn whole_number_row<N: std::str::FromStr + PartialEq + Copy + std::fmt::Display>
     cx: &mut Cx<'_, SimulateFeature>,
     label: &str,
     hint: &str,
-    slot: fn(&mut OptimizationPage) -> &mut Option<(String, Option<String>)>,
+    slot: fn(&mut OptimizationPage) -> &mut Option<TypedText>,
     held: N,
     read: impl FnOnce(Option<N>) -> Result<OptimizationEdit, &'static str>,
 ) {

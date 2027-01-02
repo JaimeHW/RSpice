@@ -263,8 +263,8 @@ fn a_row_opens_its_row_of_a_corner_table() {
     show_run(&mut harness, vec![table]);
     for (key, at) in rows(&harness) {
         let expected = match at[..] {
-            [celsius] if celsius == 27.0 => Ok(0),
-            [celsius] if celsius == 125.0 => Ok(1),
+            [27.0] => Ok(0),
+            [125.0] => Ok(1),
             _ => Err(NOT_SOLVED),
         };
         assert_eq!(

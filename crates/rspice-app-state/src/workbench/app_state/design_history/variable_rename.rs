@@ -146,7 +146,6 @@ impl Model {
         let drawings = projection
             .plan()
             .bindings_where(|_| true)
-            .into_iter()
             .map(|binding| {
                 (
                     binding.instance_path().fold_key(),

@@ -205,10 +205,9 @@ fn a_deck_opened_again_with_its_project_belongs_to_its_last_run() {
     let ran = line(&replay.app).expect("the deck belongs to its run");
     assert_eq!(ran.1, RunStripPhase::Current);
 
-    let snapshot = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(
-        &mut replay.app.state,
-    )
-    .expect("the project snapshots");
+    let snapshot =
+        rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&replay.app.state)
+            .expect("the project snapshots");
     let text = rspice_app_services::io::project_io::serialize_project_file(&snapshot)
         .expect("the project file is written");
     let loaded = rspice_app_services::io::project_io::load_project_text(&text, None)

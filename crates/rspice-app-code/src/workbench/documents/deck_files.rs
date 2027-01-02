@@ -1014,7 +1014,7 @@ pub fn check_disk(
         .map(|backup| {
             messages.format(
                 MessageId::NetlistSaveAsBackupKept,
-                &[("path", &path_text(&backup))],
+                &[("path", &path_text(backup))],
             )
         })
         .collect::<Vec<_>>();

@@ -685,7 +685,7 @@ enum DesignCellsSource {
         inputs: Box<FrozenRunInputs>,
         /// The deck in front; without one the run reads the editor's text,
         /// from beside the design's file.
-        deck: Option<crate::simulation::ManualDeckCopy>,
+        deck: Option<Box<crate::simulation::ManualDeckCopy>>,
         text: String,
         origin: Option<std::path::PathBuf>,
     },
@@ -705,7 +705,7 @@ impl DesignCellsRequest {
                 DesignCellsSource::Design(Box::new(InspectedDesignDeck::of(model)?))
             }
             SimulationRunIntent::ManualDeck => {
-                let copy = deck.map(crate::simulation::ManualDeckCopy::of);
+                let copy = deck.map(|deck| Box::new(crate::simulation::ManualDeckCopy::of(deck)));
                 let text = if copy.is_some() {
                     String::new()
                 } else {

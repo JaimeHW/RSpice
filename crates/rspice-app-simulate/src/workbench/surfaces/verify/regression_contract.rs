@@ -43,15 +43,9 @@ pub(super) enum NoPair {
 
 /// The reference of the open test and the run read now, where the two can be
 /// compared.
-pub(super) fn regression_run_pair<'m>(
-    model: &'m Model,
-) -> Result<
-    (
-        &'m crate::state::SimulationRun,
-        &'m crate::state::SimulationRun,
-    ),
-    NoPair,
-> {
+pub(super) fn regression_run_pair(
+    model: &Model,
+) -> Result<(&crate::state::SimulationRun, &crate::state::SimulationRun), NoPair> {
     let current = model.simulation.active_run().ok_or(NoPair::NoRun)?;
     let plan_id = model
         .sim_setup

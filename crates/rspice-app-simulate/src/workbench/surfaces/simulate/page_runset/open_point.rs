@@ -173,7 +173,7 @@ fn family_row(
     let others = (0..run.analyses.len()).filter(|index| Some(*index) != shown);
     shown.into_iter().chain(others).find_map(|index| {
         let row = row_at(run.analyses.get(index)?, point)?;
-        has_sweep_table(&run.analyses, index).then(|| Target {
+        has_sweep_table(&run.analyses, index).then_some(Target {
             analysis: index,
             value: Some(ShowFamilyValue {
                 output: None,
