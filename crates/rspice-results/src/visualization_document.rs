@@ -12,6 +12,7 @@ mod journal;
 mod lookup;
 mod query;
 mod run_source;
+#[cfg(feature = "engine-evidence")]
 mod sharing;
 mod strips;
 mod trace_style;
@@ -23,6 +24,7 @@ pub use edits::*;
 pub use family::*;
 pub use query::*;
 pub use run_source::*;
+#[cfg(feature = "engine-evidence")]
 pub use sharing::{KeptNames, KeptRun, SavedPane};
 pub use strips::*;
 pub use trace_style::*;

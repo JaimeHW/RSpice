@@ -2059,6 +2059,7 @@ impl VisualizationDocument {
 
     /// Take out the traces `trace_ids`, in that order, and everything that
     /// reads one.
+    #[cfg(feature = "engine-evidence")]
     pub(super) fn remove_traces_cascade(
         &mut self,
         trace_ids: Vec<TraceId>,

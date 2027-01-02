@@ -336,6 +336,7 @@ impl SourceAnalyses {
         self.list.push(analysis);
     }
 
+    #[cfg(feature = "engine-evidence")]
     fn retain(&mut self, kept: impl FnMut(&RunSourceAnalysis) -> bool) {
         self.list.retain(kept);
         self.places = OnceLock::new();
@@ -356,6 +357,7 @@ impl RunSource {
     }
 
     /// Leaves the other analyses out.
+    #[cfg(feature = "engine-evidence")]
     pub(super) fn keep_analyses(&mut self, kept: &HashSet<AnalysisInstanceId>) {
         self.analyses.retain(|analysis| kept.contains(&analysis.id));
     }

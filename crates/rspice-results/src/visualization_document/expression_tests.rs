@@ -233,6 +233,7 @@ fn an_axis_switches_scale_and_drops_a_range_a_log_axis_cannot_show() {
 /// A view that goes to somebody else with some of its signals left out names
 /// them nowhere: not on a marker of a formula or of another run's curve, and
 /// not on the Smith chart.
+#[cfg(feature = "engine-evidence")]
 #[test]
 fn a_view_for_somebody_else_names_no_signal_that_is_left_out() {
     use crate::result_presentation::{ResultViewer, WaveformPresentationKey};

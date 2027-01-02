@@ -268,6 +268,7 @@ fn values_that_are_all_one_number_have_no_capability_and_no_normality() {
         let stats = calculate_distribution_stats(&same, &limit);
         assert_eq!((stats.std_dev, stats.cpk), (0.0, None), "{value}");
         assert_eq!((stats.skewness, stats.kurtosis), (None, None), "{value}");
+        #[cfg(feature = "engine-evidence")]
         assert_eq!(crate::population::std_dev(&same), Some(0.0), "{value}");
         assert!(
             crate::population_statistics::ppcc_normality(&same).is_none(),
