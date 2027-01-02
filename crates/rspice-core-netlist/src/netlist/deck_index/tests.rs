@@ -1393,7 +1393,7 @@ fn letting_go_of_an_index_frees_every_page_it_holds_the_last_share_of() {
     assert_eq!(last.pages, pages.len(), "each page is freed once");
     assert_eq!(
         last.tables,
-        pages.len() * 16,
+        pages.len() * 17,
         "every table of a page is shown"
     );
     assert!(
