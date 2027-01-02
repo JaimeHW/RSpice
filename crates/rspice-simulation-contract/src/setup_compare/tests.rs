@@ -558,12 +558,13 @@ fn a_change_that_alters_no_number_leaves_a_run_computing_alike() {
     use crate::run_set::{RunMode, RunSetAction, dispatch};
 
     let ran = periodic_setup();
-    let edited = |edit: &dyn Fn(&mut TestSetup)| {
+    type Edit<'a> = &'a dyn Fn(&mut TestSetup);
+    let edited = |edit: Edit<'_>| {
         let mut now = ran.clone();
         edit(&mut now);
         now
     };
-    let edits: [(&str, &dyn Fn(&mut TestSetup)); 6] = [
+    let edits: [(&str, Edit<'_>); 6] = [
         ("an analysis renamed", &|now| {
             let plan = &mut now.document.analysis_plan;
             let pss = plan.instances()[1].id();

@@ -178,8 +178,7 @@ impl Carriers {
             .harmonic_balance
             .iter()
             .copied()
-            .filter(|(solve, _)| *solve < at)
-            .next_back()
+            .rfind(|(solve, _)| *solve < at)
             .or_else(|| self.harmonic_balance.first().copied());
         let bound = match selector {
             PeriodicSourceSelector::Pss => shooting,

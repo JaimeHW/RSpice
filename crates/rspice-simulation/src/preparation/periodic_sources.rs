@@ -60,7 +60,7 @@ pub(crate) fn validate_prepared_periodic_sources<'a>(
         }
         engine
             .validate_pss_source_contract_with_abort(
-                &parsed,
+                parsed,
                 tone_sources,
                 &rspice_core::analysis::PssConfig::new(*fundamental_freq)
                     .with_points_per_period(*points_per_period)

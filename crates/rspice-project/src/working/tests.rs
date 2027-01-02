@@ -142,7 +142,7 @@ fn committed_and_current_captures_use_active_authority_without_consuming_live_ed
         )
         .unwrap();
         assert_eq!(stage.get(), 3);
-        assert_eq!(capture.result_expressions, [kept.clone()]);
+        assert_eq!(capture.result_expressions, std::slice::from_ref(&kept));
         assert_eq!(sessions.active.as_deref(), Some(active_key.as_str()));
         assert_eq!(
             sessions.stripped,

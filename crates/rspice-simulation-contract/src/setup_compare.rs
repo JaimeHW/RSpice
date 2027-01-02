@@ -370,11 +370,11 @@ fn rows_of(
         }
         // Where the rows read alike, a setting its row says that differs all
         // the same is one the row does not show.
-        let said = record
-            .main
-            .alike(&other.main)
-            .then(|| beside(&record.said, &other.said))
-            .unwrap_or_default();
+        let said = if record.main.alike(&other.main) {
+            beside(&record.said, &other.said)
+        } else {
+            Vec::new()
+        };
         let quiet = said.into_iter().filter(|(mine, other)| {
             !mine
                 .zip(*other)

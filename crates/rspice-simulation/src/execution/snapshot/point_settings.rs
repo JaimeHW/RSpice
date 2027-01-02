@@ -17,6 +17,11 @@ use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::{self, NominalPoint, RunSetState};
 use rspice_vocabulary::product::AnalysisInstanceId;
 
+/// Makes the tasks of the analyses it is given of a plan whose fields hold a
+/// point's numbers.
+type PrepareTasks<'a> = dyn FnMut(SimulationPlan, &HashSet<AnalysisInstanceId>) -> Result<Vec<PreparedTask>, Vec<String>>
+    + 'a;
+
 /// The tasks of the points whose values move a field of an analysis.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PointSettings {
@@ -42,10 +47,7 @@ impl PointSettings {
         values: &PointValues<'_>,
         run_set: &RunSetState,
         tasks: &[PreparedTask],
-        prepare: &mut dyn FnMut(
-            SimulationPlan,
-            &HashSet<AnalysisInstanceId>,
-        ) -> Result<Vec<PreparedTask>, Vec<String>>,
+        prepare: &mut PrepareTasks<'_>,
         abort: &dyn rspice_core::abort_signal::AbortSignal,
     ) -> Result<Self, PreparationError> {
         // A space that does not expand is refused by what expands it.

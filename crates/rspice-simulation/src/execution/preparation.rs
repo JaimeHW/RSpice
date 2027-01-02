@@ -2069,8 +2069,7 @@ mod tests {
             .expect("write the include");
             let fixture = ManualDeckFixture::default();
             let refusal = build_prepared_manual_deck(&fixture.inputs(), manual(deck, &path))
-                .err()
-                .expect("the deck is refused");
+                .expect_err("the deck is refused");
             let source = refusal.source_location().expect("the card is placed");
             assert_eq!(source.line, 3, "{refusal:?}");
             assert!(
