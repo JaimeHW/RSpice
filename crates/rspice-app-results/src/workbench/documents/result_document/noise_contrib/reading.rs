@@ -32,10 +32,13 @@ pub(crate) struct HeldNoise {
 
 #[cfg(test)]
 impl HeldNoise {
-    /// Wait for the job under way, for a test to draw what it read.
+    /// Wait for the job under way, for a test to draw what it read. A job that
+    /// ended before the frame that started it did has been taken in already.
     pub fn wait(&self) {
-        let job = self.job.as_ref().expect("the densities are being read");
-        assert!(job.wait(std::time::Duration::from_secs(30)));
+        match &self.job {
+            Some(job) => assert!(job.wait(std::time::Duration::from_secs(30))),
+            None => assert!(self.read.is_some(), "the densities are being read"),
+        }
     }
 }
 
