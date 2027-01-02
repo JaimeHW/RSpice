@@ -489,7 +489,8 @@ fn a_reference_is_chosen_by_names_and_an_unreadable_waveform_says_so() {
 }
 
 /// With a reference chosen, the page says why the run read is compared with
-/// nothing, and never asks for a reference or for another run instead.
+/// nothing, and never asks for a reference instead. A run of another test is
+/// never the one read: the page stays on the open test's own.
 #[test]
 fn the_page_says_why_a_run_is_not_compared() {
     let mut harness = compared();
@@ -523,7 +524,10 @@ fn the_page_says_why_a_run_is_not_compared() {
         AnalysisResult::new(1, AnalysisType::Ac, "another test's"),
     );
     assert!(harness.model.simulation.select_run(1));
-    assert_eq!(said(&mut harness), "Run 4 belongs to another test.");
+    assert_eq!(
+        said(&mut harness),
+        "Run 3 is the reference. Select a later run to compare it with."
+    );
 }
 
 /// Choosing a reference makes it the plan's, as a reference commit does: the
