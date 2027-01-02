@@ -948,7 +948,8 @@ fn an_autonomous_pss_round_trips_through_the_deck_reader_as_autonomous() {
         oscillator_mode,
         "an autonomous PSS that reads back as driven would solve the trivial answer"
     );
-    assert_eq!(oscillator_node.as_deref(), Some("n_out"));
+    // A node's name has no case.
+    assert!(oscillator_node.is_some_and(|node| node.eq_ignore_ascii_case("n_out")));
     assert!(
         tone_sources.is_empty(),
         "an autonomous run has no driven tone: {tone_sources:?}"
