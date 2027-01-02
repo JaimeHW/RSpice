@@ -4,7 +4,7 @@
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::analysis::AcResult;
 use rspice_core::engine::TransientResult;
-use rspice_core::netlist::{DcSweepSpec, StepCommand, StepSweep, StepTarget};
+use rspice_core::netlist::{CardPlace, DcSweepSpec, StepCommand, StepSweep, StepTarget};
 
 use super::fixtures::{self, Analysis, CardFacts, Plot, Run, Series};
 use super::{Curve, CurveData, CurveLabel, CurvePane, CurveRequest, CurveRunError, CurveSet, deck};
@@ -244,6 +244,7 @@ fn solve_job(
     // Every curve the deck would have drawn carries a failure that stops it
     // before any solve: one per member, in every pane of the bench.
     let failed = |message: String| -> Drawn {
+        let message = without_bench_lines(&message);
         members
             .iter()
             .flat_map(|step| {
@@ -313,6 +314,18 @@ fn solve_job(
     Ok(drawn)
 }
 
+/// An engine error without the cards it places: the lines and the part are
+/// those of the bench the curve is measured on, which the reader never sees.
+fn without_bench_lines(message: &str) -> String {
+    let words = CardPlace::read_by(message).map_or(message, |(words, ..)| words);
+    words
+        .strip_prefix("line ")
+        .and_then(|placed| placed.split_once(": "))
+        .filter(|(line, _)| line.parse::<usize>().is_ok())
+        .map_or(words, |(_, words)| words)
+        .to_owned()
+}
+
 /// Solve one member of a family and read its curves off the solution.
 fn solve_member(
     job: &Job<'_>,
@@ -328,6 +341,7 @@ fn solve_member(
         temperature: job.temperature,
     };
     let failed = |message: String| -> Drawn {
+        let message = without_bench_lines(&message);
         (0..plots.len())
             .map(|pane| {
                 (

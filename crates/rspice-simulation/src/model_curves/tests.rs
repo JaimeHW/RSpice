@@ -1087,11 +1087,11 @@ fn a_curve_the_engine_cannot_solve_carries_the_engines_message() {
     let Err(message) = &curve.outcome else {
         panic!("a missing card draws nothing");
     };
-    let bench_error = bench_outcome(&format!(
-        "Forward bench\n.options temp=25\n{card}\nIF 0 a DC 0\nD1 a 0 DBROKEN\n.dc IF 1u 10m 1u\n.end\n"
-    ))
-    .expect_err("the bench fails too");
-    assert_eq!(message, &bench_error.to_string());
+    assert_eq!(
+        message,
+        "Model 'DBROKEN' parameter 'IS' could not be resolved: Undefined parameter: \
+         UNDEFINED_SATURATION"
+    );
 }
 
 #[test]
