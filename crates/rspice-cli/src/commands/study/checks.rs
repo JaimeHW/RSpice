@@ -66,7 +66,11 @@ impl RequiredChecks {
                     )));
                 }
                 measurements.insert(std::ptr::from_ref(card));
-                expected.measurements.push(card.name.clone());
+                // A result names a measurement as its card writes it.
+                let written = deck.measurement_as_written(&card.name);
+                expected
+                    .measurements
+                    .push(written.unwrap_or(&card.name).to_owned());
             }
             required.0.insert(ty, expected);
         }
