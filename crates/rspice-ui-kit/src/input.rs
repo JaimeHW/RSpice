@@ -372,7 +372,8 @@ pub fn request_paste(ctx: &Context) {
 /// Whether a Paste event of this frame answers [`request_paste`].
 #[must_use]
 pub fn paste_was_requested(ctx: &Context) -> bool {
-    let asked = ctx.data(|data| data.get_temp::<u64>(paste_request_id(ctx)));
+    let id = paste_request_id(ctx);
+    let asked = ctx.data(|data| data.get_temp::<u64>(id));
     asked.is_some_and(|frame| frame + 1 == ctx.cumulative_frame_nr())
 }
 

@@ -2038,6 +2038,85 @@ fn source_files_have_no_byte_order_mark() {
     );
 }
 
+/// Every Rust source of every crate under `crates`, those outside the
+/// application that draw menus and controls too.
+fn every_crates_sources(crates: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = fs::read_dir(crates)
+        .unwrap_or_else(|error| panic!("read {}: {error}", crates.display()))
+        .map(|entry| entry.expect("directory entry").path().join("src"))
+        .filter(|src| src.is_dir())
+        .collect();
+    roots.sort();
+    for drawing in ["rspice-results-ui/src", "rspice-ui-kit/src"] {
+        assert!(
+            roots.iter().any(|root| root.ends_with(drawing)),
+            "the scan must read {drawing}"
+        );
+    }
+    roots.iter().flat_map(|root| rust_sources(root)).collect()
+}
+
+/// No closure that reads the window's state asks the window again.
+///
+/// egui lends its state under one lock for as long as such a closure runs. A
+/// second read inside it waits behind a background thread that has come to
+/// ask for a repaint meanwhile, and that thread waits for the first read to
+/// end, so the window stands still for good. What the closure needs of the
+/// context is read before it.
+#[test]
+fn no_read_of_the_window_asks_the_window_again() {
+    const READS: [&str; 12] = [
+        ".input(|",
+        ".input_mut(|",
+        ".data(|",
+        ".data_mut(|",
+        ".memory(|",
+        ".memory_mut(|",
+        ".viewport(|",
+        ".viewport_mut(|",
+        ".output(|",
+        ".output_mut(|",
+        ".options(|",
+        ".options_mut(|",
+    ];
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let mut offenders = Vec::new();
+    for file in every_crates_sources(crates) {
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+        if !READS.iter().any(|read| source.contains(read)) {
+            continue;
+        }
+        let code: String = literal_spans(&source).1.into_iter().collect();
+        for read in READS {
+            for (at, _) in code.match_indices(read) {
+                let mut depth = 1;
+                let inside = code[at + read.len()..].split(|ch| {
+                    depth += i32::from(ch == '(') - i32::from(ch == ')');
+                    depth == 0
+                });
+                let asks_again = inside.take(1).any(|closure| {
+                    closure
+                        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                        .any(|word| word == "ctx")
+                });
+                if asks_again {
+                    let line = code[..at].matches('\n').count() + 1;
+                    offenders.push(format!("{}:{line}", file.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "these ask the context again while they hold its lock, which can freeze the window:\n  \
+         {}\nRead what the closure needs before it.",
+        offenders.join("\n  ")
+    );
+}
+
 /// Every submenu row draws the workbench's chevron.
 ///
 /// egui's own submenu button marks its row with U+23F5, which no bundled face
@@ -2058,20 +2137,8 @@ fn every_submenu_row_draws_the_workbench_chevron() {
         .parent()
         .expect("the crates directory");
     let helper = crates.join("rspice-ui-kit/src/widgets/menu_button.rs");
-    let mut roots: Vec<PathBuf> = fs::read_dir(crates)
-        .unwrap_or_else(|error| panic!("read {}: {error}", crates.display()))
-        .map(|entry| entry.expect("directory entry").path().join("src"))
-        .filter(|src| src.is_dir())
-        .collect();
-    roots.sort();
-    assert!(
-        roots
-            .iter()
-            .any(|root| root.ends_with("rspice-results-ui/src")),
-        "the scan must read the crates outside the application that draw menus too"
-    );
     let mut offenders = Vec::new();
-    for file in roots.iter().flat_map(|root| rust_sources(root)) {
+    for file in every_crates_sources(crates) {
         if file == helper {
             continue;
         }
