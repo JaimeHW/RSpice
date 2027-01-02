@@ -30,6 +30,8 @@ pub(crate) fn paper() -> Tokens {
 /// The sheet's models are built again over a copy of its state, since the inks of a curve and of
 /// its family follow the canvas they are drawn on.
 pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, String> {
+    // An analysis still being checked has no curves yet, and a page is taken once.
+    let _waited = state.results.verdicts_waited_for();
     let simulation = &state.model.simulation;
     let Some(run) = simulation.active_run() else {
         return Ok(Vec::new());
