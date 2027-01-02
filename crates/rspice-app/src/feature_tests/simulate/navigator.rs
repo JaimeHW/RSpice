@@ -260,8 +260,8 @@ fn escape_on_a_tests_name_typed_into_its_row_keeps_the_name() {
     assert_eq!(rename(&mut user, &name, "qq", egui::Key::Enter), "qq");
 }
 
-/// The rail draws from what the state holds: it validates no run set and
-/// walks no design to draw a row.
+/// The rail draws from what the state holds: once the run set of a change has
+/// been checked, it validates none and walks no design to draw a row.
 #[test]
 fn the_rail_derives_nothing_from_the_design_to_draw() {
     use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
@@ -273,6 +273,7 @@ fn the_rail_derives_nothing_from_the_design_to_draw() {
     );
     app.state.sync_active_schematic_to_workspace();
 
+    let _ = navigator_painted_lines(228.0, &mut app);
     reset();
     let painted = navigator_painted_lines(228.0, &mut app);
     assert!(painted.iter().any(|(text, _)| text == "Setup"));
