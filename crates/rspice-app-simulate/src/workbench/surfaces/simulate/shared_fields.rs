@@ -652,7 +652,7 @@ mod tests {
         let ids = three_bands(&mut harness.model);
         let before = value(&harness.model, &ids, SharedField::Stop);
 
-        let refused = write_shared_field(&mut harness.cx(), &ids, SharedField::Stop, "fast")
+        let refused = write_shared_field(&mut harness.cx(), &ids, SharedField::Stop, "1G or so")
             .expect_err("a stop that is not a frequency is refused");
 
         assert!(refused.contains("Stop"), "{refused}");
