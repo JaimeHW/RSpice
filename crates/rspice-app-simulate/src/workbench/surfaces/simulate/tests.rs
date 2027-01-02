@@ -478,7 +478,15 @@ fn an_hb_carrier_with_no_harmonic_balance_instance_offers_to_add_one() {
 #[test]
 fn fourier_dependency_cta_requires_a_valid_compatible_transient() {
     let mut plan = crate::simulation::plan::SimulationPlan::new();
-    let coarse = plan.instances()[0].id();
+    // The transient ends before the window the Fourier analysis reads.
+    let short = plan.instances()[0].id();
+    plan.edit(short, |draft| {
+        let AnalysisDraft::Transient(draft) = draft else {
+            panic!("expected transient draft");
+        };
+        draft.stop = "50n".to_owned();
+    })
+    .expect("the transient edits");
     let (fourier, _) = plan.insert(AnalysisKind::Fourier).expect("Fourier inserts");
     plan.edit(fourier, |draft| {
         let AnalysisDraft::Fourier(draft) = draft else {
@@ -497,7 +505,7 @@ fn fourier_dependency_cta_requires_a_valid_compatible_transient() {
     assert!(!plan.dependency_candidate_is_compatible_with_context(
         fourier,
         AnalysisKind::Transient,
-        coarse,
+        short,
         &crate::simulation::plan::AnalysisDependencyRepairContext::default(),
     ));
     assert_eq!(
@@ -507,8 +515,8 @@ fn fourier_dependency_cta_requires_a_valid_compatible_transient() {
     let incompatible = AnalysisPlanIssue::IncompatibleDependencyConfiguration {
         dependent: fourier,
         prerequisite: AnalysisKind::Transient,
-        target: coarse,
-        detail: "sample interval is too coarse".to_owned(),
+        target: short,
+        detail: "the transient ends before the window".to_owned(),
     };
     let dependencies = plan
         .instance(fourier)
@@ -539,7 +547,7 @@ fn fourier_dependency_cta_requires_a_valid_compatible_transient() {
                 prerequisite: AnalysisKind::Transient,
             }],
             &[
-                AnalysisDependency::new(AnalysisKind::Transient, coarse),
+                AnalysisDependency::new(AnalysisKind::Transient, short),
                 AnalysisDependency::new(AnalysisKind::Transient, AnalysisInstanceId::new()),
             ],
         ),
