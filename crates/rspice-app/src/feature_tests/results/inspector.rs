@@ -734,6 +734,23 @@ fn materialize_in_the_run_section_evaluates_a_deferred_output() {
             data: None,
         })],
     );
+    // A job computes the output, and the result page takes it in.
+    let status = |app: &RSpiceApp| {
+        app.state.model.simulation.retained.runs[0].analyses[0].saved_output_receipts[0]
+            .status
+            .clone()
+    };
+    let started = std::time::Instant::now();
+    while status(&app) == rspice_app_state::state::SavedOutputMaterializationStatus::Deferred {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the output is not computed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rspice_app_results::workbench::documents::result_document::prepare_viewer_state(
+            &mut app.state.results_parts(),
+        );
+    }
     let nodes = pass(&mut app, Vec::new());
 
     assert_eq!(
