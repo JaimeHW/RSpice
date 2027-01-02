@@ -1264,7 +1264,7 @@ mod tests {
             wires
         };
         let opened = vec![vec![at(0, 0), at(60, 0)], vec![at(100, 0), at(100, 100)]];
-        assert_eq!(left(&[corner.clone()], &|_| {}, &[]), opened);
+        assert_eq!(left(std::slice::from_ref(&corner), &|_| {}, &[]), opened);
         // Drawn as two wires that meet between the pins, or over each other.
         let meeting = vec![at(80, 0), at(100, 0), at(100, 100)];
         let halves = [vec![at(0, 0), at(80, 0)], meeting];
@@ -1274,11 +1274,11 @@ mod tests {
             vec![at(0, 0), at(60, 0)],
             vec![at(60, 0), at(100, 0), at(100, 100)],
         ];
-        assert_eq!(left(&[corner.clone()], &|_| {}, &[1]), kept);
+        assert_eq!(left(std::slice::from_ref(&corner), &|_| {}, &[1]), kept);
         let dot = |document: &mut SchematicDocument| {
             document.junctions.push(Junction::new(9, at(80, 0)));
         };
-        assert_eq!(left(&[corner.clone()], &dot, &[]), kept);
+        assert_eq!(left(std::slice::from_ref(&corner), &dot, &[]), kept);
         let branch = vec![at(80, 0), at(80, 50)];
         let branched = left(&[corner, branch.clone()], &|_| {}, &[]);
         assert_eq!(branched, [kept, vec![branch]].concat());

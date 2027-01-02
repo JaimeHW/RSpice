@@ -130,9 +130,8 @@ impl DocumentOccurrence {
         instance: &str,
         block: &CellViewRef,
     ) -> Option<Self> {
-        let level = (self.masters().zip(&self.steps)).position(|(master, step)| {
-            master == drawing && moved.iter().any(|name| *name == step.instance_name)
-        })?;
+        let level = (self.masters().zip(&self.steps))
+            .position(|(master, step)| master == drawing && moved.contains(&step.instance_name))?;
         let mut occurrence = self.clone();
         let through = OccurrenceStep {
             instance_name: instance.to_owned(),
