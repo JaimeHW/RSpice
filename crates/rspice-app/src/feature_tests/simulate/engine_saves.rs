@@ -361,7 +361,17 @@ fn divider_dimensions_survive_projection_and_reopening() {
             if selected {
                 assert_eq!(held(run, kind), ["gain", "gain_db"]);
             }
-            for (name, unit, expected) in [("gain", "1", 0.5), ("gain_db", "dB", HALF_IN_DB)] {
+            // A frequency run draws the ratio as its level, over the magnitude
+            // it holds.
+            let gain = if kind == AnalysisType::Ac {
+                ("dB", HALF_IN_DB)
+            } else {
+                ("", 0.5)
+            };
+            for (name, unit, held, (displayed, expected)) in [
+                ("gain", "1", 0.5, gain),
+                ("gain_db", "dB", HALF_IN_DB, ("dB", HALF_IN_DB)),
+            ] {
                 let wave = analysis
                     .waveforms
                     .iter()
@@ -373,7 +383,6 @@ fn divider_dimensions_survive_projection_and_reopening() {
                     .iter()
                     .find(|trace| trace.base_name == name)
                     .unwrap();
-                let displayed = if unit == "1" { "" } else { unit };
                 assert_eq!(model.trace_unit(trace), displayed, "{kind:?} {name}");
                 let reading = model.trace_value(
                     trace,
@@ -382,16 +391,16 @@ fn divider_dimensions_survive_projection_and_reopening() {
                 );
                 assert!((reading - expected).abs() < 1e-6);
                 let printed = model.format_trace_value(trace, reading, 6, Default::default());
-                assert_eq!(printed.ends_with("dB"), unit == "dB", "{printed}");
+                assert_eq!(printed.ends_with("dB"), displayed == "dB", "{printed}");
                 assert!(!printed.ends_with('V'), "{printed}");
                 assert!(trace.y.len() > 2);
-                assert!(
-                    trace
-                        .y
-                        .samples(..)
-                        .chain(wave.y.samples(..))
-                        .all(|sample| (sample - expected).abs() < 1e-6)
-                );
+                for (samples, value) in [(&trace.y, expected), (&wave.y, held)] {
+                    assert!(
+                        samples
+                            .samples(..)
+                            .all(|sample| (sample - value).abs() < 1e-6)
+                    );
+                }
             }
         }
     }
